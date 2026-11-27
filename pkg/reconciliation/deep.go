@@ -307,7 +307,12 @@ func (j *DeepJob) run(ctx context.Context, spaceID string, rep rjobs.Reporter) (
 
 	report := DeepReport{RunID: runID, SpaceID: spaceID, DryRun: j.DryRun}
 	// the total is not known before the listing ends, so the progress has none.
-	var done int
+	// a space that could not be compared is seen, but not done.
+	var seen, done, total int
+	spaceRep := &spaceReporter{rep: rep, report: &report, all: spaceID == ""}
+	if spaceID != "" {
+		total = 1
+	}
 	var stopped error
 	for space, err := range spaceIDs {
 		if err != nil {
@@ -317,11 +322,18 @@ func (j *DeepJob) run(ctx context.Context, spaceID string, rep rjobs.Reporter) (
 		if stopped = ctx.Err(); stopped != nil {
 			break
 		}
-		report.progress(rep, done, 0)
-		done++
+		report.progress(rep, done, total)
+		seen++
+		spaceRep.space = space
 
 		spaceLog := log.With().Str("space", space).Logger()
-		failure, err := j.reconcileSpace(ctx, &spaceLog, &report, gw, uids, allowed, pathACLs, space)
+		failure, err := j.reconcileSpace(ctx, &spaceLog, &report, gw, uids, allowed, pathACLs, space, spaceRep)
+		if err == nil {
+			done++
+			spaceRep.done = done
+		} else {
+			report.SkippedSpaces = append(report.SkippedSpaces, space)
+		}
 		// one space means nothing else to carry on with, so the failure is the
 		// run's rather than an empty success.
 		if spaceID != "" {
@@ -332,15 +344,18 @@ func (j *DeepJob) run(ctx context.Context, spaceID string, rep rjobs.Reporter) (
 		if err == nil {
 			continue
 		}
-		report.SkippedSpaces = append(report.SkippedSpaces, space)
 		spaceLog.Error().Err(err).
 			Str("event", EventDeepSkipSpace).
 			Bool("dry_run", j.DryRun).
 			Msg("reconciliation: space could not be compared, left untouched")
 	}
-	report.progress(rep, done, done)
+	report.progress(rep, done, seen)
 
-	log.Info().
+	end, msg := log.Info(), "reconciliation: run finished"
+	if stopped != nil {
+		end, msg = log.Error().Err(stopped), "reconciliation: run aborted"
+	}
+	end.
 		Str("event", EventDeepEnd).
 		Bool("dry_run", j.DryRun).
 		Int("spaces", report.Spaces).
@@ -349,14 +364,14 @@ func (j *DeepJob) run(ctx context.Context, spaceID string, rep rjobs.Reporter) (
 		Int("deleted", report.Deleted).
 		Int("skipped_spaces", len(report.SkippedSpaces)).
 		Int("failed", report.Failed).
-		Msg("reconciliation: run finished")
+		Msg(msg)
 
 	return report, stopped
 }
 
 // if err is set, nothing was written, so the space is skipped.
 // if failure is set, only part of the changes were written, so the space has failed.
-func (j *DeepJob) reconcileSpace(ctx context.Context, log *zerolog.Logger, report *DeepReport, gw gateway.GatewayAPIClient, uids uidCache, allowed []*ACLEntry, pathACLs []*PathACL, spaceID string) (failure, err error) {
+func (j *DeepJob) reconcileSpace(ctx context.Context, log *zerolog.Logger, report *DeepReport, gw gateway.GatewayAPIClient, uids uidCache, allowed []*ACLEntry, pathACLs []*PathACL, spaceID string, rep rjobs.Reporter) (failure, err error) {
 	root, err := spaces.DecodeSpaceID(spaceID)
 	if err != nil {
 		return nil, errors.Wrapf(err, "reconciliation: decoding space %q", spaceID)
@@ -408,7 +423,7 @@ func (j *DeepJob) reconcileSpace(ctx context.Context, log *zerolog.Logger, repor
 		}
 	}
 
-	cs, seen, err := j.runAnalysis(ctx, gw, uids, p, controlChannel)
+	cs, seen, err := j.runAnalysis(ctx, gw, uids, p, controlChannel, rep)
 	if err != nil {
 		return nil, err
 	}
@@ -437,14 +452,14 @@ func (j *DeepJob) reconcileSpace(ctx context.Context, log *zerolog.Logger, repor
 	}
 
 	// Analysis happened without errors, so we can apply the changes and write to a journal
-	n, failure := j.applyChangeSet(ctx, controlChannel, cs)
+	n, failure := j.applyChangeSet(ctx, controlChannel, cs, rep)
 	j.writeJournal(log, report, cs[:n], failure)
 	return failure, nil
 }
 
 // runAnalysis also returns the ids of the shares it compared, so the caller
 // can tell a share created after the listing.
-func (j *DeepJob) runAnalysis(ctx context.Context, gw gateway.GatewayAPIClient, uids uidCache, p RunParameters, storage ReconcileMethods) (ChangeSet, map[string]struct{}, error) {
+func (j *DeepJob) runAnalysis(ctx context.Context, gw gateway.GatewayAPIClient, uids uidCache, p RunParameters, storage ReconcileMethods, rep rjobs.Reporter) (ChangeSet, map[string]struct{}, error) {
 	path, err := spaces.DecodeSpaceID(p.SpaceID)
 	if err != nil {
 		return nil, nil, err
@@ -472,7 +487,8 @@ func (j *DeepJob) runAnalysis(ctx context.Context, gw gateway.GatewayAPIClient, 
 	seen := make(map[string]struct{}, len(shares))
 	now := time.Now()
 	var sharesWithPaths = make([]*ShareWithPath, 0, len(shares))
-	for _, s := range shares {
+	for i, s := range shares {
+		rep.Report(rjobs.Progress{Phase: "shares", Done: int64(i), Total: int64(len(shares)), Unit: "shares"})
 		seen[s.GetId().GetOpaqueId()] = struct{}{}
 		// an expired share has no entry, as in the gateway: the expired job
 		// removes it, and we must not put it back.
@@ -507,6 +523,9 @@ func (j *DeepJob) runAnalysis(ctx context.Context, gw gateway.GatewayAPIClient, 
 	// Finally, construct the tree. The space root goes first: its entries are
 	// set recursively, so every node of the space needs them.
 	tree := NewACLTree()
+	if p.SpaceType == spaces.SpaceTypeProject {
+		tree.RoleACLs = p.MandatoryACLs
+	}
 	tree.Insert(&ACLNode{
 		Path:          path,
 		MandatoryACLs: p.MandatoryACLs,
@@ -521,6 +540,7 @@ func (j *DeepJob) runAnalysis(ctx context.Context, gw gateway.GatewayAPIClient, 
 			MandatoryACLs: r.MandatoryACLs,
 			AllowedACLs:   r.AllowedACLs,
 		})
+		tree.PathACLs = append(tree.PathACLs, r.MandatoryACLs...)
 	}
 	for _, s := range sharesWithPaths {
 		tree.Insert(s.toTreeNode())
@@ -531,7 +551,22 @@ func (j *DeepJob) runAnalysis(ctx context.Context, gw gateway.GatewayAPIClient, 
 	// We start by taking a dump of the namespace, and then we
 	// parse this entry-by-entry
 	// Now we do the diff and get the resulting ChangeSet
-	changeSet, err := compare(tree, storage.DumpNamespace(ctx, path))
+	// the provider sends the first node only when the scan has ended, so the
+	// dump step has no count. The scan gives no total either.
+	rep.Report(rjobs.Progress{Phase: "dump", Unit: "nodes"})
+	dump := storage.DumpNamespace(ctx, path)
+	counted := func(yield func(NSDumpInfo, error) bool) {
+		var n int
+		for e, err := range dump {
+			if n++; n%10000 == 0 {
+				rep.Report(rjobs.Progress{Phase: "compare", Done: int64(n), Unit: "nodes"})
+			}
+			if !yield(e, err) {
+				return
+			}
+		}
+	}
+	changeSet, err := compare(tree, counted)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -539,8 +574,9 @@ func (j *DeepJob) runAnalysis(ctx context.Context, gw gateway.GatewayAPIClient, 
 	return changeSet, seen, nil
 }
 
-func (j *DeepJob) applyChangeSet(ctx context.Context, storage ReconcileMethods, cs ChangeSet) (int, error) {
+func (j *DeepJob) applyChangeSet(ctx context.Context, storage ReconcileMethods, cs ChangeSet, rep rjobs.Reporter) (int, error) {
 	for i, c := range cs {
+		rep.Report(rjobs.Progress{Phase: "apply", Done: int64(i), Total: int64(len(cs)), Unit: "changes"})
 		var err error
 		switch c.Action {
 		case ActionAdd, ActionUpdate:
@@ -591,13 +627,40 @@ func (j *DeepJob) writeJournal(log *zerolog.Logger, report *DeepReport, cs Chang
 
 // progress reports the run, with the totals so far.
 func (r *DeepReport) progress(rep rjobs.Reporter, done, total int) {
-	rep.Report(rjobs.Progress{Phase: "reconcile", Done: int64(done), Total: int64(total), Unit: "spaces", Details: rjobs.Params{
+	rep.Report(rjobs.Progress{Phase: "reconcile", Done: int64(done), Total: int64(total), Unit: "spaces", Details: r.details()})
+}
+
+// spaceReporter adds the counts of the run to the progress inside a space.
+// One space takes hours, so for a run on one space that progress is the main
+// line. Over all spaces, the main line is the count of spaces, and the progress
+// inside the current space goes in the details.
+type spaceReporter struct {
+	rep    rjobs.Reporter
+	report *DeepReport
+	all    bool
+	space  string
+	done   int
+}
+
+func (r *spaceReporter) Report(p rjobs.Progress) {
+	d := r.report.details()
+	if !r.all {
+		p.Details = d
+		r.rep.Report(p)
+		return
+	}
+	d["space"], d["space_phase"], d["space_done"], d["space_total"], d["space_unit"] = r.space, p.Phase, int(p.Done), int(p.Total), p.Unit
+	r.rep.Report(rjobs.Progress{Phase: "reconcile", Done: int64(r.done), Unit: "spaces", Details: d})
+}
+
+func (r *DeepReport) details() rjobs.Params {
+	return rjobs.Params{
 		"added":          r.Added,
 		"updated":        r.Updated,
 		"deleted":        r.Deleted,
 		"skipped_spaces": len(r.SkippedSpaces),
 		"failed":         r.Failed,
-	}})
+	}
 }
 
 // gateway returns the injected client when set, otherwise the one the service
@@ -652,13 +715,32 @@ func compare(tree *ACLTree, entries iter.Seq2[NSDumpInfo, error]) (ChangeSet, er
 }
 
 func compareEntry(tree *ACLTree, entry NSDumpInfo) ChangeSet {
-	m, o, ok := tree.Find(cmp.Or(entry.ExpectedACLPath, entry.Path))
+	mandatory, allowed, ok := tree.Find(cmp.Or(entry.VersionOf, entry.Path))
 	if !ok {
 		return nil
 	}
 
-	return calculateChangeSet(m, o, entry.ACLs, entry.Path)
+	switch {
+	case entry.Type == provider.ResourceType_RESOURCE_TYPE_FILE:
+		// EOS gives a file the access of its folder, so the entries of the
+		// folder are not on the file. Only a share of the file itself must be.
+		folderMandatory, folderAllowed, _ := tree.Find(path.Dir(entry.Path))
+		mandatory = slices.DeleteFunc(slices.Clone(mandatory), func(e *ACLEntry) bool {
+			return aclSetContains(folderMandatory, e)
+		})
+		allowed = slices.Concat(allowed, folderMandatory, folderAllowed)
+	case entry.VersionOf != "":
+		// A version folder in a project does not need the entries of the roles,
+		// and must not hold the mandatory entries of the path rules.
+		mandatory = slices.DeleteFunc(slices.Clone(mandatory), func(e *ACLEntry) bool {
+			return aclSetContains(tree.RoleACLs, e) || aclSetContains(tree.PathACLs, e)
+		})
+		allowed = slices.DeleteFunc(slices.Concat(allowed, tree.RoleACLs), func(e *ACLEntry) bool {
+			return aclSetContains(tree.PathACLs, e)
+		})
+	}
 
+	return calculateChangeSet(mandatory, allowed, entry.ACLs, entry.Path)
 }
 
 func calculateChangeSet(mandatory, optional, actual []*ACLEntry, p string) ChangeSet {

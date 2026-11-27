@@ -150,7 +150,7 @@ func toNSDumpInfo(e nsdump.NameSpaceEntry) (reconciliation.NSDumpInfo, bool) {
 		}
 		// AddGrant writes the ACL of a file on its version folder too, because
 		// an overwrite wipes the one on the file.
-		info.ExpectedACLPath = file
+		info.VersionOf = file
 	} else if strings.HasPrefix(path.Base(clean), ".sys.") {
 		return info, false
 	}
