@@ -43,11 +43,11 @@ type NSDumpInfo struct {
 	ID   string                `json:"id"`
 	Type provider.ResourceType `json:"type"`
 	ACLs []*ACLEntry           `json:"acls"`
-	// ExpectedACLPath is the path to look up the expected ACLs for. Empty means
-	// Path. EOS copies the ACL of a file to its version folder, because an
-	// overwrite removes the ACL from the file. The version folder must thus
-	// match the file, not its parent.
-	ExpectedACLPath string `json:"expected_acl_path,omitempty"`
+	// VersionOf is the path of the file whose versions this folder holds. It is
+	// empty if the node is not a version folder. EOS copies the ACL of a file to
+	// its version folder, because an overwrite removes the ACL from the file. The
+	// version folder must thus match the file, not its parent.
+	VersionOf string `json:"version_of,omitempty"`
 }
 
 // ReconcileMethods is what the deep job needs from a storage driver. The

@@ -190,11 +190,11 @@ func TestNSDumpInfo(t *testing.T) {
 	const dir = "/eos/user/j/jdoe"
 
 	tests := []struct {
-		name                string
-		entry               nsdump.NameSpaceEntry
-		wantKept            bool
-		wantACLs            []*reconciliation.ACLEntry
-		wantExpectedACLPath string
+		name          string
+		entry         nsdump.NameSpaceEntry
+		wantKept      bool
+		wantACLs      []*reconciliation.ACLEntry
+		wantVersionOf string
 	}{
 		{
 			name:     "the permissions AddGrant writes",
@@ -232,11 +232,11 @@ func TestNSDumpInfo(t *testing.T) {
 			entry: nsdump.NameSpaceEntry{CID: "1", Path: dir + "/a/", XattrSysAcl: "this is not an acl"},
 		},
 		{
-			name:                "a version folder carries the acl of its file",
-			entry:               nsdump.NameSpaceEntry{CID: "1", Path: dir + "/.sys.v#.notes.md/", XattrSysAcl: "u:173503:rwx"},
-			wantKept:            true,
-			wantACLs:            []*reconciliation.ACLEntry{user("173503", sharehierarchy.PermRW)},
-			wantExpectedACLPath: dir + "/notes.md",
+			name:          "a version folder carries the acl of its file",
+			entry:         nsdump.NameSpaceEntry{CID: "1", Path: dir + "/.sys.v#.notes.md/", XattrSysAcl: "u:173503:rwx"},
+			wantKept:      true,
+			wantACLs:      []*reconciliation.ACLEntry{user("173503", sharehierarchy.PermRW)},
+			wantVersionOf: dir + "/notes.md",
 		},
 		{
 			name:  "a version in a version folder",
@@ -260,8 +260,8 @@ func TestNSDumpInfo(t *testing.T) {
 			if !sameACLs(info.ACLs, tt.wantACLs) {
 				t.Errorf("acls = %s, want %s", formatACLs(info.ACLs), formatACLs(tt.wantACLs))
 			}
-			if info.ExpectedACLPath != tt.wantExpectedACLPath {
-				t.Errorf("expected acl path = %q, want %q", info.ExpectedACLPath, tt.wantExpectedACLPath)
+			if info.VersionOf != tt.wantVersionOf {
+				t.Errorf("version of = %q, want %q", info.VersionOf, tt.wantVersionOf)
 			}
 		})
 	}
