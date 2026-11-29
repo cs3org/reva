@@ -184,10 +184,12 @@ func TestRefreshLockOfAnotherClient(t *testing.T) {
 		t.Fatalf("SetLock: %v", err)
 	}
 
-	other := testLock("lock-1", time.Hour)
-	other.User = &userpb.UserId{OpaqueId: "marie", Idp: lockTestIdp}
-	if _, ok := fs.RefreshLock(ctx, ref, other, "lock-1").(errtypes.BadRequest); !ok {
-		t.Fatalf("expected the refresh of another client to be refused, got %v", fs.RefreshLock(ctx, ref, other, "lock-1"))
+	other := appctx.ContextSetUser(context.Background(), &userpb.User{
+		Id:       &userpb.UserId{OpaqueId: "marie", Idp: lockTestIdp},
+		Username: "marie",
+	})
+	if _, ok := fs.RefreshLock(other, ref, testLock("lock-1", time.Hour), "lock-1").(errtypes.BadRequest); !ok {
+		t.Fatalf("expected the refresh of another client to be refused, got %v", fs.RefreshLock(other, ref, testLock("lock-1", time.Hour), "lock-1"))
 	}
 
 	if _, ok := fs.RefreshLock(ctx, ref, testLock("lock-1", time.Hour), "lock-2").(errtypes.BadRequest); !ok {
@@ -245,6 +247,118 @@ func TestLocksArePerResource(t *testing.T) {
 	for _, p := range []string{"/sf", "/sf/other.txt"} {
 		if _, err := fs.GetLock(ctx, &provider.Reference{Path: p}); !isNotFound(err) {
 			t.Errorf("%s must not be locked, got %v", p, err)
+		}
+	}
+}
+
+// TestLockHolderIsTheCaller makes sure the identity of a lock comes from the
+// authenticated caller: a client must not lock in the name of somebody else.
+func TestLockHolderIsTheCaller(t *testing.T) {
+	fs, ctx, ref := newLockTestLocalfs(t)
+
+	lock := testLock("lock-1", time.Hour)
+	lock.User = &userpb.UserId{OpaqueId: "marie", Idp: lockTestIdp}
+	if err := fs.SetLock(ctx, ref, lock); err != nil {
+		t.Fatalf("SetLock: %v", err)
+	}
+
+	got, err := fs.GetLock(ctx, ref)
+	if err != nil {
+		t.Fatalf("GetLock: %v", err)
+	}
+	if got.GetUser().GetOpaqueId() != "einstein" {
+		t.Errorf("the lock is held by %q, want the caller", got.GetUser().GetOpaqueId())
+	}
+}
+
+// TestUnlockOfAnotherUser makes sure the holder is checked against the caller.
+func TestUnlockOfAnotherUser(t *testing.T) {
+	fs, ctx, ref := newLockTestLocalfs(t)
+
+	if err := fs.SetLock(ctx, ref, testLock("lock-1", time.Hour)); err != nil {
+		t.Fatalf("SetLock: %v", err)
+	}
+
+	marie := appctx.ContextSetUser(context.Background(), &userpb.User{
+		Id:       &userpb.UserId{OpaqueId: "marie", Idp: lockTestIdp},
+		Username: "marie",
+	})
+	if _, ok := fs.Unlock(marie, ref, testLock("lock-1", time.Hour)).(errtypes.BadRequest); !ok {
+		t.Fatalf("expected another user not to unlock the resource, got %v", fs.Unlock(marie, ref, testLock("lock-1", time.Hour)))
+	}
+	if err := fs.Unlock(ctx, ref, testLock("lock-1", time.Hour)); err != nil {
+		t.Fatalf("the holder must still be able to unlock, got %v", err)
+	}
+}
+
+// TestNilLockIsRejected makes sure a malformed request is a bad request and not a
+// panic in the driver.
+func TestNilLockIsRejected(t *testing.T) {
+	fs, ctx, ref := newLockTestLocalfs(t)
+
+	if _, ok := fs.SetLock(ctx, ref, nil).(errtypes.BadRequest); !ok {
+		t.Fatalf("expected a nil lock to be refused by SetLock, got %v", fs.SetLock(ctx, ref, nil))
+	}
+	if _, ok := fs.RefreshLock(ctx, ref, nil, "").(errtypes.BadRequest); !ok {
+		t.Fatalf("expected a nil lock to be refused by RefreshLock, got %v", fs.RefreshLock(ctx, ref, nil, ""))
+	}
+	if _, ok := fs.Unlock(ctx, ref, nil).(errtypes.BadRequest); !ok {
+		t.Fatalf("expected a nil lock to be refused by Unlock, got %v", fs.Unlock(ctx, ref, nil))
+	}
+}
+
+// TestLocksArePerUserHome makes sure two users of a localhome tree can lock their
+// own file, even though they name it the same way.
+func TestLocksArePerUserHome(t *testing.T) {
+	conf := &Config{Root: t.TempDir(), UserLayout: "{{.Username}}", ShareFolder: "/MyShares"}
+	conf.ApplyDefaults()
+	db, err := initializeDB(conf.Root, "test.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+
+	for _, user := range []string{"einstein", "marie"} {
+		dir := path.Join(conf.DataDirectory, user, "sf")
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path.Join(dir, "shared.txt"), []byte("shared"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fs := &localfs{conf: conf, db: db, lockStore: newMemoryLockStore()}
+
+	einstein := appctx.ContextSetUser(context.Background(), &userpb.User{
+		Id:       &userpb.UserId{OpaqueId: "einstein", Idp: lockTestIdp},
+		Username: "einstein",
+	})
+	marie := appctx.ContextSetUser(context.Background(), &userpb.User{
+		Id:       &userpb.UserId{OpaqueId: "marie", Idp: lockTestIdp},
+		Username: "marie",
+	})
+	ref := &provider.Reference{Path: "/sf/shared.txt"}
+
+	if err := fs.SetLock(einstein, ref, testLock("lock-1", time.Hour)); err != nil {
+		t.Fatalf("SetLock of einstein: %v", err)
+	}
+	if err := fs.SetLock(marie, ref, testLock("lock-2", time.Hour)); err != nil {
+		t.Fatalf("SetLock of marie: %v", err)
+	}
+
+	for _, tc := range []struct {
+		ctx  context.Context
+		want string
+	}{
+		{ctx: einstein, want: "lock-1"},
+		{ctx: marie, want: "lock-2"},
+	} {
+		got, err := fs.GetLock(tc.ctx, ref)
+		if err != nil {
+			t.Fatalf("GetLock: %v", err)
+		}
+		if got.GetLockId() != tc.want {
+			t.Errorf("got lock %q, want %q", got.GetLockId(), tc.want)
 		}
 	}
 }

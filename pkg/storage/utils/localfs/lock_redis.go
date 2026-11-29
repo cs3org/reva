@@ -30,6 +30,22 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 )
 
+// replaceScript swaps the payload only when the key still holds the payload that
+// was read, so a lock that expired and was taken again is not overwritten.
+const replaceScript = `
+if redis.call("GET", KEYS[1]) == ARGV[1] then
+	redis.call("SET", KEYS[1], ARGV[2], unpack(ARGV, 3))
+	return 1
+end
+return 0`
+
+// deleteScript removes the key only when it still holds the payload that was read.
+const deleteScript = `
+if redis.call("GET", KEYS[1]) == ARGV[1] then
+	return redis.call("DEL", KEYS[1])
+end
+return 0`
+
 // redisLockStore keeps the locks of a tree in redis, so that every revad
 // instance over that tree sees them.
 type redisLockStore struct {
@@ -38,26 +54,49 @@ type redisLockStore struct {
 }
 
 type redisLockConfig struct {
-	RedisAddress  string `mapstructure:"redis_address"`
-	RedisUsername string `mapstructure:"redis_username"`
-	RedisPassword string `mapstructure:"redis_password"`
-	KeyPrefix     string `mapstructure:"key_prefix"`
+	RedisAddress   string `mapstructure:"redis_address"`
+	RedisUsername  string `mapstructure:"redis_username"`
+	RedisPassword  string `mapstructure:"redis_password"`
+	KeyPrefix      string `mapstructure:"key_prefix"`
+	ConnectTimeout string `mapstructure:"connect_timeout"`
+	CommandTimeout string `mapstructure:"command_timeout"`
 }
 
 func newRedisLockStore(options map[string]any) (*redisLockStore, error) {
-	c := &redisLockConfig{RedisAddress: "127.0.0.1:6379", KeyPrefix: "localfs:"}
+	c := &redisLockConfig{
+		RedisAddress:   "127.0.0.1:6379",
+		KeyPrefix:      "localfs:",
+		ConnectTimeout: "2s",
+		CommandTimeout: "5s",
+	}
 	if err := cfg.Decode(options, c); err != nil {
 		return nil, errors.Wrap(err, "localfs: error reading the redis lock store configuration")
 	}
+	connectTimeout, err := time.ParseDuration(c.ConnectTimeout)
+	if err != nil {
+		return nil, errors.Wrap(err, "localfs: invalid connect_timeout of the redis lock store")
+	}
+	commandTimeout, err := time.ParseDuration(c.CommandTimeout)
+	if err != nil {
+		return nil, errors.Wrap(err, "localfs: invalid command_timeout of the redis lock store")
+	}
 
+	// without a timeout a redis that accepts connections but stops answering
+	// holds the request open past its deadline
+	dialOptions := []redis.DialOption{
+		redis.DialConnectTimeout(connectTimeout),
+		redis.DialReadTimeout(commandTimeout),
+		redis.DialWriteTimeout(commandTimeout),
+		redis.DialUsername(c.RedisUsername),
+		redis.DialPassword(c.RedisPassword),
+	}
 	pool := &redis.Pool{
 		MaxIdle:     10,
 		IdleTimeout: 100 * time.Second,
-		Dial: func() (redis.Conn, error) {
-			return redis.Dial("tcp", c.RedisAddress,
-				redis.DialUsername(c.RedisUsername),
-				redis.DialPassword(c.RedisPassword),
-			)
+		// the context of the request also bounds the dial, so a lock call cannot
+		// outlive its deadline while connecting
+		DialContext: func(ctx context.Context) (redis.Conn, error) {
+			return redis.DialContext(ctx, "tcp", c.RedisAddress, dialOptions...)
 		},
 	}
 	return &redisLockStore{pool: pool, keyPrefix: c.KeyPrefix}, nil
@@ -72,8 +111,8 @@ func (s *redisLockStore) key(key string) string {
 	return s.keyPrefix + key
 }
 
-func (s *redisLockStore) Get(_ context.Context, key string) (*provider.Lock, error) {
-	conn, err := s.pool.GetContext(context.Background())
+func (s *redisLockStore) Get(ctx context.Context, key string) (*provider.Lock, error) {
+	conn, err := s.pool.GetContext(ctx)
 	if err != nil {
 		return nil, errors.Wrap(err, "localfs: error getting the redis connection")
 	}
@@ -95,17 +134,7 @@ func (s *redisLockStore) Get(_ context.Context, key string) (*provider.Lock, err
 }
 
 func (s *redisLockStore) Create(ctx context.Context, key string, lock *provider.Lock) error {
-	return s.set(ctx, key, lock, "NX")
-}
-
-func (s *redisLockStore) Update(ctx context.Context, key string, lock *provider.Lock) error {
-	return s.set(ctx, key, lock, "XX")
-}
-
-// set writes the lock with the given existence condition, so that two instances
-// cannot both create the same lock.
-func (s *redisLockStore) set(_ context.Context, key string, lock *provider.Lock, condition string) error {
-	conn, err := s.pool.GetContext(context.Background())
+	conn, err := s.pool.GetContext(ctx)
 	if err != nil {
 		return errors.Wrap(err, "localfs: error getting the redis connection")
 	}
@@ -116,14 +145,10 @@ func (s *redisLockStore) set(_ context.Context, key string, lock *provider.Lock,
 		return errors.Wrap(err, "localfs: error encoding the lock")
 	}
 
-	args := []any{s.key(key), payload, condition}
-	// the lock also expires in redis, so a crashed revad does not keep it forever
-	if expiration := lock.GetExpiration(); expiration.GetSeconds() > 0 {
-		ttl := time.Until(time.Unix(int64(expiration.GetSeconds()), 0))
-		if ttl <= 0 {
-			return errtypes.BadRequest("lock expiration is in the past")
-		}
-		args = append(args, "EX", int(ttl.Seconds())+1)
+	args := []any{s.key(key), payload, "NX"}
+	args, err = withExpiration(args, lock)
+	if err != nil {
+		return err
 	}
 
 	reply, err := conn.Do("SET", args...)
@@ -131,21 +156,76 @@ func (s *redisLockStore) set(_ context.Context, key string, lock *provider.Lock,
 		return errors.Wrap(err, "localfs: error storing the lock in redis")
 	}
 	if reply == nil {
-		// SET with NX on a taken key, or with XX on a missing one, answers nil
+		// SET with NX on a taken key answers nil
 		return errtypes.Conflict("resource already locked")
 	}
 	return nil
 }
 
-func (s *redisLockStore) Delete(_ context.Context, key string) error {
-	conn, err := s.pool.GetContext(context.Background())
+func (s *redisLockStore) Replace(ctx context.Context, key string, oldLock, newLock *provider.Lock) error {
+	conn, err := s.pool.GetContext(ctx)
 	if err != nil {
 		return errors.Wrap(err, "localfs: error getting the redis connection")
 	}
 	defer conn.Close()
 
-	if _, err := conn.Do("DEL", s.key(key)); err != nil {
-		return errors.Wrap(err, "localfs: error removing the lock from redis")
+	oldPayload, err := protojson.Marshal(oldLock)
+	if err != nil {
+		return errors.Wrap(err, "localfs: error encoding the lock")
+	}
+	newPayload, err := protojson.Marshal(newLock)
+	if err != nil {
+		return errors.Wrap(err, "localfs: error encoding the lock")
+	}
+
+	args := []any{replaceScript, 1, s.key(key), oldPayload, newPayload}
+	args, err = withExpiration(args, newLock)
+	if err != nil {
+		return err
+	}
+
+	swapped, err := redis.Int(conn.Do("EVAL", args...))
+	if err != nil {
+		return errors.Wrap(err, "localfs: error replacing the lock in redis")
+	}
+	if swapped == 0 {
+		return errtypes.Conflict("the lock changed")
 	}
 	return nil
+}
+
+func (s *redisLockStore) Delete(ctx context.Context, key string, oldLock *provider.Lock) error {
+	conn, err := s.pool.GetContext(ctx)
+	if err != nil {
+		return errors.Wrap(err, "localfs: error getting the redis connection")
+	}
+	defer conn.Close()
+
+	oldPayload, err := protojson.Marshal(oldLock)
+	if err != nil {
+		return errors.Wrap(err, "localfs: error encoding the lock")
+	}
+
+	deleted, err := redis.Int(conn.Do("EVAL", deleteScript, 1, s.key(key), oldPayload))
+	if err != nil {
+		return errors.Wrap(err, "localfs: error removing the lock from redis")
+	}
+	if deleted == 0 {
+		return errtypes.Conflict("the lock changed")
+	}
+	return nil
+}
+
+// withExpiration appends the expiration of the lock, so a revad that dies does
+// not keep the resource locked.
+func withExpiration(args []any, lock *provider.Lock) ([]any, error) {
+	expiration := lock.GetExpiration()
+	if expiration.GetSeconds() == 0 {
+		return args, nil
+	}
+	ttl := time.Until(time.Unix(int64(expiration.GetSeconds()), 0))
+	if ttl <= 0 {
+		return nil, errtypes.BadRequest("lock expiration is in the past")
+	}
+	return append(args, "EX", int(ttl.Seconds())+1), nil
 }

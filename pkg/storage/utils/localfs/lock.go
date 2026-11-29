@@ -21,9 +21,11 @@ package localfs
 import (
 	"context"
 	"path"
+	"strings"
 	"sync"
 	"time"
 
+	userpb "github.com/cs3org/go-cs3apis/cs3/identity/user/v1beta1"
 	provider "github.com/cs3org/go-cs3apis/cs3/storage/provider/v1beta1"
 	types "github.com/cs3org/go-cs3apis/cs3/types/v1beta1"
 	"github.com/cs3org/reva/v3/pkg/errtypes"
@@ -35,16 +37,22 @@ import (
 // LockStore keeps the locks of a localfs tree. A single revad keeps them in
 // memory; several revad instances over the same tree have to share a store,
 // because the filesystem itself carries no lock.
+//
+// Replace and Delete are conditional on the lock that was read: the lock of a
+// resource can expire and be taken by another caller between the read and the
+// write, and an unconditional write would then remove the lock of that caller.
 type LockStore interface {
 	// Get returns the lock held on the key, or an errtypes.NotFound.
 	Get(ctx context.Context, key string) (*provider.Lock, error)
 	// Create stores the lock when no lock is held on the key, and fails with an
 	// errtypes.Conflict otherwise. It has to be atomic across instances.
 	Create(ctx context.Context, key string, lock *provider.Lock) error
-	// Update replaces the lock held on the key.
-	Update(ctx context.Context, key string, lock *provider.Lock) error
-	// Delete removes the lock held on the key.
-	Delete(ctx context.Context, key string) error
+	// Replace stores newLock in place of oldLock, and fails with an
+	// errtypes.Conflict when the key no longer holds oldLock.
+	Replace(ctx context.Context, key string, oldLock, newLock *provider.Lock) error
+	// Delete removes oldLock, and fails with an errtypes.Conflict when the key no
+	// longer holds it.
+	Delete(ctx context.Context, key string, oldLock *provider.Lock) error
 }
 
 // memoryLockStore keeps the locks of a single process.
@@ -79,18 +87,24 @@ func (s *memoryLockStore) Create(_ context.Context, key string, lock *provider.L
 	return nil
 }
 
-func (s *memoryLockStore) Update(_ context.Context, key string, lock *provider.Lock) error {
+func (s *memoryLockStore) Replace(_ context.Context, key string, oldLock, newLock *provider.Lock) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	s.locks[key] = proto.Clone(lock).(*provider.Lock)
+	if !proto.Equal(s.locks[key], oldLock) {
+		return errtypes.Conflict("the lock changed")
+	}
+	s.locks[key] = proto.Clone(newLock).(*provider.Lock)
 	return nil
 }
 
-func (s *memoryLockStore) Delete(_ context.Context, key string) error {
+func (s *memoryLockStore) Delete(_ context.Context, key string, oldLock *provider.Lock) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if !proto.Equal(s.locks[key], oldLock) {
+		return errtypes.Conflict("the lock changed")
+	}
 	delete(s.locks, key)
 	return nil
 }
@@ -108,30 +122,44 @@ func newLockStore(c *Config) (LockStore, error) {
 	}
 }
 
-// lockKey names a lock by the path of the resource, so instances that mount the
-// same tree at the same place share the keys.
+// lockKey names a lock by the canonical storage path of the resource, so that a
+// path and a resource id of the same file share the lock, two users with a home
+// of their own do not, and instances that mount the tree at the same place agree.
 func (fs *localfs) lockKey(ctx context.Context, ref *provider.Reference) (string, error) {
 	p, err := fs.resolve(ctx, ref)
 	if err != nil {
 		return "", errors.Wrap(err, "localfs: error resolving reference")
 	}
-	return "localfs:" + path.Join(fs.conf.Root, p), nil
+	// resolve returns an internal path for a resource id and a namespace path for
+	// a path reference; only the latter has to be mapped to its user's directory.
+	if !strings.HasPrefix(p, fs.conf.DataDirectory) {
+		p = fs.wrap(ctx, p)
+	}
+	return "localfs:" + path.Clean(p), nil
 }
 
 // liveLock returns the lock held on the key, and treats an expired lock as no
 // lock at all.
 func (fs *localfs) liveLock(ctx context.Context, key string) (*provider.Lock, error) {
-	lock, err := fs.lockStore.Get(ctx, key)
-	if err != nil {
-		return nil, err
-	}
-	if lockExpired(lock) {
-		if err := fs.lockStore.Delete(ctx, key); err != nil {
-			return nil, errors.Wrap(err, "localfs: error removing the expired lock")
+	for range 3 {
+		lock, err := fs.lockStore.Get(ctx, key)
+		if err != nil {
+			return nil, err
+		}
+		if !lockExpired(lock) {
+			return lock, nil
+		}
+		// the lock may have been taken again in the meantime, and then the delete
+		// conflicts and the new lock is the live one
+		if err := fs.lockStore.Delete(ctx, key, lock); err != nil {
+			if _, ok := err.(errtypes.Conflict); !ok {
+				return nil, errors.Wrap(err, "localfs: error removing the expired lock")
+			}
+			continue
 		}
 		return nil, errtypes.NotFound(key)
 	}
-	return lock, nil
+	return nil, errtypes.NotFound(key)
 }
 
 func lockExpired(lock *provider.Lock) bool {
@@ -142,16 +170,27 @@ func lockExpired(lock *provider.Lock) bool {
 	return time.Unix(int64(expiration.GetSeconds()), 0).Before(time.Now())
 }
 
-// sameLockHolder tells whether the two locks come from the same client. A lock
-// without user and app name is a bare lock id, so it holds for any caller.
-func sameLockHolder(a, b *provider.Lock) bool {
-	if a.GetUser() != nil || b.GetUser() != nil {
-		if !utils.UserEqual(a.GetUser(), b.GetUser()) {
-			return false
-		}
+// lockHolder returns the authenticated caller, which is the only source of the
+// identity a lock is held by: a client must not be able to lock in the name of
+// somebody else.
+func lockHolder(ctx context.Context) (*userpb.UserId, error) {
+	u, err := getUser(ctx)
+	if err != nil {
+		return nil, err
 	}
-	if a.GetAppName() != "" || b.GetAppName() != "" {
-		return a.GetAppName() == b.GetAppName()
+	if u.GetId() == nil {
+		return nil, errtypes.UserRequired("")
+	}
+	return u.Id, nil
+}
+
+// heldBy tells whether the lock was taken by the caller.
+func heldBy(lock *provider.Lock, holder *userpb.UserId, appName string) bool {
+	if lock.GetUser() != nil && !utils.UserEqual(lock.GetUser(), holder) {
+		return false
+	}
+	if lock.GetAppName() != "" && lock.GetAppName() != appName {
+		return false
 	}
 	return true
 }
@@ -168,8 +207,16 @@ func (fs *localfs) GetLock(ctx context.Context, ref *provider.Reference) (*provi
 // SetLock locks the reference. A localfs tree holds one lock per resource, so a
 // second lock is refused until the first one expires or is released.
 func (fs *localfs) SetLock(ctx context.Context, ref *provider.Reference, lock *provider.Lock) error {
+	if lock == nil {
+		return errtypes.BadRequest("no lock to set")
+	}
 	if lock.GetType() == provider.LockType_LOCK_TYPE_SHARED {
 		return errtypes.NotSupported("shared lock not supported")
+	}
+
+	holder, err := lockHolder(ctx)
+	if err != nil {
+		return err
 	}
 
 	key, err := fs.lockKey(ctx, ref)
@@ -182,6 +229,7 @@ func (fs *localfs) SetLock(ctx context.Context, ref *provider.Reference, lock *p
 		return err
 	}
 
+	lock.User = holder
 	if lock.GetCreationTime() == nil {
 		lock.CreationTime = &types.Timestamp{Seconds: uint64(time.Now().Unix())}
 	}
@@ -197,8 +245,16 @@ func (fs *localfs) SetLock(ctx context.Context, ref *provider.Reference, lock *p
 
 // RefreshLock extends an existing lock of the reference.
 func (fs *localfs) RefreshLock(ctx context.Context, ref *provider.Reference, lock *provider.Lock, existingLockID string) error {
+	if lock == nil {
+		return errtypes.BadRequest("no lock to refresh")
+	}
 	if lock.GetType() == provider.LockType_LOCK_TYPE_SHARED {
 		return errtypes.NotSupported("shared lock not supported")
+	}
+
+	holder, err := lockHolder(ctx)
+	if err != nil {
+		return err
 	}
 
 	key, err := fs.lockKey(ctx, ref)
@@ -212,19 +268,25 @@ func (fs *localfs) RefreshLock(ctx context.Context, ref *provider.Reference, loc
 		}
 		return err
 	}
-	if !sameLockHolder(existing, lock) {
+	if !heldBy(existing, holder, lock.GetAppName()) {
 		return errtypes.BadRequest("caller does not hold the lock")
 	}
 	if existingLockID != "" && existing.GetLockId() != existingLockID {
 		return errtypes.BadRequest("mismatched existing lockId: " + existingLockID)
 	}
-	if lock.GetLockId() == "" {
-		lock.LockId = existing.GetLockId()
+
+	refreshed := proto.Clone(lock).(*provider.Lock)
+	refreshed.User = existing.GetUser()
+	if refreshed.GetLockId() == "" {
+		refreshed.LockId = existing.GetLockId()
 	}
 	// a refresh extends the lock, so keep the time it was originally taken
-	lock.CreationTime = existing.GetCreationTime()
+	refreshed.CreationTime = existing.GetCreationTime()
 
-	if err := fs.lockStore.Update(ctx, key, lock); err != nil {
+	if err := fs.lockStore.Replace(ctx, key, existing, refreshed); err != nil {
+		if _, ok := err.(errtypes.Conflict); ok {
+			return errtypes.Conflict("the lock changed while refreshing it")
+		}
 		return errors.Wrap(err, "localfs: error storing the refreshed lock")
 	}
 	return nil
@@ -232,6 +294,15 @@ func (fs *localfs) RefreshLock(ctx context.Context, ref *provider.Reference, loc
 
 // Unlock releases an existing lock of the reference.
 func (fs *localfs) Unlock(ctx context.Context, ref *provider.Reference, lock *provider.Lock) error {
+	if lock == nil {
+		return errtypes.BadRequest("no lock to release")
+	}
+
+	holder, err := lockHolder(ctx)
+	if err != nil {
+		return err
+	}
+
 	key, err := fs.lockKey(ctx, ref)
 	if err != nil {
 		return err
@@ -246,11 +317,14 @@ func (fs *localfs) Unlock(ctx context.Context, ref *provider.Reference, lock *pr
 	if existing.GetLockId() != lock.GetLockId() {
 		return errtypes.BadRequest("lock id does not match")
 	}
-	if !sameLockHolder(existing, lock) {
+	if !heldBy(existing, holder, lock.GetAppName()) {
 		return errtypes.BadRequest("caller does not hold the lock")
 	}
 
-	if err := fs.lockStore.Delete(ctx, key); err != nil {
+	if err := fs.lockStore.Delete(ctx, key, existing); err != nil {
+		if _, ok := err.(errtypes.Conflict); ok {
+			return errtypes.Conflict("the lock changed while releasing it")
+		}
 		return errors.Wrap(err, "localfs: error removing the lock")
 	}
 	return nil

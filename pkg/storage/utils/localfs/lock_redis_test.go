@@ -76,22 +76,59 @@ func TestRedisLockStoreLifecycle(t *testing.T) {
 	}
 
 	refreshed := testLock("lock-1", 2*time.Hour)
-	if err := store.Update(ctx, "key", refreshed); err != nil {
-		t.Fatalf("Update: %v", err)
+	if err := store.Replace(ctx, "key", got, refreshed); err != nil {
+		t.Fatalf("Replace: %v", err)
 	}
 	got, err = store.Get(ctx, "key")
 	if err != nil {
-		t.Fatalf("Get after update: %v", err)
+		t.Fatalf("Get after replace: %v", err)
 	}
 	if got.GetExpiration().GetSeconds() != refreshed.GetExpiration().GetSeconds() {
-		t.Error("the update did not replace the lock")
+		t.Error("the replace did not store the new lock")
 	}
 
-	if err := store.Delete(ctx, "key"); err != nil {
+	if err := store.Delete(ctx, "key", got); err != nil {
 		t.Fatalf("Delete: %v", err)
 	}
 	if _, err := store.Get(ctx, "key"); !isNotFound(err) {
 		t.Fatalf("expected the lock to be gone, got %v", err)
+	}
+}
+
+// TestRedisLockStoreRejectsStaleWrites pins the conditional writes: a caller that
+// read a lock which was replaced in the meantime must not remove or overwrite the
+// lock of the caller that replaced it.
+func TestRedisLockStoreRejectsStaleWrites(t *testing.T) {
+	store := newRedisLockStoreForTest(t)
+	ctx := context.Background()
+
+	if err := store.Create(ctx, "key", testLock("lock-1", time.Hour)); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	stale, err := store.Get(ctx, "key")
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+
+	// another instance replaces the lock
+	current := testLock("lock-2", time.Hour)
+	if err := store.Replace(ctx, "key", stale, current); err != nil {
+		t.Fatalf("Replace: %v", err)
+	}
+
+	if err := store.Delete(ctx, "key", stale); !isConflict(err) {
+		t.Fatalf("expected the stale delete to conflict, got %v", err)
+	}
+	if err := store.Replace(ctx, "key", stale, testLock("lock-3", time.Hour)); !isConflict(err) {
+		t.Fatalf("expected the stale replace to conflict, got %v", err)
+	}
+
+	got, err := store.Get(ctx, "key")
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if got.GetLockId() != "lock-2" {
+		t.Errorf("a stale write replaced the live lock, got %q", got.GetLockId())
 	}
 }
 
