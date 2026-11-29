@@ -62,6 +62,16 @@ type Config struct {
 	Versions            string `mapstructure:"versions"`
 	Shadow              string `mapstructure:"shadow"`
 	References          string `mapstructure:"references"`
+	// DBEngine selects where the ACLs, the favorites, the metadata, the share
+	// references and the recycle bin live. When it is empty the shared engine is
+	// used; sqlite (or an empty engine) keeps the file next to the tree, postgres
+	// keeps the rows in a database the revad instances share.
+	DBEngine   string `mapstructure:"db_engine"`
+	DBUsername string `mapstructure:"db_username"`
+	DBPassword string `mapstructure:"db_password"`
+	DBHost     string `mapstructure:"db_host"`
+	DBPort     int    `mapstructure:"db_port"`
+	DBName     string `mapstructure:"db_name"`
 }
 
 func (c *Config) ApplyDefaults() {
@@ -95,6 +105,7 @@ func (c *Config) ApplyDefaults() {
 
 type localfs struct {
 	conf         *Config
+	dialect      dbDialect
 	db           *sql.DB
 	chunkHandler *chunking.ChunkHandler
 }
@@ -112,18 +123,14 @@ func NewLocalFS(c *Config) (storage.FS, error) {
 		}
 	}
 
-	dbName := "localfs.db"
-	if !c.DisableHome {
-		dbName = "localhomefs.db"
-	}
-
-	db, err := initializeDB(c.Root, dbName)
+	dialect, db, err := openDB(c)
 	if err != nil {
 		return nil, errors.Wrap(err, "localfs: error initializing db")
 	}
 
 	return &localfs{
 		conf:         c,
+		dialect:      dialect,
 		db:           db,
 		chunkHandler: chunking.NewChunkHandler(c.Uploads),
 	}, nil
