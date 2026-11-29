@@ -108,10 +108,31 @@ func initializeSQLiteDB(c *Config) (*sql.DB, error) {
 	return db, nil
 }
 
+// postgresDSN builds a libpq keyword/value connection string. libpq drops a
+// parameter whose unquoted value is empty, so an empty password used to swallow
+// the dbname that follows it and connect to the database named after the user.
+func postgresDSN(info config.Database) string {
+	fields := []string{
+		"host=" + pqValue(info.DBHost),
+		fmt.Sprintf("port=%d", info.DBPort),
+		"user=" + pqValue(info.DBUsername),
+		"dbname=" + pqValue(info.DBName),
+		"sslmode=disable",
+	}
+	if info.DBPassword != "" {
+		fields = append(fields, "password="+pqValue(info.DBPassword))
+	}
+	return strings.Join(fields, " ")
+}
+
+func pqValue(v string) string {
+	v = strings.ReplaceAll(v, `\`, `\\`)
+	v = strings.ReplaceAll(v, "'", `\'`)
+	return "'" + v + "'"
+}
+
 func initializePostgresDB(info config.Database) (*sql.DB, error) {
-	dsn := fmt.Sprintf("host=%s port=%d user=%s password=%s dbname=%s sslmode=disable",
-		info.DBHost, info.DBPort, info.DBUsername, info.DBPassword, info.DBName)
-	db, err := sql.Open("postgres", dsn)
+	db, err := sql.Open("postgres", postgresDSN(info))
 	if err != nil {
 		return nil, errors.Wrap(err, "localfs: error opening postgres DB connection")
 	}

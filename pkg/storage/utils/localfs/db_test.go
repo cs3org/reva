@@ -26,11 +26,13 @@ import (
 	"os"
 	"path"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	userpb "github.com/cs3org/go-cs3apis/cs3/identity/user/v1beta1"
 	provider "github.com/cs3org/go-cs3apis/cs3/storage/provider/v1beta1"
+	"github.com/cs3org/reva/v3/cmd/revad/pkg/config"
 	"github.com/cs3org/reva/v3/pkg/appctx"
 )
 
@@ -120,6 +122,36 @@ func TestUnknownDBEngineIsRefused(t *testing.T) {
 	conf := &Config{Root: t.TempDir(), DisableHome: true, DBEngine: "oracle"}
 	if _, _, err := openDB(conf); err == nil {
 		t.Fatal("expected an unknown engine to be refused")
+	}
+}
+
+// TestPostgresDSN keeps the dbname next to an empty password. libpq drops a
+// parameter whose unquoted value is empty, which silently connected to the
+// database named after the user instead of the configured one.
+func TestPostgresDSN(t *testing.T) {
+	info := config.Database{
+		Engine:     "postgres",
+		DBHost:     "db.example.org",
+		DBPort:     5432,
+		DBUsername: "reva",
+		DBName:     "reva_store",
+	}
+
+	dsn := postgresDSN(info)
+	if !strings.Contains(dsn, "dbname='reva_store'") {
+		t.Errorf("dsn lost the dbname: %q", dsn)
+	}
+	if strings.Contains(dsn, "password=") {
+		t.Errorf("dsn has a password field without a password: %q", dsn)
+	}
+
+	info.DBPassword = "it's a secret"
+	dsn = postgresDSN(info)
+	if !strings.Contains(dsn, `password='it\'s a secret'`) {
+		t.Errorf("dsn did not quote the password: %q", dsn)
+	}
+	if !strings.Contains(dsn, "dbname='reva_store'") {
+		t.Errorf("dsn lost the dbname: %q", dsn)
 	}
 }
 
