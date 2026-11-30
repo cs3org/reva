@@ -1581,8 +1581,8 @@ github.com/wk8/go-ordered-map v1.0.0 h1:BV7z+2PaK8LTSd/mWgY12HyMAo5CEgkHqbkVq2th
 github.com/wk8/go-ordered-map v1.0.0/go.mod h1:9ZIbRunKbuvfPKyBP1SIKLcXNlv74YCOZ3t3VTS6gRk=
 github.com/xhit/go-str2duration v1.2.0/go.mod h1:3cPSlfZlUHVlneIVfePFWcJZsuwf+P1v2SRTV4cUmp4=
 github.com/xiang90/probing v0.0.0-20190116061207-43a291ad63a2/go.mod h1:UETIi67q53MR2AWcXfiuqkDkRtnGDLqkBTpCHuJHxtU=
-github.com/yaronf/httpsign v0.6.3 h1:B1rAwjiJKvZH+e5XE9F2ArYBjkgm1OIpHmpwzUNFlXA=
-github.com/yaronf/httpsign v0.6.3/go.mod h1:8RljgitRr/1Lxiv1EQHuFAHyXFlTxIjsr/TMJVFuDWM=
+github.com/yaronf/httpsign v0.6.5 h1:GnWJlI14fLpPuX9rdWYYuer9q0BLbvCST0stlU+idNE=
+github.com/yaronf/httpsign v0.6.5/go.mod h1:8RljgitRr/1Lxiv1EQHuFAHyXFlTxIjsr/TMJVFuDWM=
 github.com/yuin/goldmark v1.1.25/go.mod h1:3hX8gzYuyVAZsxl0MRgGTJEmQBFcNTphYh9decYSb74=
 github.com/yuin/goldmark v1.1.27/go.mod h1:3hX8gzYuyVAZsxl0MRgGTJEmQBFcNTphYh9decYSb74=
 github.com/yuin/goldmark v1.1.32/go.mod h1:3hX8gzYuyVAZsxl0MRgGTJEmQBFcNTphYh9decYSb74=
