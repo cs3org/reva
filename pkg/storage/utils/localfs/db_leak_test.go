@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"path"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	provider "github.com/cs3org/go-cs3apis/cs3/storage/provider/v1beta1"
@@ -108,13 +109,24 @@ func (s *countingStmt) Close() error {
 	return s.Stmt.Close()
 }
 
+// driverSeq keeps each registration unique: sql.Register rejects a name that is
+// already taken, and `go test -count=2` runs the same test twice in one process.
+var driverSeq atomic.Int64
+
+func newCountingDriver(t *testing.T) (string, *countingDriver) {
+	t.Helper()
+	d := &countingDriver{inner: &sqlite.Driver{}}
+	name := fmt.Sprintf("counting-sqlite3-%d", driverSeq.Add(1))
+	sql.Register(name, d)
+	return name, d
+}
+
 // TestPreparedStatementsAreClosed drives the localfs DB helpers and asserts
 // that every prepared statement is released.
 func TestPreparedStatementsAreClosed(t *testing.T) {
-	d := &countingDriver{inner: &sqlite.Driver{}}
-	sql.Register("counting-sqlite3", d)
+	driverName, d := newCountingDriver(t)
 
-	db, err := sql.Open("counting-sqlite3", path.Join(t.TempDir(), "leak.db"))
+	db, err := sql.Open(driverName, path.Join(t.TempDir(), "leak.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -205,10 +217,9 @@ func TestPreparedStatementsAreClosed(t *testing.T) {
 // so a leak here grows with normal browsing traffic just like the statement
 // leak did.
 func TestResultSetsAreClosed(t *testing.T) {
-	d := &countingDriver{inner: &sqlite.Driver{}}
-	sql.Register("counting-sqlite3-rows", d)
+	driverName, d := newCountingDriver(t)
 
-	db, err := sql.Open("counting-sqlite3-rows", path.Join(t.TempDir(), "rows.db"))
+	db, err := sql.Open(driverName, path.Join(t.TempDir(), "rows.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
