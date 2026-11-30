@@ -45,16 +45,9 @@ func postgresConfig(t *testing.T) *Config {
 	if dsn == "" {
 		t.Skip("set REVA_TEST_POSTGRES_DSN to run the postgres store tests")
 	}
-	u, err := url.Parse(dsn)
+	host, port, username, password, err := parsePostgresDSN(dsn)
 	if err != nil {
 		t.Fatalf("parsing REVA_TEST_POSTGRES_DSN: %v", err)
-	}
-	password, _ := u.User.Password()
-	port := 5432
-	if p := u.Port(); p != "" {
-		if port, err = strconv.Atoi(p); err != nil {
-			t.Fatalf("parsing the port of REVA_TEST_POSTGRES_DSN: %v", err)
-		}
 	}
 
 	admin, err := sql.Open("postgres", dsn)
@@ -78,11 +71,165 @@ func postgresConfig(t *testing.T) *Config {
 		Root:        t.TempDir(),
 		DisableHome: true,
 		DBEngine:    "postgres",
-		DBUsername:  u.User.Username(),
+		DBUsername:  username,
 		DBPassword:  password,
-		DBHost:      u.Hostname(),
+		DBHost:      host,
 		DBPort:      port,
 		DBName:      name,
+	}
+}
+
+// parsePostgresDSN extracts the connection options from a libpq connection
+// string, in either URI form (postgres://user:pass@host:port/db) or keyword
+// form (host=... user=... password=... port=...).
+func parsePostgresDSN(dsn string) (host string, port int, username, password string, err error) {
+	port = 5432
+	if strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://") {
+		u, perr := url.Parse(dsn)
+		if perr != nil {
+			return "", 0, "", "", perr
+		}
+		username = u.User.Username()
+		password, _ = u.User.Password()
+		host = u.Hostname()
+		if p := u.Port(); p != "" {
+			if port, err = strconv.Atoi(p); err != nil {
+				return "", 0, "", "", fmt.Errorf("port %q: %w", p, err)
+			}
+		}
+		return host, port, username, password, nil
+	}
+
+	kv, err := parseKeywordDSN(dsn)
+	if err != nil {
+		return "", 0, "", "", err
+	}
+	if h := kv["host"]; h != "" {
+		host = strings.Split(h, ",")[0]
+	}
+	if p := kv["port"]; p != "" {
+		if port, err = strconv.Atoi(p); err != nil {
+			return "", 0, "", "", fmt.Errorf("port %q: %w", p, err)
+		}
+	}
+	return host, port, kv["user"], kv["password"], nil
+}
+
+// parseKeywordDSN splits a libpq keyword/value string. Values may be single
+// quoted and may contain backslash escapes.
+func parseKeywordDSN(dsn string) (map[string]string, error) {
+	kv := map[string]string{}
+	for i := 0; i < len(dsn); {
+		for i < len(dsn) && isDSNSpace(dsn[i]) {
+			i++
+		}
+		if i == len(dsn) {
+			break
+		}
+		start := i
+		for i < len(dsn) && dsn[i] != '=' && !isDSNSpace(dsn[i]) {
+			i++
+		}
+		if i == len(dsn) || dsn[i] != '=' {
+			return nil, fmt.Errorf("malformed connection string near %q", dsn[start:])
+		}
+		key := dsn[start:i]
+		i++
+
+		var value strings.Builder
+		if i < len(dsn) && dsn[i] == '\'' {
+			i++
+			closed := false
+			for i < len(dsn) && !closed {
+				switch dsn[i] {
+				case '\\':
+					if i+1 == len(dsn) {
+						return nil, fmt.Errorf("unterminated escape in %q", key)
+					}
+					value.WriteByte(dsn[i+1])
+					i += 2
+				case '\'':
+					closed = true
+					i++
+				default:
+					value.WriteByte(dsn[i])
+					i++
+				}
+			}
+			if !closed {
+				return nil, fmt.Errorf("unterminated quoted value for %q", key)
+			}
+		} else {
+			for i < len(dsn) && !isDSNSpace(dsn[i]) {
+				if dsn[i] == '\\' && i+1 < len(dsn) {
+					value.WriteByte(dsn[i+1])
+					i += 2
+					continue
+				}
+				value.WriteByte(dsn[i])
+				i++
+			}
+		}
+		kv[key] = value.String()
+	}
+	return kv, nil
+}
+
+func isDSNSpace(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\n' || b == '\r'
+}
+
+func TestParsePostgresDSN(t *testing.T) {
+	tests := []struct {
+		name     string
+		dsn      string
+		host     string
+		port     int
+		username string
+		password string
+	}{
+		{
+			name:     "uri",
+			dsn:      "postgres://reva:s3cret@db.example:5433/reva?sslmode=disable",
+			host:     "db.example",
+			port:     5433,
+			username: "reva",
+			password: "s3cret",
+		},
+		{
+			name:     "keyword",
+			dsn:      "host=localhost user=reva password=s3cret port=5433 dbname=reva sslmode=disable",
+			host:     "localhost",
+			port:     5433,
+			username: "reva",
+			password: "s3cret",
+		},
+		{
+			name:     "keyword with quoted password",
+			dsn:      `host=localhost user=reva password='s3 cret' dbname=reva`,
+			host:     "localhost",
+			port:     5432,
+			username: "reva",
+			password: "s3 cret",
+		},
+		{
+			name:     "keyword defaults",
+			dsn:      "user=reva dbname=reva",
+			port:     5432,
+			username: "reva",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			host, port, username, password, err := parsePostgresDSN(tt.dsn)
+			if err != nil {
+				t.Fatalf("parsePostgresDSN: %v", err)
+			}
+			if host != tt.host || port != tt.port || username != tt.username || password != tt.password {
+				t.Errorf("got host=%q port=%d user=%q password=%q, want host=%q port=%d user=%q password=%q",
+					host, port, username, password, tt.host, tt.port, tt.username, tt.password)
+			}
+		})
 	}
 }
 
