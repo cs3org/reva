@@ -21,6 +21,10 @@
         "url": "/docs/components/grpc-services/appregistry/"
       },
       {
+        "title": "storageprovider",
+        "url": "/docs/components/grpc-services/storageprovider/"
+      },
+      {
         "title": "datagateway",
         "url": "/docs/components/http-services/datagateway/"
       },
@@ -31,6 +35,10 @@
       {
         "title": "gateway",
         "url": "/docs/components/http-services/gateway/"
+      },
+      {
+        "title": "reconciliation",
+        "url": "/docs/components/serverless-services/reconciliation/"
       }
     ]
   },

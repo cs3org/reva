@@ -13,6 +13,10 @@
       {
         "title": "spacesregistry",
         "url": "/docs/components/grpc-services/spacesregistry/"
+      },
+      {
+        "title": "reconciliation",
+        "url": "/docs/components/serverless-services/reconciliation/"
       }
     ]
   },

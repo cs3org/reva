@@ -15,8 +15,8 @@
         "fields": [
           {
             "key": "stats",
-            "type": "struct{RefreshInterval string; Namespace string; OwnerAttributesFile string; OwnerAttributesKey string; OwnerAttributes []string}",
-            "source": "pkg/prom/stats/stats.go#L57"
+            "type": "struct{RefreshInterval string; Namespace string; OwnerAttributesFile string; OwnerAttributesKey string; OwnerAttributes []string; LogCountsInterval string}",
+            "source": "pkg/prom/stats/stats.go#L59"
           }
         ]
       }
@@ -36,6 +36,6 @@
   "title": "stats"
 }
 
-Package stats is the prometheus collector turning the fleet's service statistics into metrics. It needs no configuration: through the Admin API it finds the services advertising a "stats" invocation and invokes them on a background refresh loop, and it serves the cached results — a scrape never triggers an invocation.
+Package stats is the prometheus collector turning the fleet's service statistics into metrics. It is opt-in: it starts only when the prometheus service config has a stats section (which may be empty). Through the Admin API it finds the services advertising a "stats" invocation and invokes them on a background refresh loop, and it serves the cached results — a scrape never triggers an invocation.
 
 If an owner-attributes file is present (default /etc/revad/owner-attributes.json, a JSON object mapping owner ids to attribute key/value pairs), per-owner samples are folded by those attributes and the attribute keys become metric labels; without the file they collapse into plain totals. owner\_attributes limits the labels to the given keys, and owner\_attributes\_key reads the owner map from one key of the file. The attribute vocabulary is entirely the site's: reva only forwards it.

@@ -128,6 +128,13 @@
             "type": "string",
             "description": "LightweightHomeLayout is the path of the folder shared with a lightweight\naccount as its home on login. Empty disables lightweight homes.",
             "source": "internal/grpc/services/gateway/gateway.go#L74"
+          },
+          {
+            "key": "share_resolution_timeout",
+            "type": "int",
+            "default": "3",
+            "description": "ShareResolutionTimeout is the time in seconds to stat all the received\nshares of a user. The shares that are not resolved in time are left out.",
+            "source": "internal/grpc/services/gateway/gateway.go#L77"
           }
         ]
       },

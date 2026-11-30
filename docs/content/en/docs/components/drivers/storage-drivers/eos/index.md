@@ -299,6 +299,39 @@
             "default": "\"2766\"",
             "description": "GID of a user known to EOS on whose behalf accesses are done for external (lw, federated) users.",
             "source": "pkg/storage/fs/eos/config.go#L191"
+          },
+          {
+            "key": "ns_inspect_binary",
+            "type": "string",
+            "default": "\"/usr/bin/eos-ns-inspect\"",
+            "description": "The deep reconciliation job reads the namespace with eos-ns-inspect, which\nreads QuarkDB directly instead of asking the MGM for each node.",
+            "source": "pkg/storage/fs/eos/config.go#L195"
+          },
+          {
+            "key": "ns_inspect_quarkdb_nodes",
+            "type": "[]string",
+            "description": "The QuarkDB nodes of the instance, e.g. [\"eoshome-i01-qdb.cern.ch:7777\"].",
+            "source": "pkg/storage/fs/eos/config.go#L196"
+          },
+          {
+            "key": "ns_inspect_password_file",
+            "type": "string",
+            "description": "The QuarkDB password file of the instance.",
+            "source": "pkg/storage/fs/eos/config.go#L197"
+          },
+          {
+            "key": "nsdump_driver",
+            "type": "string",
+            "default": "\"chunked\"",
+            "description": "How a namespace dump is read: chunked writes it to a file first, memory keeps it in memory.",
+            "source": "pkg/storage/fs/eos/config.go#L198"
+          },
+          {
+            "key": "nsdump_tmp_dir",
+            "type": "string",
+            "default": "os.TempDir()",
+            "description": "Where the chunked driver writes a dump. It takes about 800 MB per million nodes.",
+            "source": "pkg/storage/fs/eos/config.go#L199"
           }
         ]
       }

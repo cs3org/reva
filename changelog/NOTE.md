@@ -1,185 +1,115 @@
-Changelog for reva 3.15.3 (2026-11-20)
+Changelog for reva 3.16.0 (2026-11-30)
 =======================================
 
-The following sections list the changes in reva 3.15.3 relevant to
+The following sections list the changes in reva 3.16.0 relevant to
 reva users. The changes are ordered by importance.
 
 Summary
 -------
 
- * Fix #6007: Dont get user groups when resolving users in sharemgr
- * Fix #6002: Don't fetch groups for federated or guest accounts
- * Fix #6030: Allow downloading shared files
- * Fix #6039: Update ref to publiccode file in release script
- * Fix #5751: Fix strconv.Atoi overflow on 32-bit platforms
- * Fix #5979: Don't use the default gowebdav auth
- * Fix #6006: Look up each project space once per listing
- * Chg #6004: New website
- * Chg #6031: OCM always signs and needs signing_key and endpoint
- * Chg #6021: Add publiccode.yaml
- * Chg #6037: Add creator of share to shallow job journal
- * Enh #6034: Cephmount allow byte ranges
- * Enh #5991: Expose labels over libregraph
- * Enh #6019: Log the user and user agent of each http request
- * Enh #6018: Count warn and error log messages
- * Enh #6016: Log the account type at login
- * Enh #5986: OCM cleanups
- * Enh #6009: Serve webapps to OCM users
- * Enh #6015: Count created projects in the projects stats
- * Enh #6008: Refuse propfind with depth infinity
- * Enh #6029: Report current batch in shallow job
- * Enh #6027: Return full public link url in GRPC layer
- * Enh #6000: Lookup grantee user type in the grpc gateway layer
+ * Fix #6073: Fixes for deep shares reconciliation job
+ * Fix #6045: Do not schedule job on runner without store
+ * Chg #6047: Parallelize shares call in propfind
+ * Chg #6038: Don't fetch user groups when not needed
+ * Enh #6046: Lookup owners via the gateway
+ * Enh #5790: Deep reconciliation job
+ * Enh #6055: Replace gcache with ttlcache
+ * Enh #6054: Take owner / group modbits into account on EOS
+ * Enh #6062: Read the fleet's log counts from the stats collector
+ * Enh #6060: Report job progress per batch
+ * Enh #6061: Set timeout in drives call
+ * Enh #6063: Start the stats collector only when configured
+ * Enh #6059: Rjobs: return periodic job status, return trigger id
 
 Details
 -------
 
- * Bugfix #6007: Dont get user groups when resolving users in sharemgr
+ * Bugfix #6073: Fixes for deep shares reconciliation job
 
-   https://github.com/cs3org/reva/pull/6007
+   - include stderr of eos-ns-inspect in the error when the dump fails - log "run aborted" with the
+   error when a run fails, instead of "run finished" - only count a space as done once it was
+   compared, so a failed space no longer shows 1/1 - report progress within a space (shares, dump,
+   compare, apply), with the counts in the details - files only need the ACLs of a share on the file
+   itself; the ACLs of the parent folder are allowed but not required - version folders in projects
+   don't need the role ACLs, and must not hold the mandatory ACLs of path rules (e.g. wwweos) -
+   rename ExpectedACLPath to VersionOf
 
- * Bugfix #6002: Don't fetch groups for federated or guest accounts
+   https://github.com/cs3org/reva/pull/6073
 
-   Public-link guests and OCM users are not known to any user backend, so every group lookup for
-   them failed. With the REST driver, each lookup was a failed request to the CERN authorization
-   service.
+ * Bugfix #6045: Do not schedule job on runner without store
 
-   https://github.com/cs3org/reva/pull/6002
+   https://github.com/cs3org/reva/pull/6045
 
- * Bugfix #6030: Allow downloading shared files
+ * Change #6047: Parallelize shares call in propfind
 
-   We allow HEAD and GET on resource IDs now, as this is the call the web client makes to download a
-   shared file.
+   https://github.com/cs3org/reva/pull/6047
 
-   https://github.com/cs3org/reva/pull/6030
+ * Change #6038: Don't fetch user groups when not needed
 
- * Bugfix #6039: Update ref to publiccode file in release script
+   https://github.com/cs3org/reva/pull/6038
 
-   https://github.com/cs3org/reva/pull/6039
+ * Enhancement #6046: Lookup owners via the gateway
 
- * Bugfix #5751: Fix strconv.Atoi overflow on 32-bit platforms
+   Previously ceph had been looking up owners via `sssd` and this is very slow so now we do the same
+   thing for ceph and change the lookups to go via the gateway to speed things up where possible.
 
-   `strconv.Atoi` uses the platform `int` size, which is 32-bit on armv7. The version and trash
-   suffixes are 13-digit millisecond timestamps, so parsing them overflowed and the entry was
-   silently dropped from `ListRevisions` and the recycle bin. Parse them as `int64` instead.
+   https://github.com/cs3org/reva/pull/6046
 
-   https://github.com/cs3org/reva/pull/5751
+ * Enhancement #5790: Deep reconciliation job
 
- * Bugfix #5979: Don't use the default gowebdav auth
+   This PR adds a new type of job: the deep reconciliation job. This job searches through a whole
+   space (every file / folder), and makes adjustments to resources whose ACL does not match what is
+   stored in the share database, or configured as an acceptable entry.
 
-   When using the default gowebdav authentication the first request is sent twice, to limit the
-   number of requests this is now fixed.
+   https://github.com/cs3org/reva/pull/5790
 
-   https://github.com/cs3org/reva/pull/5979
+ * Enhancement #6055: Replace gcache with ttlcache
 
- * Bugfix #6006: Look up each project space once per listing
+   Every idle revad uses about 400 MB, because gcache allocates the full map of a cache when it is
+   built. With a size of 1,000,000, one empty cache takes about 56 MB. This PR moves these caches to
+   ttlcache, which grows with the entries.
 
-   For each entry of a listing, the gateway asked the spaces registry for the project space, and the
-   registry stat'ed the home and all public spaces to find it. For a user who is not a project member
-   nothing was cached. Space roles also gave back share permissions on a space root, so a project
-   admin could share the root of the project.
+   https://github.com/cs3org/reva/pull/6055
 
-   https://github.com/cs3org/reva/pull/6006
+ * Enhancement #6054: Take owner / group modbits into account on EOS
 
- * Change #6004: New website
+   https://github.com/cs3org/reva/pull/6054
 
-   The website hosting the auto-generated docs has been completely renewed
+ * Enhancement #6062: Read the fleet's log counts from the stats collector
 
-   https://github.com/cs3org/reva/pull/6004/
+   Every service exposes a built-in `logcounts` invocation with its process's counts of log
+   messages at warn level or above. The prometheus `stats` collector reads it across the fleet
+   (every `log_counts_interval`, default 1m) and exports
+   `<namespace>_fleet_log_messages_total{service, host, level}`, named after each
+   process's config file, so the services need no `/metrics` endpoint of their own. The processes
+   of a host sharing a config file name are summed into one series, which stays monotonic when a
+   process misses a refresh or restarts. Zero or negative intervals are now rejected.
 
- * Change #6031: OCM always signs and needs signing_key and endpoint
+   https://github.com/cs3org/reva/pull/6062
 
-   We will now enforce that all our outgoing OCM requests are signed and this also means that a
-   signing key and the public endpoint are required if OCM is enabled.
+ * Enhancement #6060: Report job progress per batch
 
-   https://github.com/cs3org/reva/pull/6031
+   https://github.com/cs3org/reva/pull/6060
 
- * Change #6021: Add publiccode.yaml
+ * Enhancement #6061: Set timeout in drives call
 
-   https://github.com/cs3org/reva/pull/6021
+   We now time out when trying to resolve shares and public spaces. This should ensure that web can
+   at least show whatever is available in case of an outage, instead of hanging completely.
 
- * Change #6037: Add creator of share to shallow job journal
+   https://github.com/cs3org/reva/pull/6061
 
-   https://github.com/cs3org/reva/pull/6037
+ * Enhancement #6063: Start the stats collector only when configured
 
- * Enhancement #6034: Cephmount allow byte ranges
+   The fleet stats collector of the prometheus service now starts only when
+   `[http.services.prometheus.stats]` is present. Any revad can then serve /metrics, e.g. for
+   reva_log_messages_total, without querying the fleet through the Admin API every few
+   minutes. Sites that relied on the implicit default must add an (even empty) stats section to
+   keep the stats metrics.
 
-   When calling download on the Cephmount driver we previously did not allow byte ranges, now this
-   is allowed and should be served since clients like WebDav rclone require this.
+   https://github.com/cs3org/reva/pull/6063
 
-   https://github.com/cs3org/reva/pull/6034
+ * Enhancement #6059: Rjobs: return periodic job status, return trigger id
 
- * Enhancement #5991: Expose labels over libregraph
-
-   This way, we can support adding spaces and shares to your favorites
-
-   https://github.com/cs3org/reva/pull/5991
-
- * Enhancement #6019: Log the user and user agent of each http request
-
-   The "processed http request" line now carries the authenticated user and the request's user
-   agent, so the usage metrics can count the users of each client, the web UI included, whose proxy
-   cannot see the user.
-
-   https://github.com/cs3org/reva/pull/6019
-
- * Enhancement #6018: Count warn and error log messages
-
-   Expose `reva_log_messages_total{level}` on `/metrics` (prefix set by `logs.namespace`),
-   incremented for each emitted log message at warn level or above.
-
-   https://github.com/cs3org/reva/pull/6018
-
- * Enhancement #6016: Log the account type at login
-
-   The gateway logs one "user authenticated" line per successful login, with the username, the
-   account type and the auth type, for the usage metrics.
-
-   https://github.com/cs3org/reva/pull/6016
-
- * Enhancement #5986: OCM cleanups
-
-   This PR regroups some left-over cleanup on the OCM logic, following recent merges.
-
-   https://github.com/cs3org/reva/pull/5986
-
- * Enhancement #6009: Serve webapps to OCM users
-
-   https://github.com/cs3org/reva/pull/6009
-
- * Enhancement #6015: Count created projects in the projects stats
-
-   The projects catalogue statistics now include a projects_created counter by storage, which
-   also counts soft-deleted projects.
-
-   https://github.com/cs3org/reva/pull/6015
-
- * Enhancement #6008: Refuse propfind with depth infinity
-
-   A PROPFIND with Depth: infinity walked the whole tree in one request and kept all of it in memory.
-   One such request on a project folder took more than two minutes. Web only uses depth 0 and 1, so
-   ocdav now answers it with 403, as RFC 4918 allows, for files, spaces and the trash bin. Depth
-   infinity on COPY and MOVE is not changed.
-
-   https://github.com/cs3org/reva/pull/6008/
-
- * Enhancement #6029: Report current batch in shallow job
-
-   https://github.com/cs3org/reva/pull/6029
-
- * Enhancement #6027: Return full public link url in GRPC layer
-
-   The token was the only thing that was returned when creating a public link in the GRPC layer, as
-   the full public link was constructed in the HTTP layer. This is fixed with this change as it
-   causes issues for the GRPC clients.
-
-   https://github.com/cs3org/reva/pull/6027
-
- * Enhancement #6000: Lookup grantee user type in the grpc gateway layer
-
-   Previously this has been done in the HTTP layer, which means requests going straight to the GRPC
-   layer will fail if there's no user type set
-
-   https://github.com/cs3org/reva/pull/6000
+   https://github.com/cs3org/reva/pull/6059
 
 

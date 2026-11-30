@@ -16,14 +16,14 @@
           {
             "key": "",
             "type": "config.Database",
-            "source": "pkg/projects/manager/sql/sql.go#L55",
+            "source": "pkg/projects/manager/sql/sql.go#L56",
             "embeds": "config.Database"
           },
           {
             "key": "cache_ttl",
             "type": "int",
             "description": "CacheTTL (seconds) determines how long the list of projects will be stored in a cache\nbefore a new database query is executed. The default, 0, corresponds to 60 seconds.",
-            "source": "pkg/projects/manager/sql/sql.go#L58"
+            "source": "pkg/projects/manager/sql/sql.go#L59"
           }
         ]
       }

@@ -17,71 +17,86 @@
             "key": "jobs",
             "type": "[]string",
             "description": "Jobs are the jobs to run, by name. Each one is configured in its own\nsection, so enabling a job means listing it here and giving it a\nschedule.",
-            "source": "internal/serverless/services/reconciliation/reconciliation.go#L69"
+            "source": "internal/serverless/services/reconciliation/reconciliation.go#L80"
           },
           {
             "key": "jwt_secret",
             "type": "string",
             "default": "shared jwt_secret",
             "description": "JWTSecret signs the token the jobs authenticate their own calls with.\nFalls back to [shared].",
-            "source": "internal/serverless/services/reconciliation/reconciliation.go#L72"
+            "source": "internal/serverless/services/reconciliation/reconciliation.go#L83"
           },
           {
             "key": "service_user_name",
             "type": "string",
             "description": "ServiceUserName is the account the jobs act as. It has to be known to the\nstorage: the EOS driver reads the ACLs of a node as the caller before it\nhands them out.",
-            "source": "internal/serverless/services/reconciliation/reconciliation.go#L76"
+            "source": "internal/serverless/services/reconciliation/reconciliation.go#L87"
           },
           {
             "key": "service_user_uid",
             "type": "int64",
             "description": "ServiceUserUID and ServiceUserGID are that account's ids. The EOS driver\nrefuses a caller without them, so neither may be zero.",
-            "source": "internal/serverless/services/reconciliation/reconciliation.go#L79"
+            "source": "internal/serverless/services/reconciliation/reconciliation.go#L90"
           },
           {
             "key": "service_user_gid",
             "type": "int64",
-            "source": "internal/serverless/services/reconciliation/reconciliation.go#L80"
+            "source": "internal/serverless/services/reconciliation/reconciliation.go#L91"
           },
           {
             "key": "share_driver",
             "type": "string",
             "default": "\"sql\"",
             "description": "ShareDriver and PublicShareDriver name the managers the jobs reconcile,\nthe same drivers the usershareprovider and the publicshareprovider run\non. Their configuration falls back to [shared], so it normally does not\nhave to be repeated here.",
-            "source": "internal/serverless/services/reconciliation/reconciliation.go#L85"
+            "source": "internal/serverless/services/reconciliation/reconciliation.go#L96"
           },
           {
             "key": "share_drivers",
             "type": "map[string]map[string]any",
-            "source": "internal/serverless/services/reconciliation/reconciliation.go#L86"
+            "source": "internal/serverless/services/reconciliation/reconciliation.go#L97"
           },
           {
             "key": "publicshare_driver",
             "type": "string",
             "default": "\"sql\"",
-            "source": "internal/serverless/services/reconciliation/reconciliation.go#L87"
+            "source": "internal/serverless/services/reconciliation/reconciliation.go#L98"
           },
           {
             "key": "publicshare_drivers",
             "type": "map[string]map[string]any",
-            "source": "internal/serverless/services/reconciliation/reconciliation.go#L88"
+            "source": "internal/serverless/services/reconciliation/reconciliation.go#L99"
+          },
+          {
+            "key": "projects_driver",
+            "type": "string",
+            "default": "\"sql\"",
+            "description": "ProjectsDriver names the project catalogue the deep job reads the\nproject roles from, the same driver the spaces registry runs on.",
+            "source": "internal/serverless/services/reconciliation/reconciliation.go#L102"
+          },
+          {
+            "key": "projects_drivers",
+            "type": "map[string]map[string]any",
+            "source": "internal/serverless/services/reconciliation/reconciliation.go#L103"
           },
           {
             "key": "orphan",
             "type": "reconciliation.Config",
-            "description": "Orphan configures the orphan job.",
-            "source": "internal/serverless/services/reconciliation/reconciliation.go#L90"
+            "source": "internal/serverless/services/reconciliation/reconciliation.go#L104"
           },
           {
             "key": "shallow",
             "type": "reconciliation.Config",
-            "description": "Shallow configures the shallow job.",
-            "source": "internal/serverless/services/reconciliation/reconciliation.go#L92"
+            "source": "internal/serverless/services/reconciliation/reconciliation.go#L105"
           },
           {
             "key": "expired",
             "type": "reconciliation.Config",
-            "source": "internal/serverless/services/reconciliation/reconciliation.go#L93"
+            "source": "internal/serverless/services/reconciliation/reconciliation.go#L106"
+          },
+          {
+            "key": "deep",
+            "type": "reconciliation.DeepConfig",
+            "source": "internal/serverless/services/reconciliation/reconciliation.go#L107"
           }
         ]
       }
