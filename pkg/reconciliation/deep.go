@@ -351,11 +351,8 @@ func (j *DeepJob) run(ctx context.Context, spaceID string, rep rjobs.Reporter) (
 	}
 	report.progress(rep, done, seen)
 
-	end, msg := log.Info(), "reconciliation: run finished"
-	if stopped != nil {
-		end, msg = log.Error().Err(stopped), "reconciliation: run aborted"
-	}
-	end.
+	log.Info().
+		Err(stopped).
 		Str("event", EventDeepEnd).
 		Bool("dry_run", j.DryRun).
 		Int("spaces", report.Spaces).
@@ -364,7 +361,7 @@ func (j *DeepJob) run(ctx context.Context, spaceID string, rep rjobs.Reporter) (
 		Int("deleted", report.Deleted).
 		Int("skipped_spaces", len(report.SkippedSpaces)).
 		Int("failed", report.Failed).
-		Msg(msg)
+		Msg("reconciliation: run ended")
 
 	return report, stopped
 }
@@ -523,9 +520,6 @@ func (j *DeepJob) runAnalysis(ctx context.Context, gw gateway.GatewayAPIClient, 
 	// Finally, construct the tree. The space root goes first: its entries are
 	// set recursively, so every node of the space needs them.
 	tree := NewACLTree()
-	if p.SpaceType == spaces.SpaceTypeProject {
-		tree.RoleACLs = p.MandatoryACLs
-	}
 	tree.Insert(&ACLNode{
 		Path:          path,
 		MandatoryACLs: p.MandatoryACLs,
@@ -540,7 +534,6 @@ func (j *DeepJob) runAnalysis(ctx context.Context, gw gateway.GatewayAPIClient, 
 			MandatoryACLs: r.MandatoryACLs,
 			AllowedACLs:   r.AllowedACLs,
 		})
-		tree.PathACLs = append(tree.PathACLs, r.MandatoryACLs...)
 	}
 	for _, s := range sharesWithPaths {
 		tree.Insert(s.toTreeNode())
@@ -684,24 +677,17 @@ func compareEntry(tree *ACLTree, entry NSDumpInfo) ChangeSet {
 		return nil
 	}
 
-	switch {
-	case entry.Type == provider.ResourceType_RESOURCE_TYPE_FILE:
-		// EOS gives a file the access of its folder, so the entries of the
-		// folder are not on the file. Only a share of the file itself must be.
-		folderMandatory, folderAllowed, _ := tree.Find(path.Dir(entry.Path))
+	if entry.Type == provider.ResourceType_RESOURCE_TYPE_FILE || entry.VersionOf != "" {
+		// For files, EOS takes the access of its parent folder into account, so
+		// the entries of the folder do not need to be on the file. Only a share
+		// of the file itself must be.
+		// If a file was shared directly, we keep that ACL on the version folder,
+		// so the same rules count for it
+		folderMandatory, folderAllowed, _ := tree.Find(path.Dir(cmp.Or(entry.VersionOf, entry.Path)))
 		mandatory = slices.DeleteFunc(slices.Clone(mandatory), func(e *ACLEntry) bool {
 			return aclSetContains(folderMandatory, e)
 		})
 		allowed = slices.Concat(allowed, folderMandatory, folderAllowed)
-	case entry.VersionOf != "":
-		// A version folder in a project does not need the entries of the roles,
-		// and must not hold the mandatory entries of the path rules.
-		mandatory = slices.DeleteFunc(slices.Clone(mandatory), func(e *ACLEntry) bool {
-			return aclSetContains(tree.RoleACLs, e) || aclSetContains(tree.PathACLs, e)
-		})
-		allowed = slices.DeleteFunc(slices.Concat(allowed, tree.RoleACLs), func(e *ACLEntry) bool {
-			return aclSetContains(tree.PathACLs, e)
-		})
 	}
 
 	return calculateChangeSet(mandatory, allowed, entry.ACLs, entry.Path)

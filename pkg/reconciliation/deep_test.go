@@ -328,8 +328,8 @@ func TestApplyingAWrongPermissionKeepsTheGrantee(t *testing.T) {
 }
 
 // A storage can keep a copy of the ACL of a file on another node, as EOS does
-// on the version folder. The copy must carry the entries of the file, so a
-// missing one is added and a present one stays.
+// on the version folder. The copy is compared as the file, so it does not need
+// the entries of the folder.
 func TestCompareVersionFolder(t *testing.T) {
 	const versions = testSpaceRoot + "/shared/.sys.v#.notes.md/"
 
@@ -339,8 +339,7 @@ func TestCompareVersionFolder(t *testing.T) {
 		want ChangeSet
 	}{
 		{
-			name: "the copy misses the share of its file",
-			want: ChangeSet{{Path: versions, Action: ActionAdd, ACL: aliceEntry()}},
+			name: "the copy does not need the share of its folder",
 		},
 		{
 			name: "the copy carries the share of its file",
@@ -787,10 +786,9 @@ func TestCompareFileExpectsOnlyItsOwnShare(t *testing.T) {
 	}
 }
 
-// The roles of a project give access through the folders, so a version folder
-// does not need their entries. It may hold them, and it still needs the share
-// of its file.
-func TestCompareVersionFolderWithoutRoles(t *testing.T) {
+// A version folder does not need the entries of its folders, such as the roles
+// of a project. It may hold them.
+func TestCompareVersionFolderWithoutFolderEntries(t *testing.T) {
 	const versions = testSpaceRoot + "/shared/.sys.v#.notes.md/"
 	tests := []struct {
 		name string
@@ -806,16 +804,14 @@ func TestCompareVersionFolderWithoutRoles(t *testing.T) {
 			acls: []*ACLEntry{aliceEntry(), adminsEntry()},
 		},
 		{
-			name: "the share of the file is still added",
-			want: ChangeSet{{Path: versions, Action: ActionAdd, ACL: aliceEntry()}},
+			name: "the copy does not need the share of its folder",
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			tree := testTree()
-			tree.RoleACLs = []*ACLEntry{adminsEntry()}
-			tree.Insert(&ACLNode{Path: testSpaceRoot, MandatoryACLs: tree.RoleACLs})
+			tree.Insert(&ACLNode{Path: testSpaceRoot, MandatoryACLs: []*ACLEntry{adminsEntry()}})
 			node := folderNode(versions, tt.acls...)
 			node.VersionOf = nsNotes
 
@@ -830,43 +826,19 @@ func TestCompareVersionFolderWithoutRoles(t *testing.T) {
 	}
 }
 
-// A version folder must not hold the mandatory entries of a path rule.
-func TestCompareVersionFolderWithoutPathACLs(t *testing.T) {
-	const (
-		index    = testSpaceRoot + "/www/index.html"
-		versions = testSpaceRoot + "/www/.sys.v#.index.html/"
-	)
-	wwweos := userEntry("wwweos", sharehierarchy.PermRead)
-	tests := []struct {
-		name string
-		acls []*ACLEntry
-		want ChangeSet
-	}{
-		{name: "the entry is not added"},
-		{
-			name: "the entry is removed",
-			acls: []*ACLEntry{wwweos},
-			want: ChangeSet{{Path: versions, Action: ActionDelete, ACL: wwweos}},
-		},
-	}
+// A version folder must hold the share of its file.
+func TestCompareVersionFolderExpectsTheShareOfItsFile(t *testing.T) {
+	const versions = testSpaceRoot + "/shared/.sys.v#.notes.md/"
+	tree := testTree()
+	tree.Insert(&ACLNode{Path: nsNotes, MandatoryACLs: []*ACLEntry{bobEntry()}})
+	node := folderNode(versions)
+	node.VersionOf = nsNotes
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			tree := testTree()
-			tree.PathACLs = []*ACLEntry{wwweos}
-			tree.Insert(&ACLNode{Path: testSpaceRoot + "/www", MandatoryACLs: tree.PathACLs})
-			node := folderNode(versions, tt.acls...)
-			node.VersionOf = index
-
-			got, err := compare(tree, (&memoryStorage{dump: []NSDumpInfo{node}}).DumpNamespace(context.Background(), testSpaceRoot))
-			if err != nil {
-				t.Fatalf("compare: %v", err)
-			}
-			if !sameChanges(got, tt.want) {
-				t.Errorf("changes = %s\nwant = %s", formatChanges(got), formatChanges(tt.want))
-			}
-		})
+	got, err := compare(tree, (&memoryStorage{dump: []NSDumpInfo{node}}).DumpNamespace(context.Background(), testSpaceRoot))
+	if err != nil {
+		t.Fatalf("compare: %v", err)
 	}
+	checkChanges(t, got, ChangeSet{{Path: versions, Action: ActionAdd, ACL: bobEntry()}})
 }
 
 // homeJob compares the home of alice with dump, in dry run.

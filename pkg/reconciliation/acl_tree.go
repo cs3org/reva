@@ -3,8 +3,6 @@ package reconciliation
 import (
 	"path"
 	"slices"
-
-	"github.com/cs3org/reva/v3/pkg/spaces"
 )
 
 // TODO(jgeens):
@@ -23,13 +21,6 @@ import (
 // BenchmarkInsert/1365_nodes/top_down         10117 µs   1370 KB    16204 allocs
 // BenchmarkInsert/1365_nodes/deepest_first   505674 µs  84681 KB  1427558 allocs
 type ACLTree struct {
-	SpaceType spaces.SpaceType
-	// RoleACLs are the entries of the roles of a project. A version folder
-	// does not need them, but may hold them.
-	RoleACLs []*ACLEntry
-	// PathACLs are the mandatory entries of the path rules. A version folder
-	// must not hold them.
-	PathACLs []*ACLEntry
 	ACLNode
 }
 
