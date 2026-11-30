@@ -162,13 +162,6 @@ func (j *ExpiredJob) run(ctx context.Context, rep rjobs.Reporter) (ExpiredReport
 	return report, nil
 }
 
-func (r *ExpiredReport) progress(rep rjobs.Reporter, done int) {
-	rep.Report(rjobs.Progress{Phase: "remove", Done: int64(done), Total: int64(r.Expired), Unit: "shares", Details: rjobs.Params{
-		"removed": len(r.Removed),
-		"failed":  r.Failed,
-	}})
-}
-
 func (j *ExpiredJob) dropAclForExpiredShare(ctx context.Context, gw gateway.GatewayAPIClient, grantees map[string]*provider.Grantee, s *collaboration.Share) error {
 	grantee, err := verifyGrantee(ctx, gw, grantees, s.GetGrantee())
 	if err != nil {

@@ -551,8 +551,8 @@ func (j *DeepJob) runAnalysis(ctx context.Context, gw gateway.GatewayAPIClient, 
 	// We start by taking a dump of the namespace, and then we
 	// parse this entry-by-entry
 	// Now we do the diff and get the resulting ChangeSet
-	// the provider sends the first node only when the scan has ended, so the
-	// dump step has no count. The scan gives no total either.
+
+	// First some plumbing for the progress report
 	rep.Report(rjobs.Progress{Phase: "dump", Unit: "nodes"})
 	dump := storage.DumpNamespace(ctx, path)
 	counted := func(yield func(NSDumpInfo, error) bool) {
@@ -566,6 +566,8 @@ func (j *DeepJob) runAnalysis(ctx context.Context, gw gateway.GatewayAPIClient, 
 			}
 		}
 	}
+
+	// Now the actual calculation
 	changeSet, err := compare(tree, counted)
 	if err != nil {
 		return nil, nil, err
@@ -622,44 +624,6 @@ func (j *DeepJob) writeJournal(log *zerolog.Logger, report *DeepReport, cs Chang
 		log.Error().Err(applyErr).
 			Str("event", EventDeepFail).
 			Msg("reconciliation: applying the change set failed")
-	}
-}
-
-// progress reports the run, with the totals so far.
-func (r *DeepReport) progress(rep rjobs.Reporter, done, total int) {
-	rep.Report(rjobs.Progress{Phase: "reconcile", Done: int64(done), Total: int64(total), Unit: "spaces", Details: r.details()})
-}
-
-// spaceReporter adds the counts of the run to the progress inside a space.
-// One space takes hours, so for a run on one space that progress is the main
-// line. Over all spaces, the main line is the count of spaces, and the progress
-// inside the current space goes in the details.
-type spaceReporter struct {
-	rep    rjobs.Reporter
-	report *DeepReport
-	all    bool
-	space  string
-	done   int
-}
-
-func (r *spaceReporter) Report(p rjobs.Progress) {
-	d := r.report.details()
-	if !r.all {
-		p.Details = d
-		r.rep.Report(p)
-		return
-	}
-	d["space"], d["space_phase"], d["space_done"], d["space_total"], d["space_unit"] = r.space, p.Phase, int(p.Done), int(p.Total), p.Unit
-	r.rep.Report(rjobs.Progress{Phase: "reconcile", Done: int64(r.done), Unit: "spaces", Details: d})
-}
-
-func (r *DeepReport) details() rjobs.Params {
-	return rjobs.Params{
-		"added":          r.Added,
-		"updated":        r.Updated,
-		"deleted":        r.Deleted,
-		"skipped_spaces": len(r.SkippedSpaces),
-		"failed":         r.Failed,
 	}
 }
 

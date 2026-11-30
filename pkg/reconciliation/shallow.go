@@ -564,29 +564,6 @@ func (j *ShallowJob) reconcileSpaces(ctx context.Context, log *zerolog.Logger, r
 	return nil
 }
 
-// progress reports the run in phase, with the totals so far.
-func (r *ShallowReport) progress(rep rjobs.Reporter, phase string, done, total int, unit string) {
-	p := rjobs.Progress{Phase: phase, Done: int64(done), Total: int64(total), Unit: unit, Details: rjobs.Params{
-		"checked":        r.Checked,
-		"expired":        r.Expired,
-		"covered":        r.Covered,
-		"conflicting":    r.Conflicting,
-		"written":        len(r.Written),
-		"removed":        len(r.Removed),
-		"skipped":        r.Skipped,
-		"skipped_spaces": len(r.SkippedSpaces),
-		"failed":         r.Failed,
-		"batch":          r.batch,
-		"batches":        r.totalNrOfBatches,
-	}}
-	// with more than one batch, the counts of one batch say little about the run.
-	if r.totalNrOfBatches > 1 {
-		p.Done, p.Total, p.Unit = int64(r.batchesDone), int64(r.totalNrOfBatches), "batches"
-		p.Details["batch_done"], p.Details["batch_total"], p.Details["batch_unit"] = done, total, unit
-	}
-	rep.Report(p)
-}
-
 // plannedGrant is one grant a run decided on, held until the space it belongs
 // to has been checked for shares created under the run.
 type plannedGrant struct {

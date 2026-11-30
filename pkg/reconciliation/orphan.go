@@ -405,22 +405,6 @@ func (j *OrphanJob) entries(ctx context.Context, spaceIDs []string) ([]entry, er
 	return entries, nil
 }
 
-// progress reports the items checked so far, with the totals of the report.
-func (r *OrphanReport) progress(rep rjobs.Reporter, batchDone, batchTotal, listed int) {
-	p := rjobs.Progress{Phase: "check", Done: int64(r.Checked), Total: int64(listed), Unit: "items", Details: rjobs.Params{
-		"orphaned": len(r.Orphaned),
-		"skipped":  r.Skipped,
-		"failed":   r.Failed,
-	}}
-	// with more than one batch, the items listed so far are not all the items.
-	if r.batches > 1 {
-		p.Done, p.Total, p.Unit = int64(r.batchesDone), int64(r.batches), "batches"
-		p.Details["checked"] = r.Checked
-		p.Details["batch_done"], p.Details["batch_total"], p.Details["batch_unit"] = batchDone, batchTotal, "items"
-	}
-	rep.Report(p)
-}
-
 // gateway returns the client the run checks existence with: the injected one
 // when set, otherwise the one the service registry resolves right now.
 func (j *OrphanJob) gateway(ctx context.Context) (gateway.GatewayAPIClient, error) {
