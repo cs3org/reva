@@ -359,7 +359,7 @@ func requiresExplicitFetching(n *xml.Name) bool {
 		}
 	case _nsOwncloud:
 		switch n.Local {
-		case "favorite", "share-types", "checksums", "size":
+		case "favorite", "share-types", "checksums", "size", "last-modified-by":
 			return true
 		default:
 			return false
@@ -767,6 +767,13 @@ func (s *svc) mdToPropResponse(ctx context.Context, pf *propfindXML, md *provide
 					// TODO what is the difference to d:quota-used-bytes (which only exists for collections)?
 					// oc:size is available on files and folders and behaves like d:getcontentlength or d:quota-used-bytes respectively
 					propstatOK.Prop = append(propstatOK.Prop, s.newProp("oc:size", size))
+				case "last-modified-by":
+					// acting user of the last write, recorded by the storage layer
+					if author := md.GetArbitraryMetadata().GetMetadata()["last-modified-by"]; author != "" {
+						propstatOK.Prop = append(propstatOK.Prop, s.newProp("oc:last-modified-by", author))
+					} else {
+						propstatNotFound.Prop = append(propstatNotFound.Prop, s.newProp("oc:last-modified-by", ""))
+					}
 				case "owner-id": // phoenix only
 					if md.Owner != nil {
 						if isCurrentUserOwner(ctx, md.Owner) {
@@ -1161,6 +1168,9 @@ func metadataKeyOf(n *xml.Name) string {
 	switch {
 	case n.Space == _nsDav && n.Local == "quota-available-bytes":
 		return "quota"
+	case n.Space == _nsOwncloud && n.Local == "last-modified-by":
+		// stored under a plain key by the storage layer, not the namespaced form
+		return "last-modified-by"
 	default:
 		return fmt.Sprintf("%s/%s", n.Space, n.Local)
 	}
