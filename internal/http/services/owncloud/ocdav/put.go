@@ -193,6 +193,10 @@ func (s *svc) handlePut(ctx context.Context, w http.ResponseWriter, r *http.Requ
 		}
 	}
 
+	if info != nil && !s.enforceLock(ctx, client, w, r, ref, info, log) {
+		return
+	}
+
 	opaqueMap := map[string]*typespb.OpaqueEntry{
 		HeaderUploadLength: {
 			Decoder: "plain",

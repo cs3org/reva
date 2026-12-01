@@ -90,6 +90,10 @@ func (s *svc) handlePathProppatch(w http.ResponseWriter, r *http.Request, ns str
 		return
 	}
 
+	if !s.enforceLock(ctx, c, w, r, ref, statRes.Info, sublog) {
+		return
+	}
+
 	acceptedProps, removedProps, ok := s.handleProppatch(ctx, w, r, ref, pp, sublog)
 	if !ok {
 		// handleProppatch handles responses in error cases so we can just return
@@ -148,6 +152,10 @@ func (s *svc) handleSpacesProppatch(w http.ResponseWriter, r *http.Request, spac
 
 	if statRes.Status.Code != rpc.Code_CODE_OK {
 		HandleErrorStatus(&sublog, w, statRes.Status)
+		return
+	}
+
+	if !s.enforceLock(ctx, c, w, r, ref, statRes.Info, sublog) {
 		return
 	}
 

@@ -108,6 +108,10 @@ func (s *svc) handleMove(ctx context.Context, w http.ResponseWriter, r *http.Req
 		return
 	}
 
+	if !s.enforceLock(ctx, client, w, r, src, srcStatRes.Info, log) {
+		return
+	}
+
 	// check dst exists
 	dstStatReq := &provider.StatRequest{Ref: dst}
 	dstStatRes, err := client.Stat(ctx, dstStatReq)

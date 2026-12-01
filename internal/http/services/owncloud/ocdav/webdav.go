@@ -53,6 +53,9 @@ const (
 	HeaderRange                      = "Range"
 	HeaderIfMatch                    = "If-Match"
 	HeaderIfNoneMatch                = "If-None-Match"
+	HeaderIf                         = "If"
+	HeaderLockToken                  = "Lock-Token"
+	HeaderTimeout                    = "Timeout"
 	HeaderChecksum                   = "Digest"
 )
 

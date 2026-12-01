@@ -127,6 +127,10 @@ func TestUploaderRolePutReturnsFilename(t *testing.T) {
 			Mtime: &typespb.Timestamp{Seconds: 1},
 		},
 	}, nil)
+	// the resource holds no lock, so the upload may proceed
+	gatewayClient.On("GetLock", mock.Anything, mock.Anything).Return(&provider.GetLockResponse{
+		Status: &rpc.Status{Code: rpc.Code_CODE_NOT_FOUND},
+	}, nil)
 	gatewayClient.On("InitiateFileUpload", mock.Anything, mock.Anything).Run(func(args mock.Arguments) {
 		uploadedPath = args.Get(1).(*provider.InitiateFileUploadRequest).Ref.Path
 	}).Return(&gateway.InitiateFileUploadResponse{
