@@ -1250,7 +1250,24 @@ func (fs *localfs) archiveRevision(ctx context.Context, np string) error {
 
 	vp := path.Join(versionsDir, fmt.Sprintf("v%d", time.Now().UnixNano()/int64(time.Millisecond)))
 	if err := os.Rename(np, vp); err != nil {
-		return errors.Wrap(err, "localfs: error renaming from "+np+" to "+vp)
+		if !os.IsNotExist(err) {
+			return errors.Wrap(err, "localfs: error renaming from "+np+" to "+vp)
+		}
+		// ENOENT mostly means the file to archive is gone: another upload of the same
+		// path replaced it, on this instance or on another one that shares the tree.
+		// There is then nothing to archive, and the caller writes its own content over
+		// a file that no longer exists. It can also mean the versions directory is
+		// gone, so look at the file before dropping the revision.
+		if _, statErr := os.Stat(np); statErr != nil {
+			appctx.GetLogger(ctx).Debug().Str("path", np).Msg("localfs: nothing to archive, the file vanished")
+			return nil
+		}
+		if err := os.MkdirAll(versionsDir, 0700); err != nil {
+			return errors.Wrap(err, "localfs: error creating file versions dir "+versionsDir)
+		}
+		if err := os.Rename(np, vp); err != nil {
+			return errors.Wrap(err, "localfs: error renaming from "+np+" to "+vp)
+		}
 	}
 
 	return nil
