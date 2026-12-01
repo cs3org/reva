@@ -90,9 +90,12 @@ func (m *manager) Authenticate(ctx context.Context, user, secret string) (*userp
 	// in the first case the claim is "username"
 	claim, value := parseUser(user)
 
+	// When the token does not carry the groups, each service fetches them
+	// again, so a fetch here is not necessary.
 	userResponse, err := gtw.GetUserByClaim(ctx, &userpb.GetUserByClaimRequest{
-		Claim: claim,
-		Value: value,
+		Claim:                  claim,
+		Value:                  value,
+		SkipFetchingUserGroups: true,
 	})
 
 	switch {
