@@ -902,6 +902,11 @@ func (fs *localfs) CreateDir(ctx context.Context, ref *provider.Reference) error
 		if os.IsNotExist(err) {
 			return errtypes.NotFound(fn)
 		}
+		if os.IsExist(err) {
+			// The directory appeared after the check above, from another request or
+			// another instance sharing the tree.
+			return errtypes.AlreadyExists(fn)
+		}
 		return errors.Wrap(err, "localfs: error creating dir "+fn)
 	}
 

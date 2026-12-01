@@ -161,6 +161,16 @@ func (s *svc) handleMkcol(ctx context.Context, w http.ResponseWriter, r *http.Re
 	case rpc.Code_CODE_NOT_FOUND:
 		log.Debug().Str("path", childRef.Path).Interface("status", statRes.Status).Msg("conflict")
 		w.WriteHeader(http.StatusConflict)
+	case rpc.Code_CODE_ALREADY_EXISTS:
+		// The child appeared between the stat above and this call, from another
+		// request or another instance. RFC 4918 asks for a 405 here as well, so
+		// answer like the check above would have.
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		b, err := Marshal(exception{
+			code:    SabredavMethodNotAllowed,
+			message: "The resource you tried to create already exists",
+		}, "")
+		HandleWebdavError(&log, w, b, err)
 	case rpc.Code_CODE_PERMISSION_DENIED:
 		w.WriteHeader(http.StatusForbidden)
 		// TODO path could be empty or relative...
