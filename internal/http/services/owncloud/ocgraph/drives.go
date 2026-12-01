@@ -341,6 +341,19 @@ func (s *svc) cs3StorageSpaceToDrive(ctx context.Context, user *userpb.User, spa
 		}
 	}
 
+	// the space root carries the last editor only as arbitrary metadata; it is
+	// not part of RootInfo, so it has to be fetched with an explicit Stat
+	if space.RootInfo != nil && space.RootInfo.Path != "" {
+		if gw, err := service.Gateway(ctx); err == nil {
+			if res, err := gw.Stat(ctx, &provider.StatRequest{
+				Ref:                   &provider.Reference{Path: space.RootInfo.Path},
+				ArbitraryMetadataKeys: lastModifiedByMetadataKeys,
+			}); err == nil && res != nil && res.Status != nil && res.Status.Code == rpcv1beta1.Code_CODE_OK {
+				drive.Root.LastModifiedBy = lastModifiedByFromMetadata(res.Info.GetArbitraryMetadata())
+			}
+		}
+	}
+
 	drive.Root.WebDavUrl = libregraph.PtrString(fullURL(s.c.WebDavBase, space.RootInfo.Path))
 	drive.WebUrl = libregraph.PtrString(fullURL(s.c.WebBase, space.RootInfo.Path))
 
