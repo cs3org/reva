@@ -16,3 +16,5 @@ defaults to no limit at all.
 of `Migrator.ColumnTypes`' `SELECT * FROM "t" LIMIT $1` before it reaches pgx,
 so `AutoMigrate` fails with `insufficient arguments` as soon as the tables
 already exist, that is from the second start onwards.
+
+https://github.com/cs3org/reva/pull/6075
