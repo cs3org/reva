@@ -33,6 +33,7 @@ import (
 	"github.com/cs3org/reva/v3/pkg/appctx"
 	"github.com/cs3org/reva/v3/pkg/rjobs"
 	"github.com/cs3org/reva/v3/pkg/service"
+	"github.com/cs3org/reva/v3/pkg/spaces"
 	"github.com/cs3org/reva/v3/pkg/trace"
 	"github.com/google/uuid"
 	"github.com/pkg/errors"
@@ -51,6 +52,9 @@ const (
 	EventOrphanMark = OrphanJobName + ".mark"
 	// EventOrphanSkip reports one item left untouched because a lookup failed.
 	EventOrphanSkip = OrphanJobName + ".skip"
+	// EventOrphanBlocked reports one item left untouched because its resource
+	// is in a blocked space.
+	EventOrphanBlocked = OrphanJobName + ".blocked"
 	// EventOrphanFail reports one item that was classified as orphaned but
 	// could not be marked.
 	EventOrphanFail = OrphanJobName + ".fail"
@@ -158,6 +162,10 @@ type OrphanReport struct {
 	Checked int
 	// Skipped is the number of items left undecided because a lookup failed.
 	Skipped int
+	// Blocked is the number of items left untouched because their resource is
+	// in a blocked space. A blocked space can be unblocked, so its shares must
+	// stay intact.
+	Blocked int
 	// Failed is the number of items classified as orphaned that could not be
 	// marked.
 	Failed int
@@ -258,6 +266,7 @@ func (j *OrphanJob) run(ctx context.Context, rep rjobs.Reporter) (OrphanReport, 
 		Int("checked", report.Checked).
 		Int("orphaned", len(report.Orphaned)).
 		Int("skipped", report.Skipped).
+		Int("blocked", report.Blocked).
 		Int("failed", report.Failed).
 		Msg("reconciliation: run finished")
 
@@ -278,6 +287,18 @@ func (j *OrphanJob) check(ctx context.Context, log *zerolog.Logger, report *Orph
 	ctx = trace.Set(ctx, traceID)
 
 	reason, orphaned, err := j.classify(ctx, gw, e)
+	if errors.Is(err, errBlocked) {
+		report.Blocked++
+		log.Info().
+			Str("event", EventOrphanBlocked).
+			Str("kind", string(e.kind)).
+			Str("id", e.id).
+			Str("storage_id", e.resourceID.GetStorageId()).
+			Str("opaque_id", e.resourceID.GetOpaqueId()).
+			Str("traceid", traceID).
+			Msg("reconciliation: resource is in a blocked space, item left untouched")
+		return
+	}
 	if err != nil {
 		report.Skipped++
 		log.Error().Err(err).
@@ -414,6 +435,9 @@ func (j *OrphanJob) gateway(ctx context.Context) (gateway.GatewayAPIClient, erro
 	return service.Gateway(ctx)
 }
 
+// errBlocked is what classify returns for a resource in a blocked space.
+var errBlocked = errors.New("reconciliation: resource is in a blocked space")
+
 // classify decides whether an entry is orphaned and why, using gateway lookups.
 // It returns an error only on a lookup failure, which the caller treats as
 // "undecided", not as absence.
@@ -423,6 +447,9 @@ func (j *OrphanJob) classify(ctx context.Context, gw gateway.GatewayAPIClient, e
 	})
 	if err != nil {
 		return "", false, errors.Wrap(err, "reconciliation: stat")
+	}
+	if _, ok := statRes.GetOpaque().GetMap()[spaces.OpaqueBlocked]; ok {
+		return "", false, errBlocked
 	}
 	if exists, err := existsFromStatus(statRes.GetStatus()); err != nil {
 		return "", false, err
