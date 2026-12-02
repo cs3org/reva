@@ -140,7 +140,7 @@ func TestRenameIntoRecycleNeedsNoReadAccess(t *testing.T) {
 	require.NoError(t, os.Chmod(bin, 0o333))
 	t.Cleanup(func() { _ = os.Chmod(bin, 0o755) })
 
-	require.NoError(t, fs.renameIntoRecycle(ctx, "proj/file.txt", ".recycle/proj/2026/11/25/file.txt"))
+	require.NoError(t, fs.renameNoReplace(ctx, "proj/file.txt", ".recycle/proj/2026/11/25/file.txt", true))
 
 	require.NoError(t, os.Chmod(bin, 0o755))
 	assert.NoFileExists(t, filepath.Join(fs.chrootDir, "proj", "file.txt"))
@@ -155,7 +155,7 @@ func TestRenameIntoRecycleStaysInTheMount(t *testing.T) {
 	require.NoError(t, os.Symlink(outside, filepath.Join(fs.chrootDir, "proj", "out")))
 	require.NoError(t, os.MkdirAll(filepath.Join(fs.chrootDir, recycleDir, "proj"), 0o755))
 
-	assert.Error(t, fs.renameIntoRecycle(ctx, "proj/out/file.txt", ".recycle/proj/file.txt"))
+	assert.Error(t, fs.renameNoReplace(ctx, "proj/out/file.txt", ".recycle/proj/file.txt", true))
 	assert.FileExists(t, filepath.Join(outside, "file.txt"))
 }
 

@@ -139,7 +139,7 @@ func (fs *cephmountfs) createRecycleDirs(bin, dir string) error {
 func (fs *cephmountfs) recycleEntry(ctx context.Context, src string, info os.FileInfo, target string) error {
 	existing, err := fs.rootFS.Lstat(target)
 	if os.IsNotExist(err) {
-		if err = fs.renameIntoRecycle(ctx, src, target); !errors.Is(err, unix.EEXIST) {
+		if err = fs.renameNoReplace(ctx, src, target, true); !errors.Is(err, unix.EEXIST) {
 			return err
 		}
 		// A second round if another delete put the same path in the bin meanwhile.
@@ -159,29 +159,31 @@ func (fs *cephmountfs) recycleEntry(ctx context.Context, src string, info os.Fil
 	} else if !os.IsNotExist(err) {
 		return err
 	}
-	return fs.renameIntoRecycle(ctx, src, target)
+	return fs.renameNoReplace(ctx, src, target, true)
 }
 
-// renameIntoRecycle renames src to target as the user. The bin folders are
-// write-only for users, but os.Root opens each folder of a path, which needs read
-// access. O_PATH needs only search access, and RESOLVE_BENEATH keeps both paths
-// inside the mount, as os.Root does. The path to target has no symlinks, as
-// createRecycleDirs checked.
-func (fs *cephmountfs) renameIntoRecycle(ctx context.Context, src, target string) error {
+// renameNoReplace renames src to target, as the user if asUser, and as root
+// otherwise. The bin folders are write-only for users, but os.Root opens each
+// folder of a path, which needs read access. O_PATH needs only search access, and
+// RESOLVE_BENEATH keeps both paths inside the mount, as os.Root does. In the bin,
+// the path to target has no symlinks, as createRecycleDirs checked.
+func (fs *cephmountfs) renameNoReplace(ctx context.Context, src, target string, asUser bool) error {
 	root, err := unix.Open(fs.chrootDir, unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return &os.PathError{Op: "open", Path: fs.chrootDir, Err: err}
 	}
 	defer unix.Close(root)
 
-	return fs.executeOnUserThread(ctx, func() error {
+	rename := func() error {
 		how := &unix.OpenHow{Flags: unix.O_PATH | unix.O_DIRECTORY | unix.O_CLOEXEC, Resolve: unix.RESOLVE_BENEATH}
 		srcDir, err := unix.Openat2(root, filepath.Dir(src), how)
 		if err != nil {
 			return &os.PathError{Op: "openat2", Path: filepath.Dir(src), Err: err}
 		}
 		defer unix.Close(srcDir)
-		how.Resolve |= unix.RESOLVE_NO_SYMLINKS
+		if fs.inRecycle(target) {
+			how.Resolve |= unix.RESOLVE_NO_SYMLINKS
+		}
 		targetDir, err := unix.Openat2(root, filepath.Dir(target), how)
 		if err != nil {
 			return &os.PathError{Op: "openat2", Path: filepath.Dir(target), Err: err}
@@ -196,7 +198,11 @@ func (fs *cephmountfs) renameIntoRecycle(ctx context.Context, src, target string
 			return &os.LinkError{Op: "renameat", Old: src, New: target, Err: err}
 		}
 		return nil
-	})
+	}
+	if asUser {
+		return fs.executeOnUserThread(ctx, rename)
+	}
+	return rename()
 }
 
 // mergeIntoRecycle walks only the folders that exist on both sides. Everything
@@ -492,7 +498,12 @@ func (fs *cephmountfs) restoreEntry(ctx context.Context, src string, info os.Fil
 		if err := fs.resetGrants(ctx, src, filepath.Dir(target), info.IsDir()); err != nil {
 			return err
 		}
-		if err := fs.rootFS.Rename(src, target); err != nil {
+		err := fs.renameNoReplace(ctx, src, target, false)
+		if errors.Is(err, unix.EEXIST) {
+			// Another item got the name since the Lstat.
+			return fs.restoreEntry(ctx, src, info, target, r)
+		}
+		if err != nil {
 			return err
 		}
 		r.restored = append(r.restored, target)
