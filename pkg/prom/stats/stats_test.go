@@ -432,9 +432,12 @@ func TestLogCountsIncludeTheCollector(t *testing.T) {
 	gw := gwAnswer(7, 100, 3)
 	for name, answers := range map[string][]logCounts{
 		"not in the registry": {gw},
-		// Its own revad answers through the Admin API too, under another node id.
+		// Its own revad answers through the Admin API too, under another node
+		// id; a gateway elsewhere happens to share its pid and start.
 		"in the registry": {gw, {Node: "10.0.0.9:9150/stats", PID: 42, Start: 100,
-			Config: "/etc/revad/revad-stats.toml", Counts: self.Counts}},
+			Config: "/etc/revad/revad-stats.toml", Counts: self.Counts},
+			{Node: "10.0.0.8:9142/gateway", PID: 42, Start: 100, Config: "/etc/revad/revad-gateway.toml",
+				Counts: map[string]uint64{"warn": 5}}},
 	} {
 		c := &collector{namespace: "cernbox", attrFile: "/nonexistent", errors: map[string]float64{},
 			fleet: fakeFleet{logCounts: answers}, self: func() logCounts { return self }}
@@ -452,6 +455,13 @@ func TestLogCountsIncludeTheCollector(t *testing.T) {
 		}
 		if got["cernbox_log_messages_total{host=10.0.0.4,level=warn,service=gateway}"] != 3 {
 			t.Errorf("%s: gateway warn missing: %v", name, got)
+		}
+		if name == "in the registry" && got["cernbox_log_messages_total{host=10.0.0.8,level=warn,service=gateway}"] != 5 {
+			t.Errorf("%s: gateway sharing the collector's pid dropped: %v", name, got)
+		}
+		// One host label for the collector, its own, whichever answers came.
+		if got["cernbox_log_messages_total{host=grimoire,level=warn,service=stats}"] != 2 {
+			t.Errorf("%s: collector not under its own host: %v", name, got)
 		}
 	}
 }

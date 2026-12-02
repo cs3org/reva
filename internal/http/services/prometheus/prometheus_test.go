@@ -54,7 +54,10 @@ func TestStatsOwnsLogMessagesInItsNamespace(t *testing.T) {
 		"same namespace": {"logs": map[string]any{"namespace": "cernbox"}, "stats": map[string]any{"namespace": "cernbox"}},
 		"both default":   {"stats": map[string]any{}},
 	} {
-		s, err := New(t.Context(), conf)
+		// Cancelled up front: the stats refresh loops stop after one try.
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		s, err := New(ctx, conf)
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
