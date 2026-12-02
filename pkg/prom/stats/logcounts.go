@@ -186,19 +186,24 @@ func (c *collector) refreshLogCounts(ctx context.Context) {
 	c.logMetrics = metrics
 }
 
-// withSelf adds the collector's own process unless it answered already: its
-// revad is not always in the registry, and its counts belong in the family.
+// withSelf puts the collector's own process in the answers: its revad is not
+// always in the registry, and its counts belong in the family. Its own entry
+// wins over the fleet's answer for the same process, so its host label does
+// not depend on whether that answer arrived. The process is matched on pid,
+// start and config file, which the stats revad's config alone makes unique.
 func (c *collector) withSelf(all []logCounts) []logCounts {
 	if c.self == nil {
 		return all
 	}
 	self := c.self()
+	out := make([]logCounts, 0, len(all)+1)
 	for _, lc := range all {
-		if lc.PID == self.PID && lc.Start == self.Start {
-			return all
+		if lc.PID == self.PID && lc.Start == self.Start && lc.Config == self.Config {
+			continue
 		}
+		out = append(out, lc)
 	}
-	return append(all, self)
+	return append(out, self)
 }
 
 // selfLogCounts is the collector's own process as a fleet answer.
