@@ -81,3 +81,40 @@ func metadataValue(t *testing.T, fs *localfs, resource, key string) string {
 	}
 	return ""
 }
+
+func TestCopyMDKeepsTheRowsOfASamePathMove(t *testing.T) {
+	conf := &Config{Root: t.TempDir(), UserLayout: "{{.Username}}"}
+	conf.ApplyDefaults()
+
+	db, err := initializeDB(conf.Root, "localfs.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	fs := &localfs{conf: conf, db: db}
+	ctx := context.Background()
+	resource := path.Join(conf.DataDirectory, "einstein", "same.txt")
+
+	if err := fs.addToMetadataDB(ctx, resource, "key", "value"); err != nil {
+		t.Fatal(err)
+	}
+	if err := fs.addToReferencesDB(ctx, resource, "target"); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := fs.copyMD(resource, resource); err != nil {
+		t.Fatalf("copyMD: %v", err)
+	}
+
+	if got := metadataValue(t, fs, resource, "key"); got != "value" {
+		t.Errorf("metadata after a same-path move = %q, want %q", got, "value")
+	}
+	target, err := fs.getReferenceEntry(ctx, resource)
+	if err != nil {
+		t.Fatalf("reference entry after a same-path move: %v", err)
+	}
+	if target != "target" {
+		t.Errorf("reference after a same-path move = %q, want %q", target, "target")
+	}
+}

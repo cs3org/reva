@@ -217,40 +217,38 @@ func (fs *localfs) getReferenceEntry(ctx context.Context, resource string) (stri
 }
 
 func (fs *localfs) copyMD(s string, t string) (err error) {
+	// a move onto itself leaves the resource in place: its rows stay as they are
+	if s == t {
+		return nil
+	}
+
+	tx, err := fs.db.Begin()
+	if err != nil {
+		return errors.Wrap(err, "localfs: error beginning transaction")
+	}
+	defer func() {
+		if err != nil {
+			_ = tx.Rollback()
+		}
+	}()
+
 	// the target is replaced by the source: its rows describe a resource that no
 	// longer exists, and they would collide with the rows of the source on
 	// (resource, key)
 	for _, table := range []string{"user_interaction", "metadata", "share_references"} {
-		if _, err := fs.db.Exec("DELETE FROM "+table+" WHERE resource=?", t); err != nil {
+		if _, err = tx.Exec("DELETE FROM "+table+" WHERE resource=?", t); err != nil {
 			return errors.Wrap(err, "localfs: error executing delete statement")
 		}
 	}
 
-	stmt, err := fs.db.Prepare("UPDATE user_interaction SET resource=? WHERE resource=?")
-	if err != nil {
-		return errors.Wrap(err, "localfs: error preparing statement")
-	}
-	_, err = stmt.Exec(t, s)
-	if err != nil {
-		return errors.Wrap(err, "localfs: error executing delete statement")
+	for _, table := range []string{"user_interaction", "metadata", "share_references"} {
+		if _, err = tx.Exec("UPDATE "+table+" SET resource=? WHERE resource=?", t, s); err != nil {
+			return errors.Wrap(err, "localfs: error executing update statement")
+		}
 	}
 
-	stmt, err = fs.db.Prepare("UPDATE metadata SET resource=? WHERE resource=?")
-	if err != nil {
-		return errors.Wrap(err, "localfs: error preparing statement")
-	}
-	_, err = stmt.Exec(t, s)
-	if err != nil {
-		return errors.Wrap(err, "localfs: error executing delete statement")
-	}
-
-	stmt, err = fs.db.Prepare("UPDATE share_references SET resource=? WHERE resource=?")
-	if err != nil {
-		return errors.Wrap(err, "localfs: error preparing statement")
-	}
-	_, err = stmt.Exec(t, s)
-	if err != nil {
-		return errors.Wrap(err, "localfs: error executing delete statement")
+	if err = tx.Commit(); err != nil {
+		return errors.Wrap(err, "localfs: error committing transaction")
 	}
 	return nil
 }
