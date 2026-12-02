@@ -19,6 +19,8 @@
 package templates
 
 import (
+	"fmt"
+	"sync"
 	"testing"
 
 	userpb "github.com/cs3org/go-cs3apis/cs3/identity/user/v1beta1"
@@ -130,4 +132,27 @@ func assertPanic(t *testing.T, f func()) {
 		}
 	}()
 	f()
+}
+
+func TestWithUserSharesTheParsedTemplate(t *testing.T) {
+	var wg sync.WaitGroup
+	for i := 0; i < 50; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			u := &userpb.User{Username: fmt.Sprintf("user%d@example.com", i)}
+			want := fmt.Sprintf("example.com/user%d", i)
+			if got := WithUser(u, "{{.Email.Domain}}/{{.Email.Local}}"); got != want {
+				t.Errorf("WithUser = %q, want %q", got, want)
+			}
+		}(i)
+	}
+	wg.Wait()
+}
+
+func BenchmarkWithUser(b *testing.B) {
+	u := &userpb.User{Username: "einstein@example.com"}
+	for i := 0; i < b.N; i++ {
+		WithUser(u, "{{.Email.Domain}}/{{.Username}}")
+	}
 }
