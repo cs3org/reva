@@ -41,15 +41,35 @@ func init() {
 			Kind:        KindReadonly,
 		},
 		func(_ context.Context, _ instance, _ struct{}) (Result, error) {
+			lc := LocalLogCounts()
 			return Result{
-				"counts": logger.MessageCounts(),
-				"pid":    os.Getpid(),
-				"start":  processStart.Unix(),
-				"config": configFile(),
+				"counts": lc.Counts,
+				"pid":    lc.PID,
+				"start":  lc.Start,
+				"config": lc.Config,
 			}, nil
 		},
 		nil,
 	)
+}
+
+// LogCounts is what the logcounts invocation returns for one process.
+type LogCounts struct {
+	Counts map[string]uint64
+	PID    int
+	Start  int64
+	Config string
+}
+
+// LocalLogCounts is this process's answer to the logcounts invocation, for a
+// collector that counts its own process without a round trip.
+func LocalLogCounts() LogCounts {
+	return LogCounts{
+		Counts: logger.MessageCounts(),
+		PID:    os.Getpid(),
+		Start:  processStart.Unix(),
+		Config: configFile(),
+	}
 }
 
 // configFile is revad's -c flag: the process's configuration file names it

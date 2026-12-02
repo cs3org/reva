@@ -46,9 +46,16 @@ type promConfig struct {
 		// Namespace prefixes the metric name (default "reva").
 		Namespace string `mapstructure:"namespace"`
 	} `mapstructure:"logs"`
+	// Stats is the stats collector's section, nil when it is not configured.
+	Stats *struct {
+		Namespace string `mapstructure:"namespace"`
+	} `mapstructure:"stats"`
 }
 
 // NewPromCollectors returns the counter of log messages at warn level or above.
+// It returns none when the stats collector (pkg/prom/stats) runs in the same
+// namespace: that one exports <namespace>_log_messages_total for every
+// process of the fleet, this one included, labelled by service.
 func NewPromCollectors(_ context.Context, m map[string]any) ([]prometheus.Collector, error) {
 	var c promConfig
 	if err := cfg.Decode(m, &c); err != nil {
@@ -57,6 +64,15 @@ func NewPromCollectors(_ context.Context, m map[string]any) ([]prometheus.Collec
 	namespace := c.Logs.Namespace
 	if namespace == "" {
 		namespace = "reva"
+	}
+	if c.Stats != nil {
+		statsNamespace := c.Stats.Namespace
+		if statsNamespace == "" {
+			statsNamespace = "reva"
+		}
+		if statsNamespace == namespace {
+			return nil, nil
+		}
 	}
 	cols := make([]prometheus.Collector, 0, len(logMessages))
 	for lvl, n := range logMessages {

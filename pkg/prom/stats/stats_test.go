@@ -295,11 +295,11 @@ func TestFleetLogCounts(t *testing.T) {
 
 	got := gather(t, c)
 	want := map[string]float64{
-		"cernbox_fleet_log_messages_total{host=10.0.0.4,level=warn,service=gateway}":       3,
-		"cernbox_fleet_log_messages_total{host=10.0.0.4,level=error,service=gateway}":      1,
-		"cernbox_fleet_log_messages_total{host=10.0.0.5,level=warn,service=homes-i00}":     5,
-		"cernbox_fleet_log_messages_total{host=10.0.0.5,level=error,service=homes-i00}":    2,
-		"cernbox_fleet_log_messages_total{host=10.0.0.6,level=error,service=authprovider}": 4,
+		"cernbox_log_messages_total{host=10.0.0.4,level=warn,service=gateway}":       3,
+		"cernbox_log_messages_total{host=10.0.0.4,level=error,service=gateway}":      1,
+		"cernbox_log_messages_total{host=10.0.0.5,level=warn,service=homes-i00}":     5,
+		"cernbox_log_messages_total{host=10.0.0.5,level=error,service=homes-i00}":    2,
+		"cernbox_log_messages_total{host=10.0.0.6,level=error,service=authprovider}": 4,
 	}
 	for k, v := range want {
 		if got[k] != v {
@@ -308,7 +308,7 @@ func TestFleetLogCounts(t *testing.T) {
 	}
 	n := 0
 	for k := range got {
-		if strings.HasPrefix(k, "cernbox_fleet_log_messages_total{") {
+		if strings.HasPrefix(k, "cernbox_log_messages_total{") {
 			n++
 		}
 	}
@@ -337,7 +337,7 @@ func fleetWarn(t *testing.T, c *collector, now int64, answers ...logCounts) floa
 	c.fleet = fakeFleet{logCounts: answers}
 	c.clock = func() time.Time { return time.Unix(now, 0) }
 	c.refreshLogCounts(context.Background())
-	return gather(t, c)["cernbox_fleet_log_messages_total{host=10.0.0.4,level=warn,service=gateway}"]
+	return gather(t, c)["cernbox_log_messages_total{host=10.0.0.4,level=warn,service=gateway}"]
 }
 
 func gwAnswer(pid int, start int64, warn uint64) logCounts {
@@ -421,5 +421,37 @@ func TestNewWithStatsSectionIsEnabled(t *testing.T) {
 	}
 	if len(cols) != 1 {
 		t.Fatalf("expected the stats collector with a stats section, got %d", len(cols))
+	}
+}
+
+// TestLogCountsIncludeTheCollector checks the collector's own process is
+// counted, once, whether or not it answers the fleet invocation itself.
+func TestLogCountsIncludeTheCollector(t *testing.T) {
+	self := logCounts{Node: "grimoire/stats", PID: 42, Start: 100, Config: "/etc/revad/revad-stats.toml",
+		Counts: map[string]uint64{"warn": 2, "error": 1, "fatal": 0, "panic": 0}}
+	gw := gwAnswer(7, 100, 3)
+	for name, answers := range map[string][]logCounts{
+		"not in the registry": {gw},
+		// Its own revad answers through the Admin API too, under another node id.
+		"in the registry": {gw, {Node: "10.0.0.9:9150/stats", PID: 42, Start: 100,
+			Config: "/etc/revad/revad-stats.toml", Counts: self.Counts}},
+	} {
+		c := &collector{namespace: "cernbox", attrFile: "/nonexistent", errors: map[string]float64{},
+			fleet: fakeFleet{logCounts: answers}, self: func() logCounts { return self }}
+		c.refreshLogCounts(context.Background())
+		got := gather(t, c)
+		n := 0.0
+		for k, v := range got {
+			if strings.HasPrefix(k, "cernbox_log_messages_total{") && strings.Contains(k, "service=stats") &&
+				strings.Contains(k, "level=warn") {
+				n += v
+			}
+		}
+		if n != 2 {
+			t.Errorf("%s: collector warn = %v, want 2: %v", name, n, got)
+		}
+		if got["cernbox_log_messages_total{host=10.0.0.4,level=warn,service=gateway}"] != 3 {
+			t.Errorf("%s: gateway warn missing: %v", name, got)
+		}
 	}
 }
