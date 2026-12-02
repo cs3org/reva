@@ -24,6 +24,7 @@ import (
 	"io"
 	"net/http"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -110,8 +111,8 @@ func (s *svc) handleLock(w http.ResponseWriter, r *http.Request, ns string) {
 		}
 	}
 
-	refreshToken := ifHeaderLockToken(r.Header.Get(HeaderIf))
-	if !hasLockinfo && refreshToken == "" {
+	refreshTokens := ifHeaderLockTokens(r.Header.Get(HeaderIf))
+	if !hasLockinfo && len(refreshTokens) == 0 {
 		log.Debug().Msg("LOCK without lockinfo and without an If header")
 		w.WriteHeader(http.StatusBadRequest)
 		return
@@ -146,14 +147,14 @@ func (s *svc) handleLock(w http.ResponseWriter, r *http.Request, ns string) {
 		Expiration: expiration,
 	}
 	held := sRes.Info.GetLock()
-	if refreshToken != "" && held == nil {
+	if len(refreshTokens) > 0 && held == nil {
 		// storages need not report the lock as part of the resource metadata
 		if res, err := client.GetLock(ctx, &provider.GetLockRequest{Ref: ref}); err == nil && res.Status.Code == rpc.Code_CODE_OK {
 			held = res.Lock
 		}
 	}
 	switch {
-	case refreshToken != "" && held.GetLockId() == refreshToken:
+	case slices.Contains(refreshTokens, held.GetLockId()):
 		lock.LockId = held.GetLockId()
 		res, err := client.RefreshLock(ctx, &provider.RefreshLockRequest{
 			Ref:            ref,
@@ -169,10 +170,10 @@ func (s *svc) handleLock(w http.ResponseWriter, r *http.Request, ns string) {
 			writeLockStatus(log, w, res.Status, http.StatusPreconditionFailed)
 			return
 		}
-	case refreshToken != "":
-		// the If header names a token, so the request must not replace the lock
+	case len(refreshTokens) > 0:
+		// the If header names tokens, so the request must not replace the lock
 		// the resource holds with another one
-		log.Debug().Str("lockid", refreshToken).Msg("If header does not match the lock of the resource")
+		log.Debug().Strs("lockids", refreshTokens).Msg("If header does not match the lock of the resource")
 		w.WriteHeader(http.StatusPreconditionFailed)
 		return
 	default:
@@ -213,7 +214,7 @@ func lockHref(ctx context.Context, r *http.Request) string {
 func (s *svc) writeLockDiscovery(w http.ResponseWriter, lock *provider.Lock, href string, log *zerolog.Logger) {
 	w.Header().Set(HeaderContentType, "application/xml; charset=\"utf-8\"")
 	w.WriteHeader(http.StatusOK)
-	body := `<?xml version="1.0" encoding="utf-8"?><d:prop xmlns:d="DAV:"><d:lockdiscovery>` +
+	body := `<?xml version="1.0" encoding="utf-8"?><d:prop xmlns:d="DAV:" xmlns:oc="` + _nsOwncloud + `"><d:lockdiscovery>` +
 		s.activeLock(lock, href) + `</d:lockdiscovery></d:prop>`
 	if _, err := w.Write([]byte(body)); err != nil {
 		log.Err(err).Msg("error writing response")
@@ -265,17 +266,17 @@ func lockExpiration(header string) (*types.Timestamp, error) {
 	return &types.Timestamp{Seconds: uint64(time.Now().Unix()) + uint64(defaultLockTimeout.Seconds())}, nil
 }
 
-// ifHeaderLockToken returns the lock token the If header presents, or an empty
-// string. A client can list several tokens, see
-// https://www.rfc-editor.org/rfc/rfc4918#section-10.4; the lock operations only
-// look at the one that belongs to the resource.
-func ifHeaderLockToken(header string) string {
+// ifHeaderLockTokens returns the lock tokens the If header presents. A client
+// can list several, see https://www.rfc-editor.org/rfc/rfc4918#section-10.4;
+// the lock operations look for the one that belongs to the resource.
+func ifHeaderLockTokens(header string) []string {
+	var tokens []string
 	for _, token := range ifHeaderTokens(header) {
 		if strings.HasPrefix(token, lockTokenPrefix) {
-			return token
+			tokens = append(tokens, token)
 		}
 	}
-	return ""
+	return tokens
 }
 
 // ifHeaderTokens returns the tokens the If header lists and does not negate. The
@@ -323,15 +324,17 @@ func (s *svc) enforceLock(ctx context.Context, client gateway.GatewayAPIClient, 
 		res, err := client.GetLock(ctx, &provider.GetLockRequest{Ref: ref})
 		switch {
 		case err != nil:
-			// a lock that cannot be read must not stop every write; storages that
-			// enforce their locks themselves still reject the write
-			log.Warn().Err(err).Msg("error reading the lock of the resource, not enforcing it")
-			return true
+			// a lock that cannot be read must not let the write through: the
+			// storage may hold a lock that it does not check on the mutation
+			log.Error().Err(err).Msg("error reading the lock of the resource")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return false
 		case res.Status.Code == rpc.Code_CODE_NOT_FOUND, res.Status.Code == rpc.Code_CODE_UNIMPLEMENTED:
 			return true
 		case res.Status.Code != rpc.Code_CODE_OK:
-			log.Warn().Str("status", res.Status.Code.String()).Msg("error reading the lock of the resource, not enforcing it")
-			return true
+			log.Error().Str("status", res.Status.Code.String()).Msg("error reading the lock of the resource")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return false
 		}
 		lock = res.Lock
 	}

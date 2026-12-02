@@ -20,6 +20,7 @@ package ocdav
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -233,6 +234,29 @@ func TestLockRefreshesWithIfHeader(t *testing.T) {
 	}
 }
 
+func TestLockRefreshesWithAlternativeIfHeader(t *testing.T) {
+	gw := mockgateway.NewMockGatewayAPIClient(t)
+	stampGateway(gw)
+
+	held := &provider.Lock{LockId: lockTokenPrefix + "held", Type: provider.LockType_LOCK_TYPE_WRITE}
+	gw.EXPECT().Stat(mock.Anything, mock.Anything).Return(existingFileWithLock(held), nil)
+	gw.EXPECT().RefreshLock(mock.Anything, mock.MatchedBy(func(req *provider.RefreshLockRequest) bool {
+		return req.ExistingLockId == held.LockId
+	})).Return(&provider.RefreshLockResponse{Status: &rpc.Status{Code: rpc.Code_CODE_OK}}, nil).Once()
+	gw.EXPECT().GetLock(mock.Anything, mock.Anything).Return(
+		&provider.GetLockResponse{Status: &rpc.Status{Code: rpc.Code_CODE_OK}, Lock: held}, nil).Once()
+
+	req := lockRequest("LOCK", "https://example.org/remote.php/dav/files/user/file.txt", exclusiveLockInfo)
+	// separate lists of the If header are alternatives, so the second one matches
+	req.Header.Set(HeaderIf, "(<"+lockTokenPrefix+"other>) (<"+held.LockId+">)")
+	w := httptest.NewRecorder()
+	(&svc{}).handleLock(w, req, "/")
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", w.Code)
+	}
+}
+
 func TestLockRejectsForeignIfHeader(t *testing.T) {
 	gw := mockgateway.NewMockGatewayAPIClient(t)
 	stampGateway(gw)
@@ -311,10 +335,14 @@ func TestEnforceLock(t *testing.T) {
 		ifHeader   string
 		lock       *provider.Lock
 		lockStatus rpc.Code
+		lockErr    error
 		wantAllow  bool
+		wantStatus int
 	}{
 		{name: "unlocked resource", lockStatus: rpc.Code_CODE_NOT_FOUND, wantAllow: true},
 		{name: "storage without locks", lockStatus: rpc.Code_CODE_UNIMPLEMENTED, wantAllow: true},
+		{name: "lock lookup fails", lockErr: errors.New("gateway unavailable"), wantStatus: http.StatusServiceUnavailable},
+		{name: "lock lookup fails with a status", lockStatus: rpc.Code_CODE_INTERNAL, wantStatus: http.StatusServiceUnavailable},
 		{name: "locked, no If header", lockStatus: rpc.Code_CODE_OK, lock: lock},
 		{name: "locked, foreign token", lockStatus: rpc.Code_CODE_OK, lock: lock, ifHeader: "(<" + lockTokenPrefix + "other>)"},
 		{name: "locked, negated token", lockStatus: rpc.Code_CODE_OK, lock: lock, ifHeader: "(Not <" + lock.LockId + ">)"},
@@ -335,7 +363,7 @@ func TestEnforceLock(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			gw := mockgateway.NewMockGatewayAPIClient(t)
 			gw.EXPECT().GetLock(mock.Anything, mock.Anything).Return(
-				&provider.GetLockResponse{Status: &rpc.Status{Code: tt.lockStatus}, Lock: tt.lock}, nil).Once()
+				&provider.GetLockResponse{Status: &rpc.Status{Code: tt.lockStatus}, Lock: tt.lock}, tt.lockErr).Once()
 
 			req := lockRequest("PUT", "https://example.org/remote.php/dav/files/user/file.txt", "")
 			if tt.ifHeader != "" {
@@ -347,8 +375,12 @@ func TestEnforceLock(t *testing.T) {
 			if allowed != tt.wantAllow {
 				t.Fatalf("expected allowed=%v, got %v", tt.wantAllow, allowed)
 			}
-			if !tt.wantAllow && w.Code != http.StatusLocked {
-				t.Fatalf("expected 423, got %d", w.Code)
+			wantStatus := tt.wantStatus
+			if wantStatus == 0 {
+				wantStatus = http.StatusLocked
+			}
+			if !tt.wantAllow && w.Code != wantStatus {
+				t.Fatalf("expected %d, got %d", wantStatus, w.Code)
 			}
 		})
 	}

@@ -135,6 +135,11 @@ func (s *svc) handleMove(ctx context.Context, w http.ResponseWriter, r *http.Req
 			return
 		}
 
+		// the destination is about to be replaced, so its lock applies as well
+		if !s.enforceLock(ctx, client, w, r, dst, dstStatRes.Info, log) {
+			return
+		}
+
 		// delete existing tree
 		delReq := &provider.DeleteRequest{Ref: dst}
 		delRes, err := client.Delete(ctx, delReq)
