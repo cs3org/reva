@@ -8,4 +8,4 @@ when its revad is not in the registry. The per-process
 `<namespace>_log_messages_total{level}` of the logs collector steps aside when
 the stats collector runs in the same namespace, so the two never clash.
 
-https://github.com/cs3org/reva/pull/TBD
+https://github.com/cs3org/reva/pull/6089
