@@ -23,7 +23,10 @@ import (
 	"sync"
 
 	rpcv1beta1 "github.com/cs3org/go-cs3apis/cs3/rpc/v1beta1"
+	provider "github.com/cs3org/go-cs3apis/cs3/storage/provider/v1beta1"
+	"github.com/cs3org/reva/v3/pkg/admin"
 	"github.com/cs3org/reva/v3/pkg/appctx"
+	"github.com/cs3org/reva/v3/pkg/auth/scope"
 	"github.com/cs3org/reva/v3/pkg/projects"
 	projectssql "github.com/cs3org/reva/v3/pkg/projects/manager/sql"
 	"github.com/cs3org/reva/v3/pkg/stats"
@@ -76,7 +79,14 @@ func (s *service) Stats(ctx context.Context) (*stats.Payload, error) {
 		g.Go(func() error {
 			qctx, cancel := context.WithTimeout(ctx, s.timeoutSkipSpaces)
 			defer cancel()
-			q, err := s.projectQuota(qctx, proj.Owner, proj.Path)
+			// An admin token cannot read quota, so the token also gets the
+			// quota scope. It is taken for each project, because the cache then
+			// gives a token that does not expire during a long refresh.
+			qctx, err := admin.AsService(qctx, "spacesregistry", scope.AddQuotaScope)
+			var q *provider.GetQuotaResponse
+			if err == nil {
+				q, err = s.projectQuota(qctx, proj.Path)
+			}
 
 			mu.Lock()
 			defer mu.Unlock()
