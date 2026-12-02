@@ -88,3 +88,40 @@ func TestArchiveRevision(t *testing.T) {
 		t.Fatalf("archiving a file that vanished must not fail: %v", err)
 	}
 }
+
+func TestArchiveRevisionRecreatesAVersionsDirRemovedDuringTheMove(t *testing.T) {
+	conf := &Config{Root: t.TempDir(), DisableHome: true}
+	conf.ApplyDefaults()
+	fs := &localfs{conf: conf}
+	ctx := context.Background()
+
+	if err := os.MkdirAll(conf.DataDirectory, 0700); err != nil {
+		t.Fatal(err)
+	}
+	np := path.Join(conf.DataDirectory, "note.txt")
+	if err := os.WriteFile(np, []byte("v1"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	versionsDir := path.Join(conf.Versions, "note.txt")
+	calls := 0
+	original := renameRevision
+	defer func() { renameRevision = original }()
+	renameRevision = func(oldpath, newpath string) error {
+		calls++
+		if calls == 1 {
+			if err := os.RemoveAll(versionsDir); err != nil {
+				return err
+			}
+		}
+		return os.Rename(oldpath, newpath)
+	}
+
+	if err := fs.archiveRevision(ctx, np); err != nil {
+		t.Fatalf("archiving into a versions directory removed during the move failed: %v", err)
+	}
+	if calls != 2 {
+		t.Fatalf("rename called %d times, want 2", calls)
+	}
+	assertRevisionCount(t, versionsDir, 1)
+}

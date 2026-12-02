@@ -1242,6 +1242,10 @@ func (fs *localfs) Download(ctx context.Context, ref *provider.Reference, ranges
 	return r, nil
 }
 
+// renameRevision is swapped by tests to reproduce a versions directory that
+// disappears between its creation and the rename.
+var renameRevision = os.Rename
+
 func (fs *localfs) archiveRevision(ctx context.Context, np string) error {
 	versionsDir := fs.wrapVersions(ctx, fs.unwrap(ctx, np))
 	if err := os.MkdirAll(versionsDir, 0700); err != nil {
@@ -1249,7 +1253,7 @@ func (fs *localfs) archiveRevision(ctx context.Context, np string) error {
 	}
 
 	vp := path.Join(versionsDir, fmt.Sprintf("v%d", time.Now().UnixNano()/int64(time.Millisecond)))
-	if err := os.Rename(np, vp); err != nil {
+	if err := renameRevision(np, vp); err != nil {
 		if !os.IsNotExist(err) {
 			return errors.Wrap(err, "localfs: error renaming from "+np+" to "+vp)
 		}
@@ -1259,13 +1263,16 @@ func (fs *localfs) archiveRevision(ctx context.Context, np string) error {
 		// a file that no longer exists. It can also mean the versions directory is
 		// gone, so look at the file before dropping the revision.
 		if _, statErr := os.Stat(np); statErr != nil {
+			if !os.IsNotExist(statErr) {
+				return errors.Wrap(statErr, "localfs: error stating "+np)
+			}
 			appctx.GetLogger(ctx).Debug().Str("path", np).Msg("localfs: nothing to archive, the file vanished")
 			return nil
 		}
 		if err := os.MkdirAll(versionsDir, 0700); err != nil {
 			return errors.Wrap(err, "localfs: error creating file versions dir "+versionsDir)
 		}
-		if err := os.Rename(np, vp); err != nil {
+		if err := renameRevision(np, vp); err != nil {
 			return errors.Wrap(err, "localfs: error renaming from "+np+" to "+vp)
 		}
 	}
