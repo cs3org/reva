@@ -25,6 +25,7 @@ import (
 	"sync"
 	"time"
 
+	authpb "github.com/cs3org/go-cs3apis/cs3/auth/provider/v1beta1"
 	userpb "github.com/cs3org/go-cs3apis/cs3/identity/user/v1beta1"
 	"github.com/cs3org/reva/v3/pkg/appctx"
 	"github.com/cs3org/reva/v3/pkg/auth/scope"
@@ -50,8 +51,10 @@ var (
 // its outgoing token is replaced by an admin-scoped one for a service identity.
 // The name is for the audit log only: any holder of the shared JWT secret can
 // claim any name.
-func AsService(ctx context.Context, name string) (context.Context, error) {
-	tkn, err := serviceTokenFor(ctx, name)
+// The extra scopes, such as scope.AddQuotaScope, are added to the token. The
+// token is cached by name, so a name must always get the same extra scopes.
+func AsService(ctx context.Context, name string, extra ...func(map[string]*authpb.Scope) (map[string]*authpb.Scope, error)) (context.Context, error) {
+	tkn, err := serviceTokenFor(ctx, name, extra)
 	if err != nil {
 		return nil, err
 	}
@@ -70,7 +73,7 @@ func AsService(ctx context.Context, name string) (context.Context, error) {
 	return metadata.NewOutgoingContext(ctx, md), nil
 }
 
-func serviceTokenFor(ctx context.Context, name string) (string, error) {
+func serviceTokenFor(ctx context.Context, name string, extra []func(map[string]*authpb.Scope) (map[string]*authpb.Scope, error)) (string, error) {
 	serviceTokensMu.Lock()
 	defer serviceTokensMu.Unlock()
 
@@ -90,6 +93,11 @@ func serviceTokenFor(ctx context.Context, name string) (string, error) {
 	scopes, err := scope.AddAdminScope(nil)
 	if err != nil {
 		return "", err
+	}
+	for _, add := range extra {
+		if scopes, err = add(scopes); err != nil {
+			return "", err
+		}
 	}
 	username := "service:" + name
 	u := &userpb.User{
