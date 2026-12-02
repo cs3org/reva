@@ -24,6 +24,7 @@ package eos
 
 import (
 	"context"
+	"strconv"
 	"time"
 
 	provider "github.com/cs3org/go-cs3apis/cs3/storage/provider/v1beta1"
@@ -42,13 +43,22 @@ func (fs *Eosfs) GetQuota(ctx context.Context, ref *provider.Reference) (totalby
 		return 0, 0, errors.Wrap(err, "eosfs: no user in ctx")
 	}
 
-	if utils.IsExternalUser(u) {
+	// The eoswrapper reads the project quota by setting gid 99 on the user.
+	// That quota is set on the space, so external users and services, who
+	// have no uid, can read it too.
+	projectQuota := strconv.FormatInt(u.GidNumber, 10) == eosclient.ProjectQuotaGID
+
+	if utils.IsExternalUser(u) && !projectQuota {
 		return 0, 0, errors.Wrap(err, "eosfs: lightweight users do not have quota")
 	}
 
 	userAuth, err := extractUIDAndGID(u)
 	if err != nil {
-		return 0, 0, err
+		if !projectQuota {
+			return 0, 0, err
+		}
+		// EOS does not need the uid for a project quota read.
+		userAuth = eosclient.Authorization{Role: eosclient.Role{UID: eosclient.NobodyRole().UID, GID: eosclient.ProjectQuotaGID}}
 	}
 	sysAuth := getSystemAuth()
 
