@@ -673,3 +673,21 @@ func TestDeleteDoesNotFollowSymlinksInTheRecycleBin(t *testing.T) {
 	assert.FileExists(t, live)
 	assert.NoDirExists(t, filepath.Join(other, "sub"))
 }
+
+func TestRestoreRecycleItemDoesNotFollowSymlinks(t *testing.T) {
+	fs, ctx, day := newRecycleTestFS(t, 1)
+	other := filepath.Join(fs.chrootDir, "other")
+	require.NoError(t, os.Mkdir(other, 0755))
+	docs := filepath.Join(fs.chrootDir, "proj", "docs")
+	writeTestFile(t, filepath.Join(docs, "x.txt"), "deleted")
+	require.NoError(t, fs.Delete(ctx, &provider.Reference{Path: "/proj/docs/x.txt"}))
+
+	// A folder of the original path is now a symlink to another space.
+	require.NoError(t, os.Remove(docs))
+	require.NoError(t, os.Symlink(filepath.Join("..", "other"), docs))
+
+	today := time.Now().UTC().Format(recycleKeyDay)
+	assert.Error(t, fs.RestoreRecycleItem(ctx, "/proj", today, "/docs/x.txt", nil, false))
+	assert.NoFileExists(t, filepath.Join(other, "x.txt"))
+	assert.FileExists(t, filepath.Join(day, "docs", "x.txt"))
+}
