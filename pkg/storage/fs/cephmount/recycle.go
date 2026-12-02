@@ -237,11 +237,12 @@ func (fs *cephmountfs) mergeIntoRecycle(ctx context.Context, src, target string)
 	return fs.removeAsUser(ctx, src)
 }
 
-// ListRecycle lists one folder of the recycle bin of the space at basePath. A key
-// starts with the days it covers, 20261123 or 20261116-20261123, followed by the
-// path in the day folders. Without a key, the root is listed for the days from
-// and to, or for today. A file is one item per deletion, and a folder is merged
-// over the days, so that the user sees one tree.
+// ListRecycle lists one folder of the recycle bin of the space at basePath. A
+// folder key is <first day>-<last day>/<original path>, also for one day, and
+// covers the folders with that original path in each day of the range. Any other
+// key is <day>/<path in the day folder>, one item of one day. Without a key, the
+// root is listed for the days from and to, or for today. A file is one item per
+// deletion, and a folder is merged over the days, so that the user sees one tree.
 func (fs *cephmountfs) ListRecycle(ctx context.Context, basePath, key, relativePath string, from, to *typepb.Timestamp) ([]*provider.RecycleItem, error) {
 	fs.logOperation(ctx, "ListRecycle", path.Join(basePath, key, relativePath))
 
@@ -251,9 +252,10 @@ func (fs *cephmountfs) ListRecycle(ctx context.Context, basePath, key, relativeP
 	}
 
 	var first, last, rel string
+	folderKey := true
 	// The storage provider gives the root as an empty key with relativePath "/".
 	if key != "" {
-		if first, last, rel, err = parseRecycleKey(path.Join(key, relativePath)); err != nil {
+		if first, last, rel, folderKey, err = parseRecycleKey(path.Join(key, relativePath)); err != nil {
 			return nil, err
 		}
 	} else {
@@ -264,75 +266,138 @@ func (fs *cephmountfs) ListRecycle(ctx context.Context, basePath, key, relativeP
 			last = time.Unix(int64(to.Seconds), 0).UTC().Format(recycleKeyDay)
 		}
 	}
-	scope := first
-	if last != first {
-		scope += "-" + last
-	}
 
+	days, err := fs.recycleDays(bin, first, last)
+	if err != nil {
+		return nil, errors.Wrap(err, "cephmount: failed to read the recycle bin")
+	}
 	var items []*provider.RecycleItem
 	folders := map[string]*provider.RecycleItem{}
-	for _, day := range fs.recycleDays(bin, first, last) {
-		dir := filepath.Join(bin, day, rel)
-		// Root reads the bin, thus a deleted symlink in the key must not lead it to another folder.
-		if through, err := fs.throughSymlink(dir); err != nil {
-			return nil, err
-		} else if through {
-			continue
+	for _, day := range days {
+		dayDir := filepath.Join(bin, day)
+		original := rel
+		var dirs []string
+		if folderKey {
+			if dirs, err = fs.recycleFolders(dayDir, rel); err != nil {
+				return nil, err
+			}
+		} else {
+			dir := filepath.Join(dayDir, rel)
+			// Root reads the bin, thus a deleted symlink in the key must not lead it to another folder.
+			if through, err := fs.throughSymlink(dir); err != nil {
+				return nil, err
+			} else if !through {
+				dirs = []string{dir}
+			}
+			original = fs.originalPath(dayDir, rel)
 		}
-		entries, err := iofs.ReadDir(fs.rootFS.FS(), dir)
-		if errors.Is(err, iofs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
-			continue
-		}
-		if err != nil {
-			return nil, errors.Wrap(err, "cephmount: failed to read the recycle bin")
-		}
-		parent := filepath.Join(spaceRoot, fs.originalPath(filepath.Join(bin, day), rel))
+		parent := filepath.Join(spaceRoot, original)
 
-		for _, e := range entries {
-			info, err := e.Info()
+		for _, dir := range dirs {
+			entries, err := iofs.ReadDir(fs.rootFS.FS(), dir)
+			if errors.Is(err, iofs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+				continue
+			}
 			if err != nil {
-				continue // purged since the read
+				return nil, errors.Wrap(err, "cephmount: failed to read the recycle bin")
 			}
-			deleted := uint64(info.Sys().(*syscall.Stat_t).Ctim.Sec)
-			if !info.IsDir() {
-				items = append(items, &provider.RecycleItem{
-					Type:         provider.ResourceType_RESOURCE_TYPE_FILE,
-					Key:          path.Join(strings.ReplaceAll(day, "/", ""), rel, e.Name()),
-					Ref:          &provider.Reference{Path: fs.fromChroot(filepath.Join(parent, withoutSuffix(e.Name(), info)))},
-					Size:         uint64(info.Size()),
-					DeletionTime: &typepb.Timestamp{Seconds: deleted},
-				})
-				continue
+			inDay, err := filepath.Rel(dayDir, dir)
+			if err != nil {
+				return nil, err
 			}
 
-			// Later deletes of the same day can add to a folder, which its rctime reflects.
-			itemPath := filepath.Join(dir, e.Name())
-			if sec, ok := rctimeSeconds(fs.recursiveCtime(ctx, filepath.Join(fs.chrootDir, itemPath))); ok && sec > deleted {
-				deleted = sec
-			}
-			size := fs.directorySize(itemPath)
-			if f, ok := folders[e.Name()]; ok {
-				f.Size += size
-				if deleted > f.DeletionTime.Seconds {
-					f.DeletionTime.Seconds = deleted
+			for _, e := range entries {
+				info, err := e.Info()
+				if err != nil {
+					continue // purged since the read
 				}
-				continue
+				name := withoutSuffix(e.Name(), info)
+				deleted := uint64(info.Sys().(*syscall.Stat_t).Ctim.Sec)
+				if !info.IsDir() {
+					items = append(items, &provider.RecycleItem{
+						Type:         provider.ResourceType_RESOURCE_TYPE_FILE,
+						Key:          path.Join(strings.ReplaceAll(day, "/", ""), inDay, e.Name()),
+						Ref:          &provider.Reference{Path: fs.fromChroot(filepath.Join(parent, name))},
+						Size:         uint64(info.Size()),
+						DeletionTime: &typepb.Timestamp{Seconds: deleted},
+					})
+					continue
+				}
+
+				// Later deletes of the same day can add to a folder, which its rctime reflects.
+				itemPath := filepath.Join(dir, e.Name())
+				if sec, ok := rctimeSeconds(fs.recursiveCtime(ctx, filepath.Join(fs.chrootDir, itemPath))); ok && sec > deleted {
+					deleted = sec
+				}
+				size := fs.directorySize(itemPath)
+				if f, ok := folders[name]; ok {
+					f.Size += size
+					if deleted > f.DeletionTime.Seconds {
+						f.DeletionTime.Seconds = deleted
+					}
+					continue
+				}
+				f := &provider.RecycleItem{
+					Type:         provider.ResourceType_RESOURCE_TYPE_CONTAINER,
+					Key:          path.Join(first+"-"+last, original, name),
+					Ref:          &provider.Reference{Path: fs.fromChroot(filepath.Join(parent, name))},
+					Size:         size,
+					DeletionTime: &typepb.Timestamp{Seconds: deleted},
+					Opaque: &typepb.Opaque{Map: map[string]*typepb.OpaqueEntry{
+						storage.RecycleItemBrowsable: {Decoder: "plain", Value: []byte("true")},
+					}},
+				}
+				folders[name] = f
+				items = append(items, f)
 			}
-			f := &provider.RecycleItem{
-				Type:         provider.ResourceType_RESOURCE_TYPE_CONTAINER,
-				Key:          path.Join(scope, rel, e.Name()),
-				Ref:          &provider.Reference{Path: fs.fromChroot(filepath.Join(parent, withoutSuffix(e.Name(), info)))},
-				Size:         size,
-				DeletionTime: &typepb.Timestamp{Seconds: deleted},
-				Opaque: &typepb.Opaque{Map: map[string]*typepb.OpaqueEntry{
-					storage.RecycleItemBrowsable: {Decoder: "plain", Value: []byte("true")},
-				}},
-			}
-			folders[e.Name()] = f
-			items = append(items, f)
 		}
 	}
 	return items, nil
+}
+
+// recycleFolders returns the folders in dayDir whose original path is rel. A
+// folder that collided with a file has the suffix, and a path can be deleted as
+// a folder more than once a day. Only folders match, thus no symlink is followed.
+// The newest comes first.
+func (fs *cephmountfs) recycleFolders(dayDir, rel string) ([]string, error) {
+	if rel == "." {
+		return []string{dayDir}, nil
+	}
+	type folder struct {
+		path  string
+		ctime syscall.Timespec
+	}
+	folders := []folder{{path: dayDir}}
+	for part := range strings.SplitSeq(rel, string(filepath.Separator)) {
+		var next []folder
+		for _, dir := range folders {
+			entries, err := iofs.ReadDir(fs.rootFS.FS(), dir.path)
+			if errors.Is(err, iofs.ErrNotExist) {
+				continue // restored or purged since the read
+			}
+			if err != nil {
+				return nil, errors.Wrap(err, "cephmount: failed to read the recycle bin")
+			}
+			for _, e := range entries {
+				if !e.IsDir() || (e.Name() != part && !strings.HasPrefix(e.Name(), part+".")) {
+					continue
+				}
+				if info, err := e.Info(); err == nil && withoutSuffix(e.Name(), info) == part {
+					next = append(next, folder{filepath.Join(dir.path, e.Name()), info.Sys().(*syscall.Stat_t).Ctim})
+				}
+			}
+		}
+		folders = next
+	}
+	// As in mergeFromRecycle: of the copies of a path, a restore puts back the first.
+	slices.SortFunc(folders, func(a, b folder) int {
+		return cmp.Or(cmp.Compare(b.ctime.Sec, a.ctime.Sec), cmp.Compare(b.ctime.Nsec, a.ctime.Nsec))
+	})
+	dirs := make([]string, len(folders))
+	for i, f := range folders {
+		dirs[i] = f.path
+	}
+	return dirs, nil
 }
 
 // spaceRecycle returns the space root at basePath and its recycle bin. Reva uses
@@ -364,11 +429,12 @@ func (fs *cephmountfs) spaceRecycle(ctx context.Context, basePath string, mode u
 	return spaceRoot, recycleBin(spaceRoot), nil
 }
 
-// parseRecycleKey splits a key into its first and last day, and the path in the day folders.
-func parseRecycleKey(key string) (first, last, rel string, err error) {
+// parseRecycleKey splits a key into its first and last day, and the path in the
+// day folders. A folder key, with a range of days, has the original path.
+func parseRecycleKey(key string) (first, last, rel string, folder bool, err error) {
 	scope, rel, _ := strings.Cut(key, "/")
-	first, last, found := strings.Cut(scope, "-")
-	if !found {
+	first, last, folder = strings.Cut(scope, "-")
+	if !folder {
 		last = first
 	}
 	if rel == "" {
@@ -377,27 +443,42 @@ func parseRecycleKey(key string) (first, last, rel string, err error) {
 	_, errFirst := time.Parse(recycleKeyDay, first)
 	_, errLast := time.Parse(recycleKeyDay, last)
 	if errFirst != nil || errLast != nil || first > last || !filepath.IsLocal(rel) {
-		return "", "", "", errtypes.BadRequest("cephmount: invalid recycle bin key " + key)
+		return "", "", "", false, errtypes.BadRequest("cephmount: invalid recycle bin key " + key)
 	}
-	return first, last, rel, nil
+	return first, last, rel, folder, nil
 }
 
 // recycleDays returns the day folders of bin from first to last, newest first.
-// Only the folders that exist are read, thus a long range costs nothing extra.
-func (fs *cephmountfs) recycleDays(bin, first, last string) []string {
+// Only the years and months of the range are read. A folder that cannot be read
+// is an error, so that a restore does not report success for a part of the range.
+func (fs *cephmountfs) recycleDays(bin, first, last string) ([]string, error) {
 	sub, err := iofs.Sub(fs.rootFS.FS(), bin)
 	if err != nil {
-		return nil
+		return nil, err
 	}
-	// Glob ignores read errors, thus a space without a bin has no days.
-	dirs, _ := iofs.Glob(sub, "[0-9][0-9][0-9][0-9]/[0-9][0-9]/[0-9][0-9]")
+	patterns := [...]string{"[0-9][0-9][0-9][0-9]", "[0-9][0-9][0-9][0-9]/[0-9][0-9]", "[0-9][0-9][0-9][0-9]/[0-9][0-9]/[0-9][0-9]"}
 	var days []string
-	for _, d := range slices.Backward(dirs) {
-		if day := strings.ReplaceAll(d, "/", ""); day >= first && day <= last {
-			days = append(days, d)
+	err = iofs.WalkDir(sub, ".", func(p string, e iofs.DirEntry, err error) error {
+		// A space without a bin has no days, and the retention job removes old folders.
+		if errors.Is(err, iofs.ErrNotExist) {
+			return iofs.SkipDir
 		}
-	}
-	return days
+		if err != nil || p == "." || !e.IsDir() {
+			return err
+		}
+		depth := strings.Count(p, "/")
+		day := strings.ReplaceAll(p, "/", "")
+		if ok, _ := path.Match(patterns[depth], p); !ok || day < first[:len(day)] || day > last[:len(day)] {
+			return iofs.SkipDir
+		}
+		if depth == len(patterns)-1 {
+			days = append(days, p)
+			return iofs.SkipDir
+		}
+		return nil
+	})
+	slices.Reverse(days)
+	return days, err
 }
 
 // originalPath removes the collision suffixes from rel, a path in the day folder.
@@ -426,8 +507,9 @@ func withoutSuffix(name string, info os.FileInfo) string {
 }
 
 // RestoreRecycleItem moves the item of key back to its original path, and
-// ignores restoreRef, as the eos driver does. A folder key restores the folder
-// from each day of its range, newest first. Nothing is overwritten: an item that
+// ignores restoreRef, as the eos driver does. A folder key restores the folders
+// with its original path from each day of its range, newest first, and never a
+// file with that path. Nothing is overwritten: an item that
 // collides stays in the bin, and the call returns these items as
 // storage.RecycleCollisions. With force, the item that is in the way is renamed
 // to <name>.<inode> first, as EOS does.
@@ -438,7 +520,7 @@ func (fs *cephmountfs) RestoreRecycleItem(ctx context.Context, basePath, key, re
 	if err != nil {
 		return err
 	}
-	first, last, rel, err := parseRecycleKey(path.Join(key, relativePath))
+	first, last, rel, folderKey, err := parseRecycleKey(path.Join(key, relativePath))
 	if err != nil {
 		return err
 	}
@@ -446,28 +528,46 @@ func (fs *cephmountfs) RestoreRecycleItem(ctx context.Context, basePath, key, re
 		return errtypes.BadRequest("cephmount: the key " + key + " does not name an item")
 	}
 
+	days, err := fs.recycleDays(bin, first, last)
+	if err != nil {
+		return errors.Wrap(err, "cephmount: failed to read the recycle bin")
+	}
 	r := &recycleRestore{force: force, spaceRoot: spaceRoot}
 	found := false
-	for _, day := range fs.recycleDays(bin, first, last) {
+	for _, day := range days {
 		dayDir := filepath.Join(bin, day)
 		r.day, r.dayDir = strings.ReplaceAll(day, "/", ""), dayDir
-		src, info, err := fs.recycleItem(dayDir, rel)
-		if err != nil {
-			return err
-		}
-		if info == nil {
-			continue
-		}
-		found = true
-
-		target := filepath.Join(spaceRoot, fs.originalPath(dayDir, rel))
-		if err := fs.restoreEntry(ctx, src, info, target, r); err != nil {
-			if _, ok := err.(errtypes.IsPermissionDenied); ok {
+		var srcs []string
+		target := filepath.Join(spaceRoot, rel)
+		if folderKey {
+			if srcs, err = fs.recycleFolders(dayDir, rel); err != nil {
 				return err
 			}
-			return errors.Wrap(err, "cephmount: failed to restore "+fs.fromChroot(target))
+		} else {
+			src, info, err := fs.recycleItem(dayDir, rel)
+			if err != nil {
+				return err
+			}
+			if info != nil {
+				srcs = []string{src}
+			}
+			target = filepath.Join(spaceRoot, fs.originalPath(dayDir, rel))
 		}
-		fs.removeEmptyRecycleDirs(src, dayDir)
+
+		for _, src := range srcs {
+			info, err := fs.rootFS.Lstat(src)
+			if err != nil {
+				return errors.Wrap(err, "cephmount: failed to read the recycle bin")
+			}
+			found = true
+			if err := fs.restoreEntry(ctx, src, info, target, r); err != nil {
+				if _, ok := err.(errtypes.IsPermissionDenied); ok {
+					return err
+				}
+				return errors.Wrap(err, "cephmount: failed to restore "+fs.fromChroot(target))
+			}
+			fs.removeEmptyRecycleDirs(src, dayDir)
+		}
 	}
 
 	if !found {

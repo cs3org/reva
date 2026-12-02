@@ -270,6 +270,79 @@ func TestListRecycleMergesFoldersOverDays(t *testing.T) {
 	assert.Equal(t, "20261123/a/two.txt", oneDay[0].Key)
 }
 
+func TestRecycleMergesAFolderWithTheSuffixOverDays(t *testing.T) {
+	fs, ctx, _ := newRecycleTestFS(t, 1)
+	space := filepath.Join(fs.chrootDir, "proj")
+	bin := filepath.Join(fs.chrootDir, recycleDir, "proj")
+	require.NoError(t, os.Mkdir(space, 0755))
+	// On the 20th a file a, then a folder a, which got the suffix. On the 23rd a folder a again.
+	writeTestFile(t, filepath.Join(bin, "2026", "11", "20", "a"), "file")
+	tmp := filepath.Join(bin, "2026", "11", "20", "tmp")
+	writeTestFile(t, filepath.Join(tmp, "one.txt"), "one")
+	var st syscall.Stat_t
+	require.NoError(t, syscall.Lstat(tmp, &st))
+	require.NoError(t, os.Rename(tmp, filepath.Join(bin, "2026", "11", "20", "a."+strconv.FormatUint(st.Ino, 10))))
+	writeTestFile(t, filepath.Join(bin, "2026", "11", "23", "a", "two.txt"), "two")
+
+	items, err := fs.ListRecycle(ctx, "/proj", "", "", recycleTimestamp(2026, 11, 20), recycleTimestamp(2026, 11, 23))
+	require.NoError(t, err)
+	byKey := recycleItemsByKey(items)
+	require.Len(t, byKey, 2, "one folder a, and the file a")
+	require.Contains(t, byKey, "20261120-20261123/a")
+	assert.Equal(t, provider.ResourceType_RESOURCE_TYPE_CONTAINER, byKey["20261120-20261123/a"].Type)
+	require.Contains(t, byKey, "20261120/a")
+	assert.Equal(t, provider.ResourceType_RESOURCE_TYPE_FILE, byKey["20261120/a"].Type)
+
+	sub, err := fs.ListRecycle(ctx, "/proj", "20261120-20261123", "/a", nil, nil)
+	require.NoError(t, err)
+	assert.Len(t, sub, 2, "the content of both folders")
+
+	require.NoError(t, fs.RestoreRecycleItem(ctx, "/proj", "20261120-20261123", "/a", nil, false))
+	assert.Equal(t, "one", readTestFile(t, filepath.Join(space, "a", "one.txt")))
+	assert.Equal(t, "two", readTestFile(t, filepath.Join(space, "a", "two.txt")))
+	assert.FileExists(t, filepath.Join(bin, "2026", "11", "20", "a"), "the file a is not part of the folder")
+}
+
+func TestRestoreRecycleItemFolderKeyTakesOnlyFolders(t *testing.T) {
+	fs, ctx, _ := newRecycleTestFS(t, 1)
+	space := filepath.Join(fs.chrootDir, "proj")
+	bin := filepath.Join(fs.chrootDir, recycleDir, "proj")
+	writeTestFile(t, filepath.Join(space, "a", "live.txt"), "live")
+	writeTestFile(t, filepath.Join(bin, "2026", "11", "20", "a"), "file")
+	writeTestFile(t, filepath.Join(bin, "2026", "11", "23", "a", "two.txt"), "two")
+
+	require.NoError(t, fs.RestoreRecycleItem(ctx, "/proj", "20261120-20261123", "/a", nil, false), "the file a does not collide")
+
+	assert.Equal(t, "live", readTestFile(t, filepath.Join(space, "a", "live.txt")))
+	assert.Equal(t, "two", readTestFile(t, filepath.Join(space, "a", "two.txt")))
+	assert.FileExists(t, filepath.Join(bin, "2026", "11", "20", "a"))
+}
+
+func TestRecycleReportsAMonthThatCannotBeRead(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a folder without read access")
+	}
+	fs, ctx, _ := newRecycleTestFS(t, 1)
+	space := filepath.Join(fs.chrootDir, "proj")
+	bin := filepath.Join(fs.chrootDir, recycleDir, "proj")
+	require.NoError(t, os.Mkdir(space, 0755))
+	writeTestFile(t, filepath.Join(bin, "2026", "10", "20", "a", "one.txt"), "one")
+	writeTestFile(t, filepath.Join(bin, "2026", "11", "20", "a", "two.txt"), "two")
+	month := filepath.Join(bin, "2026", "10")
+	require.NoError(t, os.Chmod(month, 0))
+	t.Cleanup(func() { _ = os.Chmod(month, 0o755) })
+
+	_, err := fs.ListRecycle(ctx, "/proj", "", "", recycleTimestamp(2026, 10, 1), recycleTimestamp(2026, 11, 30))
+	assert.Error(t, err)
+	assert.Error(t, fs.RestoreRecycleItem(ctx, "/proj", "20261001-20261130", "/a", nil, false))
+	assert.NoFileExists(t, filepath.Join(space, "a", "two.txt"), "no restore of a part of the range")
+
+	// A month outside the range is not read.
+	items, err := fs.ListRecycle(ctx, "/proj", "", "", recycleTimestamp(2026, 11, 1), recycleTimestamp(2026, 11, 30))
+	require.NoError(t, err)
+	assert.Len(t, items, 1)
+}
+
 func TestListRecycleShowsOriginalNames(t *testing.T) {
 	fs, ctx, _ := newRecycleTestFS(t, 1)
 	space := filepath.Join(fs.chrootDir, "proj")
