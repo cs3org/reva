@@ -600,9 +600,14 @@ func (fs *cephmountfs) mergeFromRecycle(ctx context.Context, src, target string,
 	}
 	infos := make([]os.FileInfo, 0, len(entries))
 	for _, e := range entries {
-		if info, err := e.Info(); err == nil {
-			infos = append(infos, info)
+		info, err := e.Info()
+		if errors.Is(err, iofs.ErrNotExist) {
+			continue // restored or purged since the read
 		}
+		if err != nil {
+			return err
+		}
+		infos = append(infos, info)
 	}
 	// One folder can hold several deletions of the same path: the newest goes first.
 	slices.SortFunc(infos, func(a, b os.FileInfo) int {
