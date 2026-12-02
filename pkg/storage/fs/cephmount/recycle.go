@@ -415,10 +415,11 @@ func (fs *cephmountfs) originalPath(day, rel string) string {
 }
 
 // withoutSuffix removes the collision suffix. The suffix is the inode of the item
-// itself, so that a name like report.2024 stays as it is.
+// itself, so that a name like report.2024 stays as it is. Users see the inode as
+// the file id, thus a name like ...<inode> must not become "..", the folder above.
 func withoutSuffix(name string, info os.FileInfo) string {
 	suffix := "." + strconv.FormatUint(info.Sys().(*syscall.Stat_t).Ino, 10)
-	if base, ok := strings.CutSuffix(name, suffix); ok && base != "" {
+	if base, ok := strings.CutSuffix(name, suffix); ok && base != "" && base != "." && base != ".." {
 		return base
 	}
 	return name

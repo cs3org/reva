@@ -674,6 +674,27 @@ func TestDeleteDoesNotFollowSymlinksInTheRecycleBin(t *testing.T) {
 	assert.NoDirExists(t, filepath.Join(other, "sub"))
 }
 
+func TestRecycleKeepsANameThatEndsWithItsOwnInode(t *testing.T) {
+	fs, ctx, _ := newRecycleTestFS(t, 1)
+	dir := filepath.Join(fs.chrootDir, "proj", "tmp")
+	writeTestFile(t, filepath.Join(dir, "f.txt"), "deleted")
+	var st syscall.Stat_t
+	require.NoError(t, syscall.Lstat(dir, &st))
+	// Without the suffix, the name is "..", the folder above the space.
+	name := "..." + strconv.FormatUint(st.Ino, 10)
+	require.NoError(t, os.Rename(dir, filepath.Join(fs.chrootDir, "proj", name)))
+	require.NoError(t, fs.Delete(ctx, &provider.Reference{Path: "/proj/" + name}))
+
+	items, err := fs.ListRecycle(ctx, "/proj", "", "", nil, nil)
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	assert.Equal(t, "/proj/"+name, items[0].Ref.Path)
+
+	require.NoError(t, fs.RestoreRecycleItem(ctx, "/proj", items[0].Key, "", nil, false))
+	assert.Equal(t, "deleted", readTestFile(t, filepath.Join(fs.chrootDir, "proj", name, "f.txt")))
+	assert.NoFileExists(t, filepath.Join(fs.chrootDir, "f.txt"))
+}
+
 func TestRestoreRecycleItemDoesNotFollowSymlinks(t *testing.T) {
 	fs, ctx, day := newRecycleTestFS(t, 1)
 	other := filepath.Join(fs.chrootDir, "other")
