@@ -670,7 +670,7 @@ func calculateChangeSet(mandatory, optional, actual []*ACLEntry, p string) Chang
 			continue
 		}
 		action := ActionAdd
-		if slices.ContainsFunc(actual, func(c *ACLEntry) bool { return c.Type == e.Type && c.Qualifier == e.Qualifier }) {
+		if slices.ContainsFunc(actual, e.sameGrantee) {
 			action = ActionUpdate
 		}
 		changeSet = append(changeSet, &Change{
@@ -685,7 +685,7 @@ func calculateChangeSet(mandatory, optional, actual []*ACLEntry, p string) Chang
 		if aclSetContains(mandatory, e) || aclSetContains(optional, e) {
 			continue
 		}
-		if slices.ContainsFunc(mandatory, func(c *ACLEntry) bool { return c.Type == e.Type && c.Qualifier == e.Qualifier }) {
+		if slices.ContainsFunc(mandatory, e.sameGrantee) {
 			// We've already added an `update` entry above
 			continue
 		}
@@ -703,7 +703,7 @@ func calculateChangeSet(mandatory, optional, actual []*ACLEntry, p string) Chang
 // the actual values, not the pointers
 func aclSetContains(set []*ACLEntry, entry *ACLEntry) bool {
 	return slices.ContainsFunc(set, func(c *ACLEntry) bool {
-		return *c == *entry
+		return c.sameGrantee(entry) && c.Permissions == entry.Permissions
 	})
 }
 

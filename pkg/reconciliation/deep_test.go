@@ -295,6 +295,28 @@ func TestCalculateChangeSet(t *testing.T) {
 				{Path: p, Action: ActionDelete, ACL: aclEntry(userType, "cernbox-admins", sharehierarchy.PermRW)},
 			},
 		},
+		{
+			name:      "a group spelled with other case is the same group",
+			mandatory: []*ACLEntry{adminsEntry()},
+			actual:    []*ACLEntry{aclEntry(groupType, "CERNBox-Admins", sharehierarchy.PermRW)},
+		},
+		{
+			name:      "a group spelled with other case and the wrong permissions",
+			mandatory: []*ACLEntry{adminsEntry()},
+			actual:    []*ACLEntry{aclEntry(groupType, "CERNBox-Admins", sharehierarchy.PermRead)},
+			want:      ChangeSet{{Path: p, Action: ActionUpdate, ACL: adminsEntry()}},
+		},
+		{
+			name:      "a user spelled with other case is the same user",
+			mandatory: []*ACLEntry{aclEntry(userType, "abc", sharehierarchy.PermRW)},
+			actual:    []*ACLEntry{aclEntry(userType, "ABC", sharehierarchy.PermRW)},
+		},
+		{
+			name:      "a user spelled with other case and the wrong permissions",
+			mandatory: []*ACLEntry{aclEntry(userType, "abc", sharehierarchy.PermRW)},
+			actual:    []*ACLEntry{aclEntry(userType, "ABC", sharehierarchy.PermRead)},
+			want:      ChangeSet{{Path: p, Action: ActionUpdate, ACL: aclEntry(userType, "abc", sharehierarchy.PermRW)}},
+		},
 	}
 
 	for _, tt := range tests {
