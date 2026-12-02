@@ -98,6 +98,12 @@ func (fs *cephmountfs) moveToRecycle(ctx context.Context, path string) error {
 // delete into. No symlink is followed: users put symlinks in the bin by deleting
 // them, and root must not create folders where they point.
 func (fs *cephmountfs) createRecycleDirs(bin, dir string) error {
+	root, err := unix.Open(fs.chrootDir, unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return &os.PathError{Op: "open", Path: fs.chrootDir, Err: err}
+	}
+	defer unix.Close(root)
+
 	p := filepath.Dir(filepath.Dir(bin))
 	rel, err := filepath.Rel(p, dir)
 	if err != nil {
@@ -109,9 +115,16 @@ func (fs *cephmountfs) createRecycleDirs(bin, dir string) error {
 		if os.IsNotExist(err) {
 			err = fs.rootFS.Mkdir(p, recycleDirPerms)
 			if err == nil {
-				// Mkdir applies the umask, which removes the write bit for others.
-				if err := fs.rootFS.Chmod(p, recycleDirPerms); err != nil {
-					return err
+				// Mkdir applies the umask, which removes the write bit for others. Not
+				// Chmod, which follows a symlink put in place of the folder since the Mkdir.
+				fd, err := unix.Openat2(root, p, &unix.OpenHow{Flags: unix.O_RDONLY | unix.O_DIRECTORY | unix.O_CLOEXEC, Resolve: unix.RESOLVE_BENEATH | unix.RESOLVE_NO_SYMLINKS})
+				if err != nil {
+					return &os.PathError{Op: "openat2", Path: p, Err: err}
+				}
+				err = unix.Fchmod(fd, recycleDirPerms)
+				unix.Close(fd)
+				if err != nil {
+					return &os.PathError{Op: "fchmod", Path: p, Err: err}
 				}
 				continue
 			}
