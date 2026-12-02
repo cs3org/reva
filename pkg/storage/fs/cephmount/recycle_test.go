@@ -614,6 +614,24 @@ func TestRestoreRecycleItemResetsGrants(t *testing.T) {
 	assert.NotContains(t, names, xattrLock)
 }
 
+func TestRestoreRecycleItemKeepsTheMaskOfTheFolder(t *testing.T) {
+	fs, ctx, _ := newRecycleTestFS(t, 1)
+	folder := filepath.Join(fs.chrootDir, "proj", "a")
+	file := filepath.Join(folder, "f.txt")
+	writeTestFile(t, file, "x")
+	require.NoError(t, fs.Delete(ctx, &provider.Reference{Path: "/proj/a/f.txt"}))
+	// The mask of the folder takes the write access of 65533 away.
+	setTestACL(t, "-m", "d:u:65533:rwx", folder)
+	setTestACL(t, "-m", "d:m::r-x", folder)
+
+	today := time.Now().UTC().Format(recycleKeyDay)
+	require.NoError(t, fs.RestoreRecycleItem(ctx, "/proj", today, "/a/f.txt", nil, false))
+
+	acl := testACL(t, file)
+	assert.Contains(t, acl, "user:65533:r-x")
+	assert.NotContains(t, acl, "user:65533:rwx", "the restore does not give write access")
+}
+
 func TestRecycleDoesNotFollowSymlinks(t *testing.T) {
 	fs, ctx, day := newRecycleTestFS(t, 1)
 	require.NoError(t, os.Mkdir(filepath.Join(fs.chrootDir, "proj"), 0755))

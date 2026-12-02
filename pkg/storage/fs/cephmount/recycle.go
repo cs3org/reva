@@ -633,16 +633,20 @@ func (fs *cephmountfs) mergeFromRecycle(ctx context.Context, src, target string,
 // from before the delete.
 func (fs *cephmountfs) resetGrants(ctx context.Context, path, parent string, isDir bool) error {
 	fullPath := filepath.Join(fs.chrootDir, path)
-	output, err := exec.CommandContext(ctx, "getfacl", "--default", "--omit-header", "--numeric", "--no-effective", filepath.Join(fs.chrootDir, parent)).CombinedOutput()
+	output, err := exec.CommandContext(ctx, "getfacl", "--default", "--omit-header", "--numeric", filepath.Join(fs.chrootDir, parent)).CombinedOutput()
 	if err != nil {
 		return errors.Wrapf(err, "cephmount: getfacl failed: %s", strings.TrimSpace(string(output)))
 	}
 	var entries []string
 	for line := range strings.Lines(string(output)) {
-		line = strings.TrimSpace(line)
-		kind, rest, _ := strings.Cut(line, ":")
-		if id, _, _ := strings.Cut(rest, ":"); (kind == "user" || kind == "group") && id != "" {
-			entries = append(entries, line)
+		// setfacl calculates a new mask, thus an entry gets only the rights that the mask of parent leaves it.
+		entry, effective, masked := strings.Cut(line, "#effective:")
+		kind, rest, _ := strings.Cut(strings.TrimSpace(entry), ":")
+		if id, perms, _ := strings.Cut(rest, ":"); (kind == "user" || kind == "group") && id != "" {
+			if masked {
+				perms = strings.TrimSpace(effective)
+			}
+			entries = append(entries, kind+":"+id+":"+perms)
 		}
 	}
 
