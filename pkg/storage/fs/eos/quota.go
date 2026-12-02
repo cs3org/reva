@@ -43,12 +43,12 @@ func (fs *Eosfs) GetQuota(ctx context.Context, ref *provider.Reference) (totalby
 		return 0, 0, errors.Wrap(err, "eosfs: no user in ctx")
 	}
 
-	// The eoswrapper reads the project quota by setting gid 99 on the user.
-	// That quota is set on the space, so external users and services, who
-	// have no uid, can read it too.
+	// The CERN eoswrapper presets u with gid = ProjectQuotaGID. For a deployment where
+	// personal quotas are used without the eoswrapper, we check here if the given u was preset
+	// in that way to read the EOS project quota, in order to have a guard for external users.
+	// TODO(lopresti) we should only support project quotas and simplify all this.
 	projectQuota := strconv.FormatInt(u.GidNumber, 10) == eosclient.ProjectQuotaGID
-
-	if utils.IsExternalUser(u) && !projectQuota {
+	if !projectQuota && utils.IsExternalUser(u) {
 		return 0, 0, errors.Wrap(err, "eosfs: lightweight users do not have quota")
 	}
 
