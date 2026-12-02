@@ -40,6 +40,7 @@ var supportedScopes = map[string]Verifier{
 	"ocmshare":      ocmShareScope,
 	"machine":       machineScope,
 	"admin":         adminScope,
+	"quota":         quotaScope,
 }
 
 // VerifyScope is the function to be called when dismantling tokens to check if
