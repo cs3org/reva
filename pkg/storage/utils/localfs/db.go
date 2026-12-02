@@ -217,6 +217,15 @@ func (fs *localfs) getReferenceEntry(ctx context.Context, resource string) (stri
 }
 
 func (fs *localfs) copyMD(s string, t string) (err error) {
+	// the target is replaced by the source: its rows describe a resource that no
+	// longer exists, and they would collide with the rows of the source on
+	// (resource, key)
+	for _, table := range []string{"user_interaction", "metadata", "share_references"} {
+		if _, err := fs.db.Exec("DELETE FROM "+table+" WHERE resource=?", t); err != nil {
+			return errors.Wrap(err, "localfs: error executing delete statement")
+		}
+	}
+
 	stmt, err := fs.db.Prepare("UPDATE user_interaction SET resource=? WHERE resource=?")
 	if err != nil {
 		return errors.Wrap(err, "localfs: error preparing statement")
