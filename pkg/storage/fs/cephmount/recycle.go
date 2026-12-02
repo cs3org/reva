@@ -533,7 +533,8 @@ func (fs *cephmountfs) restoreEntry(ctx context.Context, src string, info os.Fil
 		} else if !os.IsNotExist(err) {
 			return err
 		}
-		if err := fs.rootFS.Rename(target, aside); err != nil {
+		// As the user, so that the kernel checks the rights of the user on the item, such as the sticky bit.
+		if err := fs.renameNoReplace(ctx, target, aside, true); err != nil {
 			return err
 		}
 		return fs.restoreEntry(ctx, src, info, target, r)
