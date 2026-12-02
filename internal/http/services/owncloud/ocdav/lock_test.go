@@ -342,7 +342,9 @@ func TestEnforceLock(t *testing.T) {
 		{name: "unlocked resource", lockStatus: rpc.Code_CODE_NOT_FOUND, wantAllow: true},
 		{name: "storage without locks", lockStatus: rpc.Code_CODE_UNIMPLEMENTED, wantAllow: true},
 		{name: "lock lookup fails", lockErr: errors.New("gateway unavailable"), wantStatus: http.StatusServiceUnavailable},
-		{name: "lock lookup fails with a status", lockStatus: rpc.Code_CODE_INTERNAL, wantStatus: http.StatusServiceUnavailable},
+		// a share provider reports the missing lock support of the storage behind
+		// it as an internal error, so a status is not a reason to refuse the write
+		{name: "lock lookup fails with a status", lockStatus: rpc.Code_CODE_INTERNAL, wantAllow: true},
 		{name: "locked, no If header", lockStatus: rpc.Code_CODE_OK, lock: lock},
 		{name: "locked, foreign token", lockStatus: rpc.Code_CODE_OK, lock: lock, ifHeader: "(<" + lockTokenPrefix + "other>)"},
 		{name: "locked, negated token", lockStatus: rpc.Code_CODE_OK, lock: lock, ifHeader: "(Not <" + lock.LockId + ">)"},

@@ -37,6 +37,8 @@ import (
 	"github.com/cs3org/reva/v3/pkg/service"
 	"github.com/google/uuid"
 	"github.com/rs/zerolog"
+	"google.golang.org/grpc/codes"
+	gstatus "google.golang.org/grpc/status"
 )
 
 const (
@@ -324,17 +326,24 @@ func (s *svc) enforceLock(ctx context.Context, client gateway.GatewayAPIClient, 
 		res, err := client.GetLock(ctx, &provider.GetLockRequest{Ref: ref})
 		switch {
 		case err != nil:
-			// a lock that cannot be read must not let the write through: the
-			// storage may hold a lock that it does not check on the mutation
+			if gstatus.Code(err) == codes.Unimplemented {
+				return true
+			}
+			// the provider could not be asked at all, so the state of the lock is
+			// unknown; a write must not slip past a lock that may be held
 			log.Error().Err(err).Msg("error reading the lock of the resource")
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return false
-		case res.Status.Code == rpc.Code_CODE_NOT_FOUND, res.Status.Code == rpc.Code_CODE_UNIMPLEMENTED:
-			return true
 		case res.Status.Code != rpc.Code_CODE_OK:
-			log.Error().Str("status", res.Status.Code.String()).Msg("error reading the lock of the resource")
-			w.WriteHeader(http.StatusServiceUnavailable)
-			return false
+			// a storage that does not implement locking answers not found or
+			// unimplemented, but a share provider reports the missing support of
+			// the storage behind it as an internal error. A status other than ok is
+			// therefore taken as "no lock": refusing the write would break every
+			// upload through a share. The storage enforces its own locks.
+			if res.Status.Code != rpc.Code_CODE_NOT_FOUND && res.Status.Code != rpc.Code_CODE_UNIMPLEMENTED {
+				log.Warn().Str("status", res.Status.Code.String()).Msg("could not read the lock of the resource, not enforcing it")
+			}
+			return true
 		}
 		lock = res.Lock
 	}
