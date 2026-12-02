@@ -22,6 +22,7 @@ import (
 	"context"
 	"encoding/json"
 	"maps"
+	"os"
 	"path"
 	"strings"
 	"time"
@@ -133,6 +134,7 @@ func (c *collector) refreshLogCounts(ctx context.Context) {
 		appctx.GetLogger(ctx).Warn().Err(err).Msg("prom stats: cannot read the fleet log counts")
 		return
 	}
+	all = c.withSelf(all)
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -174,14 +176,36 @@ func (c *collector) refreshLogCounts(ctx context.Context) {
 	}
 	c.logsSince = now.Unix()
 
-	desc := prometheus.NewDesc(c.namespace+"_fleet_log_messages_total",
-		"Log messages at warn level or above of the fleet's revad processes, summed per host and config file name.",
+	desc := prometheus.NewDesc(c.namespace+"_log_messages_total",
+		"Log messages at warn level or above of every revad process of the fleet, this one included, summed per service (config file name) and host.",
 		[]string{"service", "host", "level"}, nil)
 	metrics := make([]prometheus.Metric, 0, len(c.logTotals))
 	for s, n := range c.logTotals {
 		metrics = append(metrics, prometheus.MustNewConstMetric(desc, prometheus.CounterValue, float64(n), s.service, s.host, s.level))
 	}
 	c.logMetrics = metrics
+}
+
+// withSelf adds the collector's own process unless it answered already: its
+// revad is not always in the registry, and its counts belong in the family.
+func (c *collector) withSelf(all []logCounts) []logCounts {
+	if c.self == nil {
+		return all
+	}
+	self := c.self()
+	for _, lc := range all {
+		if lc.PID == self.PID && lc.Start == self.Start {
+			return all
+		}
+	}
+	return append(all, self)
+}
+
+// selfLogCounts is the collector's own process as a fleet answer.
+func selfLogCounts() logCounts {
+	lc := invoke.LocalLogCounts()
+	host, _ := os.Hostname()
+	return logCounts{Node: host + "/stats", Counts: lc.Counts, PID: lc.PID, Start: lc.Start, Config: lc.Config}
 }
 
 func (c *collector) now() time.Time {

@@ -31,7 +31,7 @@ import (
 func TestServesLogMessagesCounter(t *testing.T) {
 	logger.New(logger.WithWriter(io.Discard, logger.JSONMode)).Error().Msg("e")
 	for want, conf := range map[string]map[string]any{
-		`reva_log_messages_total{level="error"} 1`:   {},
+		`reva_log_messages_total{level="error"} 1`:    {},
 		`cernbox_log_messages_total{level="error"} 1`: {"logs": map[string]any{"namespace": "cernbox"}},
 	} {
 		s, err := New(context.Background(), conf)
@@ -42,6 +42,28 @@ func TestServesLogMessagesCounter(t *testing.T) {
 		s.(*svc).h.ServeHTTP(rec, httptest.NewRequest("GET", "/metrics", nil))
 		if !strings.Contains(rec.Body.String(), want) {
 			t.Errorf("%s missing from /metrics:\n%s", want, rec.Body.String())
+		}
+	}
+}
+
+// TestStatsOwnsLogMessagesInItsNamespace checks the per-process counter steps
+// aside when the stats collector exports the fleet's, this process included,
+// under the same name: one family, labelled by service.
+func TestStatsOwnsLogMessagesInItsNamespace(t *testing.T) {
+	for name, conf := range map[string]map[string]any{
+		"same namespace": {"logs": map[string]any{"namespace": "cernbox"}, "stats": map[string]any{"namespace": "cernbox"}},
+		"both default":   {"stats": map[string]any{}},
+	} {
+		s, err := New(t.Context(), conf)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		rec := httptest.NewRecorder()
+		s.(*svc).h.ServeHTTP(rec, httptest.NewRequest("GET", "/metrics", nil))
+		for line := range strings.SplitSeq(rec.Body.String(), "\n") {
+			if strings.Contains(line, `_log_messages_total{level=`) {
+				t.Errorf("%s: unlabelled per-process counter still served: %s", name, line)
+			}
 		}
 	}
 }
