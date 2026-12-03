@@ -115,6 +115,12 @@ func New(ctx context.Context, m map[string]any) (storage.FS, error) {
 		return nil, errors.Errorf("cephmount: space_depth must not be negative, got %d", o.SpaceDepth)
 	}
 
+	// Below 1, the bin is in the space and counts in its quota. Above the space
+	// depth, it is outside the mount.
+	if o.EnableRecycle && (o.RecycleLevel < 1 || o.RecycleLevel > max(o.SpaceDepth, 1)) {
+		return nil, errors.Errorf("cephmount: recycle_level must be between 1 and space_depth, got %d", o.RecycleLevel)
+	}
+
 	log := appctx.GetLogger(ctx)
 
 	var discoveredCephVolumePath string

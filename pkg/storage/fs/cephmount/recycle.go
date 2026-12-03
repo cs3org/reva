@@ -54,18 +54,19 @@ const (
 )
 
 // recycleBin returns the recycle bin of a space: <parent>/.recycle/<space> for the
-// space <parent>/<space>. The bin is next to the space, because Samba exports each
-// parent folder on its own bind mount, and rename(2) cannot move between mounts.
-func recycleBin(spaceRoot string) string {
-	return filepath.Join(filepath.Dir(spaceRoot), recycleDir, filepath.Base(spaceRoot))
+// space <parent>/<space> with RecycleLevel 1, and .recycle above it for a higher level.
+func (fs *cephmountfs) recycleBin(spaceRoot string) string {
+	parts := strings.Split(spaceRoot, string(filepath.Separator))
+	depth := max(fs.conf.SpaceDepth-fs.conf.RecycleLevel, 0)
+	return filepath.Join(filepath.Join(parts[:depth]...), recycleDir, filepath.Join(parts[depth:]...))
 }
 
 // inRecycle reports whether a chroot-relative path is in a recycle bin, which is
-// one level above the space roots.
+// RecycleLevel levels above the space roots.
 func (fs *cephmountfs) inRecycle(chrootPath string) bool {
 	parts := strings.Split(chrootPath, string(filepath.Separator))
-	level := max(fs.conf.SpaceDepth-1, 0)
-	return len(parts) > level && parts[level] == recycleDir
+	depth := max(fs.conf.SpaceDepth-fs.conf.RecycleLevel, 0)
+	return len(parts) > depth && parts[depth] == recycleDir
 }
 
 // moveToRecycle moves path to the recycle bin of its space, in YYYY/MM/DD/<path in the space>.
@@ -79,7 +80,7 @@ func (fs *cephmountfs) moveToRecycle(ctx context.Context, path string) error {
 	if err != nil {
 		return err
 	}
-	bin := recycleBin(spaceRoot)
+	bin := fs.recycleBin(spaceRoot)
 	target := filepath.Join(bin, time.Now().UTC().Format(recycleDayDirs), rel)
 	if err := fs.createRecycleDirs(bin, filepath.Dir(target)); err != nil {
 		return errors.Wrap(err, "cephmount: failed to create the recycle bin folders")
@@ -104,7 +105,9 @@ func (fs *cephmountfs) createRecycleDirs(bin, dir string) error {
 	}
 	defer unix.Close(root)
 
-	p := filepath.Dir(filepath.Dir(bin))
+	parts := strings.Split(bin, string(filepath.Separator))
+	depth := max(fs.conf.SpaceDepth-fs.conf.RecycleLevel, 0)
+	p := filepath.Join(parts[:depth]...)
 	rel, err := filepath.Rel(p, dir)
 	if err != nil {
 		return err
@@ -138,8 +141,9 @@ func (fs *cephmountfs) createRecycleDirs(bin, dir string) error {
 		if !info.IsDir() {
 			return errors.New("cephmount: " + p + " in the recycle bin is not a folder")
 		}
-		// The bin and the bin of the space must not be a user's folder. Reva runs as root.
-		if i < 2 && info.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
+		// The bin and its folders down to the bin of the space must not be a user's
+		// folder. Reva runs as root.
+		if i < len(parts)-depth && info.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
 			return errors.New("cephmount: " + p + " is not owned by root")
 		}
 	}
@@ -436,7 +440,7 @@ func (fs *cephmountfs) spaceRecycle(ctx context.Context, basePath string, mode u
 	if !allowed.(bool) {
 		return "", "", errtypes.PermissionDenied("cephmount: not enough access to the recycle bin of " + basePath)
 	}
-	return spaceRoot, recycleBin(spaceRoot), nil
+	return spaceRoot, fs.recycleBin(spaceRoot), nil
 }
 
 // parseRecycleKey splits a key into its first and last day, and the path in the

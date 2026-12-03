@@ -57,10 +57,17 @@ type Options struct {
 	// not be set in the driver configuration.
 	SpaceDepth int `mapstructure:"space_depth"`
 
-	// EnableRecycle makes Delete move items to the recycle bin next to their space,
-	// <parent>/.recycle/<space> for the space <parent>/<space>, instead of removing
-	// them. The Samba VFS plugin uses the same layout.
+	// EnableRecycle makes Delete move items to the recycle bin of their space,
+	// instead of removing them. RecycleLevel sets where the bin is.
 	EnableRecycle bool `mapstructure:"enable_recycle"`
+
+	// RecycleLevel is how many folders above a space root the .recycle folder is,
+	// with the rest of the space path below it: the space c/proj has its bin in
+	// c/.recycle/proj with 1, the default, and in .recycle/c/proj with 2. The bin
+	// must be on the same mount as the spaces, as rename(2) cannot move between
+	// mounts. The Samba VFS plugin uses 1, and Samba exports each parent folder
+	// on its own bind mount. With space_depth 0, the bin is in the only space.
+	RecycleLevel int `mapstructure:"recycle_level"`
 
 	// Simplified Ceph configuration - just paste the fstab entry
 	FstabEntry string `mapstructure:"fstabentry"` // Complete fstab line for Ceph mount
@@ -92,6 +99,10 @@ func (c *Options) ApplyDefaults() {
 		c.ExternalAccountsUserName = "cboxexternal"
 		c.ExternalAccountsUserUID = 193339
 		c.ExternalAccountsUserGID = 2766
+	}
+
+	if c.RecycleLevel == 0 {
+		c.RecycleLevel = 1
 	}
 
 	// SpaceDepth is deliberately left alone: it comes from the storage provider,
