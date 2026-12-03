@@ -546,7 +546,7 @@ func (fs *cephmountfs) RestoreRecycleItem(ctx context.Context, basePath, key, re
 	if err != nil {
 		return errors.Wrap(err, "cephmount: failed to read the recycle bin")
 	}
-	r := &recycleRestore{force: force, spaceRoot: spaceRoot}
+	r := &recycleRestore{force: force, spaceRoot: spaceRoot, defaultACLs: map[string][]string{}}
 	found := false
 	for _, day := range days {
 		dayDir := filepath.Join(bin, day)
@@ -602,6 +602,9 @@ type recycleRestore struct {
 	day, dayDir string
 	restored    []string
 	collided    storage.RecycleCollisions
+	// The default ACL entries of each target folder. A restore item by item puts
+	// many items in one folder, thus getfacl reads each folder only once.
+	defaultACLs map[string][]string
 }
 
 // restoreEntry is the reverse of recycleEntry. Root does the move after a check
@@ -627,7 +630,7 @@ func (fs *cephmountfs) restoreEntry(ctx context.Context, src string, info os.Fil
 			return fs.mergeFromRecycle(ctx, src, target, r)
 		}
 		// Before the move, so that a failure leaves the item in the bin, with no old access.
-		if err := fs.resetGrants(ctx, src, filepath.Dir(target), info.IsDir()); err != nil {
+		if err := fs.resetGrants(ctx, src, filepath.Dir(target), info.IsDir(), r); err != nil {
 			return err
 		}
 		err := fs.renameNoReplace(ctx, src, target, false)
@@ -763,23 +766,26 @@ func (fs *cephmountfs) mergeFromRecycle(ctx context.Context, src, target string,
 // entries to folders. Old grants must not come back with a restore: the grants of
 // the folder above can have changed since the delete. The mode bits stay the ones
 // from before the delete.
-func (fs *cephmountfs) resetGrants(ctx context.Context, path, parent string, isDir bool) error {
+func (fs *cephmountfs) resetGrants(ctx context.Context, path, parent string, isDir bool, r *recycleRestore) error {
 	fullPath := filepath.Join(fs.chrootDir, path)
-	output, err := exec.CommandContext(ctx, "getfacl", "--default", "--omit-header", "--numeric", filepath.Join(fs.chrootDir, parent)).CombinedOutput()
-	if err != nil {
-		return errors.Wrapf(err, "cephmount: getfacl failed: %s", strings.TrimSpace(string(output)))
-	}
-	var entries []string
-	for line := range strings.Lines(string(output)) {
-		// setfacl calculates a new mask, thus an entry gets only the rights that the mask of parent leaves it.
-		entry, effective, masked := strings.Cut(line, "#effective:")
-		kind, rest, _ := strings.Cut(strings.TrimSpace(entry), ":")
-		if id, perms, _ := strings.Cut(rest, ":"); (kind == "user" || kind == "group") && id != "" {
-			if masked {
-				perms = strings.TrimSpace(effective)
-			}
-			entries = append(entries, kind+":"+id+":"+perms)
+	entries, ok := r.defaultACLs[parent]
+	if !ok {
+		output, err := exec.CommandContext(ctx, "getfacl", "--default", "--omit-header", "--numeric", filepath.Join(fs.chrootDir, parent)).CombinedOutput()
+		if err != nil {
+			return errors.Wrapf(err, "cephmount: getfacl failed: %s", strings.TrimSpace(string(output)))
 		}
+		for line := range strings.Lines(string(output)) {
+			// setfacl calculates a new mask, thus an entry gets only the rights that the mask of parent leaves it.
+			entry, effective, masked := strings.Cut(line, "#effective:")
+			kind, rest, _ := strings.Cut(strings.TrimSpace(entry), ":")
+			if id, perms, _ := strings.Cut(rest, ":"); (kind == "user" || kind == "group") && id != "" {
+				if masked {
+					perms = strings.TrimSpace(effective)
+				}
+				entries = append(entries, kind+":"+id+":"+perms)
+			}
+		}
+		r.defaultACLs[parent] = entries
 	}
 
 	// One call: a second setfacl right after -b can fail with EINVAL on CephFS.

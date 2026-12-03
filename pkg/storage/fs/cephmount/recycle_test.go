@@ -758,6 +758,28 @@ func TestRestoreRecycleItemKeepsTheMaskOfTheFolder(t *testing.T) {
 	assert.NotContains(t, acl, "user:65533:rwx", "the restore does not give write access")
 }
 
+func TestRestoreRecycleItemGivesEachItemTheACLOfItsFolder(t *testing.T) {
+	fs, ctx, _ := newRecycleTestFS(t, 1)
+	space := filepath.Join(fs.chrootDir, "proj")
+	writeTestFile(t, filepath.Join(space, "a", "x.txt"), "x")
+	writeTestFile(t, filepath.Join(space, "a", "sub", "y.txt"), "y")
+	require.NoError(t, fs.Delete(ctx, &provider.Reference{Path: "/proj/a"}))
+	// The folders are there again, with different grants, thus the restore goes item by item.
+	require.NoError(t, os.MkdirAll(filepath.Join(space, "a", "sub"), 0755))
+	setTestACL(t, "-m", "d:g:65534:r-x", filepath.Join(space, "a"))
+	setTestACL(t, "-m", "d:u:65533:r-x", filepath.Join(space, "a", "sub"))
+
+	today := time.Now().UTC().Format(recycleKeyDay)
+	require.NoError(t, fs.RestoreRecycleItem(ctx, "/proj", today, "/a", nil, false))
+
+	x := testACL(t, filepath.Join(space, "a", "x.txt"))
+	assert.Contains(t, x, "group:65534:r-x")
+	assert.NotContains(t, x, "user:65533:")
+	y := testACL(t, filepath.Join(space, "a", "sub", "y.txt"))
+	assert.Contains(t, y, "user:65533:r-x")
+	assert.NotContains(t, y, "group:65534:", "the grant of the folder above does not apply")
+}
+
 func TestRecycleDoesNotFollowSymlinks(t *testing.T) {
 	fs, ctx, day := newRecycleTestFS(t, 1)
 	require.NoError(t, os.Mkdir(filepath.Join(fs.chrootDir, "proj"), 0755))
