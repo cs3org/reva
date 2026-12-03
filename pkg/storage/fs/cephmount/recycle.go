@@ -178,9 +178,11 @@ func (fs *cephmountfs) recycleEntry(ctx context.Context, src string, info os.Fil
 // renameNoReplace renames src to target, as the user if asUser, and as root
 // otherwise. The bin folders are write-only for users, but os.Root opens each
 // folder of a path, which needs read access. O_PATH needs only search access, and
-// RESOLVE_BENEATH keeps both paths inside the mount, as os.Root does. Root follows
-// no symlink: after the access check, a user can change a folder of the path into
-// one. In the bin, the path to target has no symlinks, as createRecycleDirs checked.
+// RESOLVE_BENEATH keeps both paths inside the mount, as os.Root does. Only the source
+// of a delete can go through a symlink. Root follows no symlink: after the access
+// check, a user can change a folder of the path into one. A force restore must not
+// move a live item aside through a symlink, because the restore then fails. In the
+// bin, the path to target has no symlinks, as createRecycleDirs checked.
 func (fs *cephmountfs) renameNoReplace(ctx context.Context, src, target string, asUser bool) error {
 	root, err := unix.Open(fs.chrootDir, unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
@@ -189,18 +191,16 @@ func (fs *cephmountfs) renameNoReplace(ctx context.Context, src, target string, 
 	defer unix.Close(root)
 
 	rename := func() error {
-		how := &unix.OpenHow{Flags: unix.O_PATH | unix.O_DIRECTORY | unix.O_CLOEXEC, Resolve: unix.RESOLVE_BENEATH}
-		if !asUser {
-			how.Resolve |= unix.RESOLVE_NO_SYMLINKS
+		how := &unix.OpenHow{Flags: unix.O_PATH | unix.O_DIRECTORY | unix.O_CLOEXEC, Resolve: unix.RESOLVE_BENEATH | unix.RESOLVE_NO_SYMLINKS}
+		srcHow := *how
+		if asUser && fs.inRecycle(target) {
+			srcHow.Resolve = unix.RESOLVE_BENEATH
 		}
-		srcDir, err := unix.Openat2(root, filepath.Dir(src), how)
+		srcDir, err := unix.Openat2(root, filepath.Dir(src), &srcHow)
 		if err != nil {
 			return &os.PathError{Op: "openat2", Path: filepath.Dir(src), Err: err}
 		}
 		defer unix.Close(srcDir)
-		if fs.inRecycle(target) {
-			how.Resolve |= unix.RESOLVE_NO_SYMLINKS
-		}
 		targetDir, err := unix.Openat2(root, filepath.Dir(target), how)
 		if err != nil {
 			return &os.PathError{Op: "openat2", Path: filepath.Dir(target), Err: err}

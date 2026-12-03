@@ -781,7 +781,28 @@ func TestRestoreRecycleItemDoesNotFollowSymlinks(t *testing.T) {
 	require.NoError(t, os.Symlink(filepath.Join("..", "other"), docs))
 
 	today := time.Now().UTC().Format(recycleKeyDay)
-	assert.Error(t, fs.RestoreRecycleItem(ctx, "/proj", today, "/docs/x.txt", nil, false))
+	assert.ErrorIs(t, fs.RestoreRecycleItem(ctx, "/proj", today, "/docs/x.txt", nil, false), syscall.ELOOP)
 	assert.NoFileExists(t, filepath.Join(other, "x.txt"))
+	assert.FileExists(t, filepath.Join(day, "docs", "x.txt"))
+}
+
+func TestRestoreRecycleItemForceDoesNotMoveAsideThroughSymlinks(t *testing.T) {
+	fs, ctx, day := newRecycleTestFS(t, 1)
+	other := filepath.Join(fs.chrootDir, "proj", "other")
+	writeTestFile(t, filepath.Join(other, "x.txt"), "live")
+	docs := filepath.Join(fs.chrootDir, "proj", "docs")
+	writeTestFile(t, filepath.Join(docs, "x.txt"), "deleted")
+	require.NoError(t, fs.Delete(ctx, &provider.Reference{Path: "/proj/docs/x.txt"}))
+
+	// A folder of the original path is now a symlink to a folder with an item of the same name.
+	require.NoError(t, os.Remove(docs))
+	require.NoError(t, os.Symlink("other", docs))
+
+	today := time.Now().UTC().Format(recycleKeyDay)
+	assert.ErrorIs(t, fs.RestoreRecycleItem(ctx, "/proj", today, "/docs/x.txt", nil, true), syscall.ELOOP)
+	entries, err := os.ReadDir(other)
+	require.NoError(t, err)
+	require.Len(t, entries, 1, "no item moved aside")
+	assert.Equal(t, "live", readTestFile(t, filepath.Join(other, "x.txt")))
 	assert.FileExists(t, filepath.Join(day, "docs", "x.txt"))
 }
