@@ -308,8 +308,11 @@ func (fs *cephmountfs) ListRecycle(ctx context.Context, basePath, key, relativeP
 
 			for _, e := range entries {
 				info, err := e.Info()
-				if err != nil {
+				if errors.Is(err, iofs.ErrNotExist) {
 					continue // purged since the read
+				}
+				if err != nil {
+					return nil, errors.Wrap(err, "cephmount: failed to read the recycle bin")
 				}
 				name := withoutSuffix(e.Name(), info)
 				deleted := uint64(info.Sys().(*syscall.Stat_t).Ctim.Sec)
@@ -382,7 +385,14 @@ func (fs *cephmountfs) recycleFolders(dayDir, rel string) ([]string, error) {
 				if !e.IsDir() || (e.Name() != part && !strings.HasPrefix(e.Name(), part+".")) {
 					continue
 				}
-				if info, err := e.Info(); err == nil && withoutSuffix(e.Name(), info) == part {
+				info, err := e.Info()
+				if errors.Is(err, iofs.ErrNotExist) {
+					continue
+				}
+				if err != nil {
+					return nil, errors.Wrap(err, "cephmount: failed to read the recycle bin")
+				}
+				if withoutSuffix(e.Name(), info) == part {
 					next = append(next, folder{filepath.Join(dir.path, e.Name()), info.Sys().(*syscall.Stat_t).Ctim})
 				}
 			}
