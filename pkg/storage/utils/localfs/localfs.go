@@ -1477,6 +1477,12 @@ func (fs *localfs) RestoreRecycleItem(ctx context.Context, basePath, key, relati
 		}
 		// As EOS does, the item in the way keeps its inode in hex as suffix.
 		aside := fmt.Sprintf("%s.%016x", localRestorePath, info.Sys().(*syscall.Stat_t).Ino)
+		// rename(2) replaces an existing file without an error, so check the new name too.
+		if _, err := os.Lstat(aside); err == nil {
+			return errtypes.AlreadyExists("localfs: " + fs.unwrap(ctx, aside) + " already exists")
+		} else if !os.IsNotExist(err) {
+			return errors.Wrap(err, "localfs: error stating "+aside)
+		}
 		if err := os.Rename(localRestorePath, aside); err != nil {
 			return errors.Wrap(err, "localfs: could not move the existing item aside")
 		}
