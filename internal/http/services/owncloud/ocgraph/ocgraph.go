@@ -135,11 +135,19 @@ func (s *svc) Routes(r *router.Router) {
 			Responses: map[int]any{200: []libregraph.UnifiedRoleDefinition{}},
 		}))
 		r.Group("/drives/{spaceID}", func(r *router.Router) {
+			r.Get("/", s.getSpace, router.Describe(router.Doc{
+				Summary:   "The metadata of a space",
+				Responses: map[int]any{200: libregraph.Drive{}},
+			}))
 			r.Get("/root/permissions", s.getRootDrivePermissions, router.Describe(router.Doc{
 				Summary:   "The permissions on a space's root",
 				Responses: map[int]any{200: ListResponse{}},
 			}))
 			r.Group("/items/{resourceID}", func(r *router.Router) {
+				r.Get("/", s.getDriveItem, router.Describe(router.Doc{
+					Summary:   "The metadata of a resource in a space",
+					Responses: map[int]any{200: libregraph.DriveItem{}},
+				}))
 				r.Patch("/", s.updateReceivedShare, router.Describe(router.Doc{
 					Summary:   "Accept or decline a received share",
 					Body:      libregraph.DriveItem{},
