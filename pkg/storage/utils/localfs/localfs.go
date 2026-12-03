@@ -1486,6 +1486,10 @@ func (fs *localfs) RestoreRecycleItem(ctx context.Context, basePath, key, relati
 		if err := os.Rename(localRestorePath, aside); err != nil {
 			return errors.Wrap(err, "localfs: could not move the existing item aside")
 		}
+		// The metadata in the DB is keyed by path, thus it must follow the item.
+		if err := fs.copyMD(localRestorePath, aside); err != nil {
+			return errors.Wrap(err, "localfs: error copying metadata")
+		}
 	}
 
 	if err := os.Rename(rp, localRestorePath); err != nil {
