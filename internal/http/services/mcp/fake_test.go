@@ -480,6 +480,10 @@ func (g *fakeGateway) ListShares(ctx context.Context, req *collaboration.ListSha
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.call(ctx, "ListShares")
+	// As the real gateway, refuse to list the shares of the whole instance.
+	if !slices.ContainsFunc(req.GetFilters(), func(f *collaboration.Filter) bool { return f.GetCreator().GetOpaqueId() == einstein.Id.OpaqueId }) {
+		return &collaboration.ListSharesResponse{Status: &rpc.Status{Code: rpc.Code_CODE_INVALID_ARGUMENT}}, nil
+	}
 	return &collaboration.ListSharesResponse{Status: ok(), Shares: g.shares}, nil
 }
 
@@ -487,6 +491,11 @@ func (g *fakeGateway) ListPublicShares(ctx context.Context, req *link.ListPublic
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.call(ctx, "ListPublicShares")
+	if !slices.ContainsFunc(req.GetFilters(), func(f *link.ListPublicSharesRequest_Filter) bool {
+		return f.GetCreator().GetOpaqueId() == einstein.Id.OpaqueId
+	}) {
+		return &link.ListPublicSharesResponse{Status: &rpc.Status{Code: rpc.Code_CODE_INVALID_ARGUMENT}}, nil
+	}
 	return &link.ListPublicSharesResponse{Status: ok(), Share: g.links}, nil
 }
 

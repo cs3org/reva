@@ -161,7 +161,9 @@ func (s *svc) registerFileTools() {
 		name: toolWriteFile,
 		description: fmt.Sprintf("Create a file, or replace the whole content of an existing one. path is absolute and its folder must exist. "+
 			"content is UTF-8 text, or base64 with encoding base64, at most %d bytes. "+
-			"To change a file you read, pass its etag as if_match: the write then fails with precondition_failed if someone changed the file meanwhile, instead of overwriting their change.", s.c.MaxWriteBytes),
+			"To change a file you read, pass its etag as if_match: the write then fails with precondition_failed if someone changed the file meanwhile. "+
+			"The check runs just before the write, so a change in the same moment can still be overwritten. "+
+			"Text with many control characters may exceed the request size: send it as base64.", s.c.MaxWriteBytes),
 		destructive: true,
 		enums:       map[string][]any{"encoding": {"utf8", "base64"}},
 	}, s.writeFile)
@@ -180,7 +182,7 @@ func (s *svc) registerFileTools() {
 	addTool(s, toolSpec{
 		name: toolDelete,
 		description: "Delete a file or folder. It goes to the recycle bin, from where restore_from_trash can bring it back. " +
-			"Pass the etag as if_match to delete only if the item did not change since you looked at it. path is absolute.",
+			"Pass the etag as if_match to delete only if the item did not change since you looked at it; the check runs just before the delete. path is absolute.",
 		destructive: true,
 	}, s.delete)
 }
