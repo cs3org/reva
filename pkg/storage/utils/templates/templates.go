@@ -29,12 +29,18 @@ import (
 	"fmt"
 	"path"
 	"strings"
+	"sync"
 	"text/template"
 
 	"github.com/Masterminds/sprig"
 	userpb "github.com/cs3org/go-cs3apis/cs3/identity/user/v1beta1"
 	"github.com/pkg/errors"
 )
+
+// parsedTemplates holds the parsed form of every layout seen so far, keyed on
+// the cleaned template text. Layouts are static configuration, so the set stays
+// as small as the configuration and no per-user data is retained.
+var parsedTemplates sync.Map // cleaned template -> *template.Template
 
 // UserData contains the template placeholders for a user.
 // For example {{.Username}} or {{.Id.Idp}}.
@@ -53,20 +59,32 @@ type EmailData struct {
 
 // WithUser generates a layout based on user data.
 func WithUser(u *userpb.User, tpl string) string {
-	tpl = clean(tpl)
 	ut := newUserData(u)
-	// compile given template tpl
-	t, err := template.New("tpl").Funcs(sprig.TxtFuncMap()).Parse(tpl)
-	if err != nil {
-		err := errors.Wrap(err, fmt.Sprintf("error parsing template: user_template:%+v tpl:%s", ut, tpl))
-		panic(err)
-	}
+	// compile given template tpl, unless an earlier call already did
+	t := parsed(tpl)
 	b := bytes.Buffer{}
 	if err := t.Execute(&b, ut); err != nil {
 		err := errors.Wrap(err, fmt.Sprintf("error executing template: user_template:%+v tpl:%s", ut, tpl))
 		panic(err)
 	}
 	return b.String()
+}
+
+// parsed returns the parsed form of tpl, parsing it only the first time it is
+// seen. Layouts come from the static configuration, so the parse can be shared
+// between calls; a parsed template may be executed concurrently.
+func parsed(tpl string) *template.Template {
+	tpl = clean(tpl)
+	if t, ok := parsedTemplates.Load(tpl); ok {
+		return t.(*template.Template)
+	}
+	t, err := template.New("tpl").Funcs(sprig.TxtFuncMap()).Parse(tpl)
+	if err != nil {
+		err := errors.Wrap(err, fmt.Sprintf("error parsing template: tpl:%s", tpl))
+		panic(err)
+	}
+	parsedTemplates.Store(tpl, t)
+	return t
 }
 
 func newUserData(u *userpb.User) *UserData {
