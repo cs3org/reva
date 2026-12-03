@@ -51,18 +51,18 @@ type rateLimitConfig struct {
 }
 
 type config struct {
-	WebBaseURL     string          `mapstructure:"web_base_url" docs:";Base URL of the web UI, for the web_url of every entry and the URL of public links."`
+	WebBaseURL     string          `mapstructure:"web_base_url" docs:";Base URL of the web UI, for the web_url of every entry, and for the URL of a public link when the gateway gives none."`
 	WebURLTemplate string          `mapstructure:"web_url_template" docs:"{base}/files/spaces{path};The web_url of an entry; {base} is web_base_url, {path} the escaped path and {id} the escaped resource id."`
 	MaxReadBytes   int64           `mapstructure:"max_read_bytes" docs:"1048576;Most bytes of text read_file returns in a call."`
 	MaxImageBytes  int64           `mapstructure:"max_image_bytes" docs:"5242880;Largest image read_file returns."`
 	MaxWriteBytes  int64           `mapstructure:"max_write_bytes" docs:"10485760;Largest content write_file accepts."`
-	ListMaxEntries int             `mapstructure:"list_max_entries" docs:"500;Entries per page of a listing."`
+	ListMaxEntries int             `mapstructure:"list_max_entries" docs:"500;Entries per page of a listing." validate:"gt=0"`
 	DisabledTools  []string        `mapstructure:"disabled_tools" docs:"nil;Tools not offered, as a kill switch."`
 	RateLimit      rateLimitConfig `mapstructure:"ratelimit"`
 }
 
 func (c *config) ApplyDefaults() {
-	c.WebBaseURL = strings.TrimSuffix(c.WebBaseURL, "/")
+	c.WebBaseURL = strings.TrimRight(c.WebBaseURL, "/")
 	if c.WebURLTemplate == "" {
 		c.WebURLTemplate = "{base}/files/spaces{path}"
 	}
@@ -125,8 +125,9 @@ func newService(c *config) *svc {
 	s.registerTools()
 
 	h := sdk.NewStreamableHTTPHandler(func(*http.Request) *sdk.Server { return s.server }, &sdk.StreamableHTTPOptions{
-		Stateless:    true,
-		JSONResponse: true,
+		Stateless:                    true,
+		JSONResponse:                 true,
+		PropagateRequestCancellation: true,
 		// Behind the ingress, requests reach revad from a proxy on the same
 		// host with the public host name. The bearer token, which a browser
 		// never sends on its own, already rules out DNS rebinding.
@@ -142,7 +143,9 @@ func newService(c *config) *svc {
 }
 
 // maxBodyBytes fits the largest write_file call: base64 content plus the
-// JSON-RPC envelope.
+// JSON-RPC envelope. It is not sized for the worst JSON escaping of text
+// (6 bytes for a control character), which would make every request body that
+// is read into memory 6 times larger; such content goes as base64.
 func (s *svc) maxBodyBytes() int64 {
 	return s.c.MaxWriteBytes/3*4 + 1<<20
 }

@@ -283,7 +283,8 @@ func (s *svc) restoreFromTrash(c *call, in restoreFromTrashIn) (restoreFromTrash
 		return restoreFromTrashOut{}, err
 	}
 	if dst != original {
-		if _, err := c.stat(dst); err != nil {
+		// A storage that ignores the destination restores to the original path.
+		if _, err := c.stat(dst); errorCode(err) == codeNotFound {
 			return restoreFromTrashOut{Path: original}, nil
 		}
 	}

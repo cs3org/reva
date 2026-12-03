@@ -123,7 +123,10 @@ func (s *svc) listShares(c *call, in listSharesIn) (listSharesOut, error) {
 			items = append(items, shareItem{id: rs.GetShare().GetId().GetOpaqueId(), share: rs.GetShare(), received: rs})
 		}
 	case "outgoing":
-		res, err := c.gw.ListShares(c.ctx, &collaboration.ListSharesRequest{})
+		res, err := c.gw.ListShares(c.ctx, &collaboration.ListSharesRequest{Filters: []*collaboration.Filter{{
+			Type: collaboration.Filter_TYPE_CREATOR,
+			Term: &collaboration.Filter_Creator{Creator: c.user.GetId()},
+		}}})
 		if err != nil {
 			return listSharesOut{}, asToolError(err, "shares")
 		}
@@ -133,7 +136,10 @@ func (s *svc) listShares(c *call, in listSharesIn) (listSharesOut, error) {
 		for _, sh := range res.GetShares() {
 			items = append(items, shareItem{id: sh.GetId().GetOpaqueId(), share: sh})
 		}
-		links, err := c.gw.ListPublicShares(c.ctx, &link.ListPublicSharesRequest{})
+		links, err := c.gw.ListPublicShares(c.ctx, &link.ListPublicSharesRequest{Filters: []*link.ListPublicSharesRequest_Filter{{
+			Type: link.ListPublicSharesRequest_Filter_TYPE_CREATOR,
+			Term: &link.ListPublicSharesRequest_Filter_Creator{Creator: c.user.GetId()},
+		}}})
 		if err != nil {
 			return listSharesOut{}, asToolError(err, "public links")
 		}
@@ -184,7 +190,10 @@ func (s *svc) shareEntry(c *call, it shareItem, info *provider.ResourceInfo, nam
 	if l := it.link; l != nil {
 		e.Kind = "link"
 		e.Role = permissions.RoleFromResourcePermissions(l.GetPermissions().GetPermissions()).Name
-		e.URL = s.c.WebBaseURL + "/s/" + l.GetToken()
+		e.URL = l.GetUrl()
+		if e.URL == "" && s.c.WebBaseURL != "" {
+			e.URL = s.c.WebBaseURL + "/s/" + l.GetToken()
+		}
 		e.PasswordProtected = l.GetPasswordProtected()
 		if l.GetExpiration() != nil {
 			e.Expiry = formatTime(l.GetExpiration())
@@ -212,14 +221,16 @@ func (c *call) username(id *userpb.UserId, names map[string]string) string {
 	if id == nil {
 		return ""
 	}
-	if n, ok := names[id.GetOpaqueId()]; ok {
+	// The same opaque id can exist at two identity providers.
+	key := id.GetIdp() + "\x00" + id.GetOpaqueId()
+	if n, ok := names[key]; ok {
 		return n
 	}
 	n := id.GetOpaqueId()
 	if res, err := c.gw.GetUser(c.ctx, &userpb.GetUserRequest{UserId: id, SkipFetchingUserGroups: true}); err == nil && res.GetUser().GetUsername() != "" {
 		n = res.GetUser().GetUsername()
 	}
-	names[id.GetOpaqueId()] = n
+	names[key] = n
 	return n
 }
 
