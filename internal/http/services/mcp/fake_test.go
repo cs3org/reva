@@ -82,6 +82,8 @@ type fakeGateway struct {
 	users    map[string]*userpb.User
 	denied   []string
 	n        int
+	// onRestore runs during a restore, as another client would.
+	onRestore func()
 
 	// What reached the gateway and the data server.
 	methods    []string
@@ -466,6 +468,9 @@ func (g *fakeGateway) RestoreRecycleItem(ctx context.Context, req *provider.Rest
 	f := g.trashed[req.Key]
 	g.files[g.trash[i].Ref.Path] = f
 	g.trash = slices.Delete(g.trash, i, i+1)
+	if g.onRestore != nil {
+		g.onRestore()
+	}
 	return &provider.RestoreRecycleItemResponse{Status: ok()}, nil
 }
 

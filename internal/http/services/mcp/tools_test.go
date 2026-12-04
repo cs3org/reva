@@ -469,3 +469,19 @@ func TestRestoreFromTrashDestination(t *testing.T) {
 		t.Errorf("restore_from_trash with an unknown location: %+v", out)
 	}
 }
+
+// On a storage that restores to the original path, a destination that another
+// client creates meanwhile is not the restored item.
+func TestRestoreFromTrashRace(t *testing.T) {
+	h := newHarness(t, nil)
+	h.gw.Put(home+"/a.txt", "a")
+	cs := h.connect("web")
+	callTool(t, cs, toolDelete, map[string]any{"path": home + "/a.txt"})
+	key := decode[listTrashOut](t, callTool(t, cs, toolListTrash, map[string]any{"space": home})).Items[0].Key
+
+	// The fake gateway holds its lock during the restore.
+	h.gw.onRestore = func() { h.gw.put(home+"/new.txt", []byte("other")) }
+	if out := decode[restoreFromTrashOut](t, callTool(t, cs, toolRestoreFromTrash, map[string]any{"key": key, "destination": home + "/new.txt"})); out.Path != "" {
+		t.Errorf("restore_from_trash must not report the other file: %+v", out)
+	}
+}

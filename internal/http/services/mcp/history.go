@@ -292,16 +292,16 @@ func (s *svc) restoreFromTrash(c *call, in restoreFromTrashIn) (restoreFromTrash
 		return restoreFromTrashOut{}, err
 	}
 	if dst != original {
-		// A storage that ignores the destination restores to the original path.
-		// A location that Stat cannot confirm is reported as unknown.
-		_, err := c.stat(dst)
-		if err == nil {
+		// A storage that ignores the destination restores to the original path,
+		// and another client can create the destination meanwhile. Only one of
+		// the two paths existing confirms where the item went.
+		_, dstErr := c.stat(dst)
+		_, origErr := c.stat(original)
+		switch {
+		case dstErr == nil && errorCode(origErr) == codeNotFound:
 			return restoreFromTrashOut{Path: dst}, nil
-		}
-		if errorCode(err) == codeNotFound {
-			if _, err := c.stat(original); err == nil {
-				return restoreFromTrashOut{Path: original}, nil
-			}
+		case origErr == nil && errorCode(dstErr) == codeNotFound:
+			return restoreFromTrashOut{Path: original}, nil
 		}
 		return restoreFromTrashOut{}, nil
 	}
