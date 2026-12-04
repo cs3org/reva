@@ -47,9 +47,10 @@ import (
 // service account itself gets rwx wherever an external account goes.
 
 const (
-	xattrACLAccess = "system.posix_acl_access"
-	aclTagUser     = 0x02
-	aclTagMask     = 0x10
+	xattrACLAccess  = "system.posix_acl_access"
+	xattrACLDefault = "system.posix_acl_default"
+	aclTagUser      = 0x02
+	aclTagMask      = 0x10
 )
 
 // externalAccountQualifier returns the xattr qualifier for a lightweight or
@@ -435,11 +436,11 @@ func (fs *cephmountfs) runSetfacl(ctx context.Context, args []string, fullPath s
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		log.Error().Err(err).Str("path", fullPath).Strs("args", args).Str("output", string(output)).
-			Msg("cephmount: setfacl for the external accounts service user failed")
+			Msg("cephmount: setfacl failed")
 		return errors.Wrapf(err, "cephmount: setfacl failed: %s", string(output))
 	}
 
 	log.Debug().Str("path", fullPath).Strs("args", args).
-		Msg("cephmount: updated the external accounts service user ACL")
+		Msg("cephmount: updated the ACL")
 	return nil
 }
