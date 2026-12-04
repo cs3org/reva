@@ -52,6 +52,8 @@ func newRecycleTestFS(t *testing.T, spaceDepth int) (*cephmountfs, context.Conte
 		"testing_allow_local_mode": true,
 		"enable_recycle":           true,
 		"space_depth":              spaceDepth,
+		// The bin next to the spaces, as the Samba VFS plugin has it.
+		"recycle_level": 1,
 	}, "/volumes/_nogroup/test", tempDir)
 
 	day := filepath.Join(tempDir, recycleDir, "proj", time.Now().UTC().Format("2006/01/02"))
@@ -261,7 +263,38 @@ func TestRecycleLevelPutsTheBinHigher(t *testing.T) {
 	assert.Equal(t, "deleted", readTestFile(t, filepath.Join(fs.chrootDir, "c", "proj", "x.txt")))
 }
 
-func TestRecycleLevelInTheSpaceOrAboveTheMountIsRejected(t *testing.T) {
+func TestRecycleBinIsInTheSpaceByDefault(t *testing.T) {
+	tempDir, cleanup := GetTestDir(t, "recycle-level-zero")
+	t.Cleanup(cleanup)
+	ctx := appctx.ContextSetUser(ContextWithTestLogger(t), GetCurrentTestUser(t))
+	fs := CreateCephMountFSForTesting(t, ctx, map[string]any{
+		"testing_allow_local_mode": true,
+		"enable_recycle":           true,
+		"space_depth":              2,
+	}, "/volumes/_nogroup/test", tempDir)
+	writeTestFile(t, filepath.Join(fs.chrootDir, "c", "proj", "x.txt"), "deleted")
+	require.NoError(t, fs.Delete(ctx, &provider.Reference{Path: "/c/proj/x.txt"}))
+
+	day := filepath.Join(fs.chrootDir, "c", "proj", recycleDir, time.Now().UTC().Format(recycleDayDirs))
+	assert.Equal(t, "deleted", readTestFile(t, filepath.Join(day, "x.txt")))
+
+	space, err := fs.ListFolder(ctx, &provider.Reference{Path: "/c/proj"}, nil)
+	require.NoError(t, err)
+	assert.Empty(t, space, "the bin is hidden")
+	_, err = fs.ListFolder(ctx, &provider.Reference{Path: "/c/proj/" + recycleDir}, nil)
+	assert.Error(t, err)
+	assert.Error(t, fs.Delete(ctx, &provider.Reference{Path: "/c/proj/" + recycleDir}))
+
+	items, err := fs.ListRecycle(ctx, "/c/proj", "", "", nil, nil)
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	assert.Equal(t, "/c/proj/x.txt", items[0].Ref.Path)
+	today := time.Now().UTC().Format(recycleKeyDay)
+	require.NoError(t, fs.RestoreRecycleItem(ctx, "/c/proj", today, "/x.txt", nil, false))
+	assert.Equal(t, "deleted", readTestFile(t, filepath.Join(fs.chrootDir, "c", "proj", "x.txt")))
+}
+
+func TestRecycleLevelBelowTheSpaceOrAboveTheMountIsRejected(t *testing.T) {
 	tempDir, cleanup := GetTestDir(t, "recycle-level-invalid")
 	t.Cleanup(cleanup)
 	t.Setenv("CEPHMOUNT_TEST_CHROOT_DIR", tempDir)

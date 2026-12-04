@@ -43,7 +43,7 @@ import (
 )
 
 const (
-	// recycleDir is outside the spaces, so that deleted items do not count in their quota.
+	// The folder of the recycle bins, RecycleLevel folders above the space roots.
 	recycleDir = ".recycle"
 	// Everyone can move items in, but only root can list them.
 	recycleDirPerms = 0o753
@@ -53,8 +53,9 @@ const (
 	recycleKeyDay = "20060102"
 )
 
-// recycleBin returns the recycle bin of a space: <parent>/.recycle/<space> for the
-// space <parent>/<space> with RecycleLevel 1, and .recycle above it for a higher level.
+// recycleBin returns the recycle bin of a space: <parent>/<space>/.recycle for the
+// space <parent>/<space> with RecycleLevel 0, <parent>/.recycle/<space> with 1, and
+// .recycle above it for a higher level.
 func (fs *cephmountfs) recycleBin(spaceRoot string) string {
 	parts := strings.Split(spaceRoot, string(filepath.Separator))
 	depth := max(fs.conf.SpaceDepth-fs.conf.RecycleLevel, 0)
