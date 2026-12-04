@@ -238,7 +238,7 @@ type restoreFromTrashIn struct {
 }
 
 type restoreFromTrashOut struct {
-	Path string `json:"path" jsonschema:"where the item is now; empty when it could not be confirmed"`
+	Path string `json:"path" jsonschema:"where the item was found just after the restore; empty when it could not be confirmed. Another client can change it at any time."`
 }
 
 func (s *svc) restoreFromTrash(c *call, in restoreFromTrashIn) (restoreFromTrashOut, error) {
