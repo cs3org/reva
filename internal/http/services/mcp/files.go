@@ -182,7 +182,8 @@ func (s *svc) registerFileTools() {
 	addTool(s, toolSpec{
 		name: toolDelete,
 		description: "Delete a file or folder. It goes to the recycle bin, from where restore_from_trash can bring it back. " +
-			"Pass the etag as if_match to delete only if the item did not change since you looked at it; the check runs just before the delete. path is absolute.",
+			"Pass the etag as if_match to delete only if the item did not change since you looked at it. " +
+			"The check runs just before the delete, so a change in the same moment can still be deleted. path is absolute.",
 		destructive: true,
 	}, s.delete)
 }
