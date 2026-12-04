@@ -107,15 +107,22 @@ func New(ctx context.Context, m map[string]any) (global.Service, error) {
 	if err := cfg.Decode(m, &c); err != nil {
 		return nil, err
 	}
-	s := newService(&c)
+	s, err := newService(&c)
+	if err != nil {
+		return nil, err
+	}
 	appctx.GetLogger(ctx).Info().Str("service", "mcp").Int("tools", len(s.tools)).Msg("mcp service initialised")
 	return s, nil
 }
 
-func newService(c *config) *svc {
+func newService(c *config) (*svc, error) {
+	l, err := newLimits(c.RateLimit)
+	if err != nil {
+		return nil, err
+	}
 	s := &svc{
 		c:      c,
-		limits: newLimits(),
+		limits: l,
 		client: httpclient.New(httpclient.Timeout(5 * time.Minute)),
 	}
 	s.server = sdk.NewServer(&sdk.Implementation{Name: "cernbox", Title: "CERNBox", Version: cmp.Or(rversion.Version, "dev")}, &sdk.ServerOptions{
@@ -139,7 +146,7 @@ func newService(c *config) *svc {
 		w.Header().Del(appctx.TokenHeader)
 		s.serveLimited(w, r, h)
 	})
-	return s
+	return s, nil
 }
 
 // maxBodyBytes fits the largest write_file call: base64 content plus the
@@ -154,7 +161,10 @@ func (s *svc) Routes(r *router.Router) {
 	r.Handle("", mount, s.handler)
 }
 
-func (s *svc) Close() error { return nil }
+func (s *svc) Close() error {
+	s.limits.close()
+	return nil
+}
 
 const instructions = `Tools for the user's CERNBox files. Paths are absolute CERNBox paths, such as /eos/user/j/jdoe/notes.txt or /eos/project/c/cernbox/docs; never relative.
 Start with list_spaces to find the user's home and project spaces, then browse with list_folder. Entries carry a web_url: cite it so the user can open the file.`
