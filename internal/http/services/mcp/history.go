@@ -52,7 +52,7 @@ func (s *svc) registerHistoryTools() {
 	addTool(s, toolSpec{
 		name: toolRestoreFromTrash,
 		description: "Restore a deleted item, by the key list_trash returned. It goes back to where it was deleted from; " +
-			"destination asks for another absolute path, where the storage supports it. The result says where the item is.",
+			"destination asks for another absolute path, which must not exist, where the storage supports it. The result says where the item is.",
 	}, s.restoreFromTrash)
 
 	addTool(s, toolSpec{
@@ -238,7 +238,7 @@ type restoreFromTrashIn struct {
 }
 
 type restoreFromTrashOut struct {
-	Path string `json:"path" jsonschema:"where the item is now"`
+	Path string `json:"path" jsonschema:"where the item is now; empty when it could not be confirmed"`
 }
 
 func (s *svc) restoreFromTrash(c *call, in restoreFromTrashIn) (restoreFromTrashOut, error) {
@@ -271,6 +271,15 @@ func (s *svc) restoreFromTrash(c *call, in restoreFromTrashIn) (restoreFromTrash
 		}
 	}
 	c.path, c.destination = original, dst
+	if dst != original {
+		_, err := c.stat(dst)
+		if err == nil {
+			return restoreFromTrashOut{}, newError(codePreconditionFailed, dst+" already exists")
+		}
+		if errorCode(err) != codeNotFound {
+			return restoreFromTrashOut{}, err
+		}
+	}
 	res, err := c.gw.RestoreRecycleItem(c.ctx, &provider.RestoreRecycleItemRequest{
 		Ref:        &provider.Reference{Path: ref},
 		Key:        k.Key,
@@ -284,9 +293,17 @@ func (s *svc) restoreFromTrash(c *call, in restoreFromTrashIn) (restoreFromTrash
 	}
 	if dst != original {
 		// A storage that ignores the destination restores to the original path.
-		if _, err := c.stat(dst); errorCode(err) == codeNotFound {
-			return restoreFromTrashOut{Path: original}, nil
+		// A location that Stat cannot confirm is reported as unknown.
+		_, err := c.stat(dst)
+		if err == nil {
+			return restoreFromTrashOut{Path: dst}, nil
 		}
+		if errorCode(err) == codeNotFound {
+			if _, err := c.stat(original); err == nil {
+				return restoreFromTrashOut{Path: original}, nil
+			}
+		}
+		return restoreFromTrashOut{}, nil
 	}
 	return restoreFromTrashOut{Path: dst}, nil
 }

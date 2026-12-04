@@ -311,6 +311,7 @@ func TestFolderMoveDeleteTrash(t *testing.T) {
 	if e := failure(t, callTool(t, cs, toolRestoreFromTrash, map[string]any{"key": trash.Items[0].Key})); e.Code != codeNotFound {
 		t.Errorf("restoring twice: %+v", e)
 	}
+
 	if e := failure(t, callTool(t, cs, toolRestoreFromTrash, map[string]any{"key": "garbage"})); e.Code != codeInvalidArgument {
 		t.Errorf("bad key: %+v", e)
 	}
@@ -448,5 +449,23 @@ func TestShares(t *testing.T) {
 	defer h.gw.mu.Unlock()
 	if len(h.gw.shares) != 1 || len(h.gw.links) != 1 || h.gw.shares[0].ResourceId.OpaqueId != doc.Id.OpaqueId {
 		t.Errorf("left: %v shares, %v links", h.gw.shares, h.gw.links)
+	}
+}
+
+func TestRestoreFromTrashDestination(t *testing.T) {
+	h := newHarness(t, nil)
+	h.gw.Put(home+"/a.txt", "a")
+	h.gw.Put(home+"/taken.txt", "x")
+	cs := h.connect("web")
+	callTool(t, cs, toolDelete, map[string]any{"path": home + "/a.txt"})
+	key := decode[listTrashOut](t, callTool(t, cs, toolListTrash, map[string]any{"space": home})).Items[0].Key
+
+	if e := failure(t, callTool(t, cs, toolRestoreFromTrash, map[string]any{"key": key, "destination": home + "/taken.txt"})); e.Code != codePreconditionFailed {
+		t.Errorf("restoring onto an existing file: %+v", e)
+	}
+	// Neither the destination nor the original path can be confirmed.
+	h.gw.Deny(home + "/a.txt")
+	if out := decode[restoreFromTrashOut](t, callTool(t, cs, toolRestoreFromTrash, map[string]any{"key": key, "destination": home + "/free.txt"})); out.Path != "" {
+		t.Errorf("restore_from_trash with an unknown location: %+v", out)
 	}
 }
