@@ -519,6 +519,57 @@ func TestRecycleReaderCanListButNotRestore(t *testing.T) {
 	assert.Equal(t, "deleted", readTestFile(t, filepath.Join(day, "x.txt")), "the item stays in the bin")
 }
 
+func TestPurgeRecycleItemRemovesOneDeletion(t *testing.T) {
+	fs, ctx, day := newRecycleTestFS(t, 1)
+	space := filepath.Join(fs.chrootDir, "proj")
+	writeTestFile(t, filepath.Join(space, "f.txt"), "first")
+	require.NoError(t, fs.Delete(ctx, &provider.Reference{Path: "/proj/f.txt"}))
+	writeTestFile(t, filepath.Join(space, "f.txt"), "second")
+	require.NoError(t, fs.Delete(ctx, &provider.Reference{Path: "/proj/f.txt"}))
+
+	today := time.Now().UTC().Format(recycleKeyDay)
+	require.NoError(t, fs.PurgeRecycleItem(ctx, "/proj", today, "/f.txt"))
+
+	items, err := fs.ListRecycle(ctx, "/proj", "", "", nil, nil)
+	require.NoError(t, err)
+	require.Len(t, items, 1, "the other deletion stays")
+	assert.Equal(t, "second", readTestFile(t, filepath.Join(day, strings.TrimPrefix(items[0].Key, today+"/"))))
+	err = fs.PurgeRecycleItem(ctx, "/proj", today, "/f.txt")
+	assert.IsType(t, errtypes.NotFound(""), err)
+}
+
+func TestPurgeRecycleItemFolderKeyRemovesEveryDay(t *testing.T) {
+	fs, ctx, _ := newRecycleTestFS(t, 1)
+	bin := filepath.Join(fs.chrootDir, recycleDir, "proj")
+	require.NoError(t, os.Mkdir(filepath.Join(fs.chrootDir, "proj"), 0755))
+	writeTestFile(t, filepath.Join(bin, "2026", "11", "20", "a", "one.txt"), "one")
+	writeTestFile(t, filepath.Join(bin, "2026", "11", "23", "a", "two.txt"), "two")
+	writeTestFile(t, filepath.Join(bin, "2026", "11", "23", "top.txt"), "top")
+
+	require.NoError(t, fs.PurgeRecycleItem(ctx, "/proj", "20261120-20261123", "/a"))
+
+	assert.NoDirExists(t, filepath.Join(bin, "2026", "11", "20", "a"))
+	assert.NoDirExists(t, filepath.Join(bin, "2026", "11", "23", "a"))
+	assert.FileExists(t, filepath.Join(bin, "2026", "11", "23", "top.txt"))
+}
+
+func TestRecycleReaderCannotPurge(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes to a folder without write access")
+	}
+	fs, ctx, day := newRecycleTestFS(t, 1)
+	space := filepath.Join(fs.chrootDir, "proj")
+	writeTestFile(t, filepath.Join(space, "x.txt"), "deleted")
+	require.NoError(t, fs.Delete(ctx, &provider.Reference{Path: "/proj/x.txt"}))
+	require.NoError(t, os.Chmod(space, 0o555))
+	t.Cleanup(func() { _ = os.Chmod(space, 0o755) })
+
+	today := time.Now().UTC().Format(recycleKeyDay)
+	err := fs.PurgeRecycleItem(ctx, "/proj", today, "/x.txt")
+	assert.IsType(t, errtypes.PermissionDenied(""), err)
+	assert.FileExists(t, filepath.Join(day, "x.txt"), "the item stays in the bin")
+}
+
 func TestListRecycleRootAsTheStorageProviderGivesIt(t *testing.T) {
 	fs, ctx, _ := newRecycleTestFS(t, 1)
 	writeTestFile(t, filepath.Join(fs.chrootDir, "proj", "file.txt"), "deleted")

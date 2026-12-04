@@ -1618,10 +1618,6 @@ func (fs *cephmountfs) CreateStorageSpace(ctx context.Context, req *provider.Cre
 	return nil, errtypes.NotSupported("unimplemented")
 }
 
-func (fs *cephmountfs) PurgeRecycleItem(ctx context.Context, basePath, key, relativePath string) error {
-	return errtypes.NotSupported("unimplemented")
-}
-
 func (fs *cephmountfs) ListStorageSpaces(ctx context.Context, filter []*provider.ListStorageSpacesRequest_Filter) ([]*provider.StorageSpace, error) {
 	return nil, errtypes.NotSupported("unimplemented")
 }

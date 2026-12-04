@@ -594,6 +594,63 @@ func (fs *cephmountfs) RestoreRecycleItem(ctx context.Context, basePath, key, re
 	return nil
 }
 
+// PurgeRecycleItem removes the item of key from the bin for good. A folder key
+// removes the folders with its original path from each day of its range, as a
+// restore puts them back. A purge needs the same access as a restore, and root
+// removes the items, as only root can read the bin.
+func (fs *cephmountfs) PurgeRecycleItem(ctx context.Context, basePath, key, relativePath string) error {
+	fs.logOperation(ctx, "PurgeRecycleItem", path.Join(basePath, key, relativePath))
+
+	_, bin, err := fs.spaceRecycle(ctx, basePath, unix.W_OK|unix.X_OK)
+	if err != nil {
+		return err
+	}
+	first, last, rel, folderKey, err := parseRecycleKey(path.Join(key, relativePath))
+	if err != nil {
+		return err
+	}
+	if rel == "." {
+		return errtypes.BadRequest("cephmount: the key " + key + " does not name an item")
+	}
+
+	days, err := fs.recycleDays(bin, first, last)
+	if err != nil {
+		return errors.Wrap(err, "cephmount: failed to read the recycle bin")
+	}
+	found := false
+	for _, day := range days {
+		dayDir := filepath.Join(bin, day)
+		var srcs []string
+		if folderKey {
+			if srcs, err = fs.recycleFolders(dayDir, rel); err != nil {
+				return err
+			}
+		} else {
+			src, info, err := fs.recycleItem(dayDir, rel)
+			if err != nil {
+				return err
+			}
+			if info != nil {
+				srcs = []string{src}
+			}
+		}
+
+		for _, src := range srcs {
+			found = true
+			// os.Root removes a symlink, not its target, and stays in the mount.
+			if err := fs.rootFS.RemoveAll(src); err != nil {
+				return errors.Wrap(err, "cephmount: failed to purge "+path.Join(key, relativePath))
+			}
+			fs.removeEmptyRecycleDirs(src, dayDir)
+		}
+	}
+
+	if !found {
+		return errtypes.NotFound("cephmount: no item in the recycle bin for " + path.Join(key, relativePath))
+	}
+	return nil
+}
+
 // recycleRestore keeps what one restore did. An older copy of an item that the
 // same restore put back stays in the bin, and is not a collision.
 type recycleRestore struct {
