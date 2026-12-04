@@ -189,13 +189,15 @@ func (fs *cephmountfs) recycleEntry(ctx context.Context, src string, info os.Fil
 // move a live item aside through a symlink, because the restore then fails. In the
 // bin, the path to target has no symlinks, as createRecycleDirs checked.
 func (fs *cephmountfs) renameNoReplace(ctx context.Context, src, target string, asUser bool) error {
-	root, err := unix.Open(fs.chrootDir, unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
-	if err != nil {
-		return &os.PathError{Op: "open", Path: fs.chrootDir, Err: err}
-	}
-	defer unix.Close(root)
-
+	// The callback opens the mount itself: after a cancel, Execute returns while
+	// the callback can still run.
 	rename := func() error {
+		root, err := unix.Open(fs.chrootDir, unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+		if err != nil {
+			return &os.PathError{Op: "open", Path: fs.chrootDir, Err: err}
+		}
+		defer unix.Close(root)
+
 		how := &unix.OpenHow{Flags: unix.O_PATH | unix.O_DIRECTORY | unix.O_CLOEXEC, Resolve: unix.RESOLVE_BENEATH | unix.RESOLVE_NO_SYMLINKS}
 		srcHow := *how
 		if asUser && fs.inRecycle(target) {
