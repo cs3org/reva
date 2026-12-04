@@ -660,8 +660,12 @@ type recycleRestore struct {
 	spaceRoot string
 	// The day folder that is restored, for the key of a collision.
 	day, dayDir string
-	restored    []string
-	collided    storage.RecycleCollisions
+	// The items moved back whole, with all that is below them.
+	restored []string
+	// The folders made for a restore item by item. Only the folder is from this
+	// restore, as another client can add items in it at the same time.
+	created  []string
+	collided storage.RecycleCollisions
 }
 
 // restoreEntry is the reverse of recycleEntry. Root does the move after a check
@@ -683,7 +687,7 @@ func (fs *cephmountfs) restoreEntry(ctx context.Context, src string, info os.Fil
 			if err := fs.createDirectoryAsUser(ctx, target, os.FileMode(fs.conf.DirPerms)); err != nil {
 				return err
 			}
-			r.restored = append(r.restored, target)
+			r.created = append(r.created, target)
 			return fs.mergeFromRecycle(ctx, src, target, r)
 		}
 		// Before the move, so that a failure leaves the item in the bin, with no old access.
@@ -706,7 +710,7 @@ func (fs *cephmountfs) restoreEntry(ctx context.Context, src string, info os.Fil
 		return fs.mergeFromRecycle(ctx, src, target, r)
 	}
 
-	if slices.ContainsFunc(r.restored, func(p string) bool {
+	if slices.Contains(r.created, target) || slices.ContainsFunc(r.restored, func(p string) bool {
 		return target == p || strings.HasPrefix(target, p+string(filepath.Separator))
 	}) {
 		return nil
