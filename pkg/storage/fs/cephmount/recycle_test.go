@@ -226,6 +226,38 @@ func TestRecycleBinIsNextToTheSpaces(t *testing.T) {
 	assert.Equal(t, "deleted", readTestFile(t, filepath.Join(fs.chrootDir, "c", "proj", "x.txt")))
 }
 
+func TestRecycleBinDoesNotTakeTheACLOfTheSpace(t *testing.T) {
+	for level, bin := range []string{"c/proj/" + recycleDir, "c/" + recycleDir} {
+		t.Run(fmt.Sprint("level ", level), func(t *testing.T) {
+			tempDir, cleanup := GetTestDir(t, "recycle-acl")
+			t.Cleanup(cleanup)
+			ctx := appctx.ContextSetUser(ContextWithTestLogger(t), GetCurrentTestUser(t))
+			fs := CreateCephMountFSForTesting(t, ctx, map[string]any{
+				"testing_allow_local_mode": true,
+				"enable_recycle":           true,
+				"space_depth":              2,
+				"recycle_level":            level,
+			}, "/volumes/_nogroup/test", tempDir)
+			writeTestFile(t, filepath.Join(fs.chrootDir, "c", "proj", "x.txt"), "deleted")
+			setTestACL(t, "-R", "-m", "g:65534:rwx,d:g:65534:rwx", filepath.Join(fs.chrootDir, "c"))
+
+			require.NoError(t, fs.Delete(ctx, &provider.Reference{Path: "/c/proj/x.txt"}))
+
+			// Only the mode applies: everyone can move items in, nobody can list them.
+			err := filepath.WalkDir(filepath.Join(fs.chrootDir, bin), func(p string, d os.DirEntry, err error) error {
+				if err == nil && d.IsDir() {
+					acl := testACL(t, p)
+					assert.NotContains(t, acl, "65534", p)
+					assert.NotContains(t, acl, "mask::", p)
+					assert.Contains(t, acl, "other::-wx", p)
+				}
+				return err
+			})
+			require.NoError(t, err)
+		})
+	}
+}
+
 func TestRecycleLevelPutsTheBinHigher(t *testing.T) {
 	tempDir, cleanup := GetTestDir(t, "recycle-level")
 	t.Cleanup(cleanup)

@@ -125,6 +125,14 @@ func (fs *cephmountfs) createRecycleDirs(bin, dir string) error {
 				if err != nil {
 					return &os.PathError{Op: "openat2", Path: p, Err: err}
 				}
+				// The folder takes the default ACL of its parent. The users in it could
+				// list the bin, and the mask that Fchmod sets stops them moving items in.
+				for _, name := range []string{xattrACLAccess, xattrACLDefault} {
+					if err := unix.Fremovexattr(fd, name); err != nil && !errors.Is(err, unix.ENODATA) && !errors.Is(err, unix.EOPNOTSUPP) {
+						unix.Close(fd)
+						return &os.PathError{Op: "removexattr", Path: p, Err: err}
+					}
+				}
 				err = unix.Fchmod(fd, recycleDirPerms)
 				unix.Close(fd)
 				if err != nil {

@@ -47,9 +47,10 @@ import (
 // service account itself gets rwx wherever an external account goes.
 
 const (
-	xattrACLAccess = "system.posix_acl_access"
-	aclTagUser     = 0x02
-	aclTagMask     = 0x10
+	xattrACLAccess  = "system.posix_acl_access"
+	xattrACLDefault = "system.posix_acl_default"
+	aclTagUser      = 0x02
+	aclTagMask      = 0x10
 )
 
 // externalAccountQualifier returns the xattr qualifier for a lightweight or
