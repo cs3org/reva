@@ -24,30 +24,47 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"net/http"
 	"strconv"
 	"sync"
-	"time"
 
 	"github.com/cs3org/reva/v3/pkg/appctx"
-	"github.com/cs3org/reva/v3/pkg/ratelimit"
+	"github.com/cs3org/reva/v3/pkg/rhttp/ratelimit"
 )
 
-// limits holds the per user budgets.
+// limits holds the per user budgets. A nil limiter allows everything.
 type limits struct {
-	buckets *ratelimit.Limiter
+	calls, writes, bytes *ratelimit.Limiter
 
 	mu    sync.Mutex
 	reads map[string]int
 }
 
-func newLimits() *limits {
-	return &limits{buckets: ratelimit.New(), reads: make(map[string]int)}
+func newLimits(rl rateLimitConfig) (*limits, error) {
+	l := &limits{reads: make(map[string]int)}
+	for _, b := range []struct {
+		lim    **ratelimit.Limiter
+		perMin int
+	}{{&l.calls, rl.CallsPerUserPerMin}, {&l.writes, rl.WriteCallsPerUserPerMin}, {&l.bytes, rl.ReadBytesPerUserPerMin}} {
+		if b.perMin <= 0 {
+			continue
+		}
+		// The keys are user ids, many more than the source addresses of the
+		// unauthenticated routes the default is sized for.
+		lim, err := ratelimit.New(ratelimit.Config{RequestsPerMinute: b.perMin, Burst: b.perMin, MaxClients: 100000})
+		if err != nil {
+			l.close()
+			return nil, err
+		}
+		*b.lim = lim
+	}
+	return l, nil
 }
 
-func limitKeys(kind string, userID string) []string {
-	return []string{kind + ":user:" + userID}
+func (l *limits) close() {
+	l.calls.Close()
+	l.writes.Close()
+	l.bytes.Close()
 }
 
 // acquireRead takes a read_file slot for every key, or none.
@@ -116,18 +133,18 @@ func (s *svc) serveLimited(w http.ResponseWriter, r *http.Request, next http.Han
 			reads++
 		}
 	}
-	if ok, wait := s.limits.buckets.AllowN(limitKeys("calls", userID), rl.CallsPerUserPerMin, len(calls)); !ok {
+	if wait, ok := s.limits.calls.AllowKeyN(userID, len(calls)); !ok {
 		tooManyRequests(w, wait, "too many tool calls")
 		return
 	}
 	if writes > 0 {
-		if ok, wait := s.limits.buckets.AllowN(limitKeys("writes", userID), rl.WriteCallsPerUserPerMin, writes); !ok {
+		if wait, ok := s.limits.writes.AllowKeyN(userID, writes); !ok {
 			tooManyRequests(w, wait, "too many changes")
 			return
 		}
 	}
 	if reads > 0 {
-		keys := limitKeys("reads", userID)
+		keys := []string{userID}
 		acquired := 0
 		for range reads {
 			if !s.limits.acquireRead(keys, rl.ReadConcurrencyPerUser) {
@@ -141,15 +158,15 @@ func (s *svc) serveLimited(w http.ResponseWriter, r *http.Request, next http.Han
 			}
 		}()
 		if acquired < reads {
-			tooManyRequests(w, time.Second, "too many files read at once")
+			tooManyRequests(w, 1, "too many files read at once")
 			return
 		}
 	}
 	next.ServeHTTP(w, r)
 }
 
-func tooManyRequests(w http.ResponseWriter, wait time.Duration, msg string) {
-	w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(max(wait, time.Second).Seconds()))))
+func tooManyRequests(w http.ResponseWriter, retryAfter int, msg string) {
+	w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
 	http.Error(w, msg, http.StatusTooManyRequests)
 }
 
@@ -192,9 +209,8 @@ func (s *svc) takeReadBytes(c *call, n int64) error {
 	}
 	// A bucket never holds more than a minute's worth.
 	n = min(n, int64(perMin))
-	ok, wait := s.limits.buckets.AllowN(limitKeys("bytes", c.user.GetId().GetOpaqueId()), perMin, int(n))
-	if !ok {
-		return newError(codeRateLimited, fmt.Sprintf("the read budget is spent; retry in %d seconds, or read less", int(math.Ceil(wait.Seconds()))))
+	if wait, ok := s.limits.bytes.AllowKeyN(c.user.GetId().GetOpaqueId(), int(n)); !ok {
+		return newError(codeRateLimited, fmt.Sprintf("the read budget is spent; retry in %d seconds, or read less", wait))
 	}
 	return nil
 }
