@@ -116,6 +116,9 @@ const (
 	// OcmPermissionView is the OCM webapp `view` permission. The value is
 	// above the legacy OCS deny (32) and none (64) bits.
 	OcmPermissionView OcmPermissions = 128
+	// OcmPermissionExactWebDAV distinguishes received snapshots from legacy role masks.
+	OcmPermissionExactWebDAV     OcmPermissions = 256
+	OcmPermissionDeleteContainer OcmPermissions = 512
 )
 
 // ShareID only contains IDs of shares and public links. This is because the Web UI requires

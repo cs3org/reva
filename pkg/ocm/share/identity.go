@@ -119,7 +119,11 @@ type GrantWithdrawal struct {
 	RecipientType ocm.RecipientType
 }
 
-// GrantWithdrawalReceipt reports whether the transaction removed a projection.
-type GrantWithdrawalReceipt struct {
-	Changed bool
+// ReceivedGrantChangeReceipt describes an acknowledged received-grant mutation.
+type ReceivedGrantChangeReceipt struct {
+	Changed    bool
+	Recipients []*userpb.UserId
 }
+
+// GrantWithdrawalReceipt is the confirmed result of a received-grant deletion.
+type GrantWithdrawalReceipt = ReceivedGrantChangeReceipt

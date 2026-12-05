@@ -32,12 +32,16 @@ import (
 	"strings"
 	"time"
 
+	userpb "github.com/cs3org/go-cs3apis/cs3/identity/user/v1beta1"
 	ocm "github.com/cs3org/go-cs3apis/cs3/sharing/ocm/v1beta1"
+	provider "github.com/cs3org/go-cs3apis/cs3/storage/provider/v1beta1"
 	"github.com/cs3org/reva/v3/pkg/appctx"
+	"github.com/cs3org/reva/v3/pkg/errtypes"
 	"github.com/cs3org/reva/v3/pkg/ocm/providerdomain"
 	"github.com/cs3org/reva/v3/pkg/ocm/share"
 	model "github.com/cs3org/reva/v3/pkg/share/manager/sql/model"
 	"github.com/go-sql-driver/mysql"
+	"google.golang.org/protobuf/proto"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
@@ -372,13 +376,37 @@ func observeDeleted(db *gorm.DB, ids []uint) (share.CommitObservation, error) {
 // masks. Nil leaves that protocol unchanged. Mapping wire permissions is
 // outside this storage primitive.
 func (m *mgr) UpdateReceivedGrantPermissions(ctx context.Context, grant *share.GrantWithdrawal, webdav, webapp *model.OcmPermissions) (bool, error) {
-	if webdav == nil && webapp == nil {
-		return false, share.ErrInvalidGrantIdentity
+	receipt, err := m.updateReceivedGrantPermissions(ctx, grant, webdav, webapp, false)
+	return receipt != nil && receipt.Changed, err
+}
+
+func (m *mgr) ChangeReceivedWebDAVPermissions(ctx context.Context, grant *share.GrantWithdrawal, snapshot *ocm.SharePermissions) (*share.ReceivedGrantChangeReceipt, error) {
+	if snapshot == nil || grant == nil {
+		return nil, share.ErrInvalidGrantIdentity
 	}
-	var changed bool
+	p := snapshot.GetPermissions()
+	if p.GetCreateContainer() != p.GetInitiateFileUpload() {
+		return nil, errtypes.NotSupported("asymmetric WebDAV file upload permissions")
+	}
+	mask := exactWebDAVMask(p, snapshot.GetReshare())
+	if p == nil {
+		snapshot = proto.CloneOf(snapshot)
+		snapshot.Permissions = &provider.ResourcePermissions{}
+	}
+	if !proto.Equal(snapshot, receivedWebDAVPermissions(mask)) {
+		return nil, errtypes.NotSupported("WebDAV permission snapshot is not representable")
+	}
+	return m.updateReceivedGrantPermissions(ctx, grant, &mask, nil, true)
+}
+
+func (m *mgr) updateReceivedGrantPermissions(ctx context.Context, grant *share.GrantWithdrawal, webdav, webapp *model.OcmPermissions, onlyWebDAV bool) (*share.ReceivedGrantChangeReceipt, error) {
+	if webdav == nil && webapp == nil {
+		return nil, share.ErrInvalidGrantIdentity
+	}
+	var receipt share.ReceivedGrantChangeReceipt
 	var check commitCheck
 	err := m.transact(ctx, "update_received_grant_permissions", func(tx *gorm.DB) error {
-		changed = false
+		receipt = share.ReceivedGrantChangeReceipt{}
 		check = commitCheck{}
 		rows, key, err := lockReceivedGrant(tx, grant, keyedGrant)
 		if err != nil || len(rows) == 0 {
@@ -393,19 +421,56 @@ func (m *mgr) UpdateReceivedGrantPermissions(ctx context.Context, grant *share.G
 			if projection == nil {
 				return share.ErrShareNotFound
 			}
-			if err := replaceReceivedPermissions(tx, projection, webdav, webapp, &changed); err != nil {
+			if onlyWebDAV {
+				if !slices.ContainsFunc(projection.protocols, func(protocol model.OcmReceivedShareProtocol) bool {
+					return protocol.Type == model.WebDAVProtocol
+				}) {
+					return share.ErrReceivedGrantWithoutWebDAV
+				}
+				if row.RecipientType != model.OcmShareTypeUser || len(projection.protocols) != 1 {
+					return errtypes.NotSupported("permission change requires an unambiguous user WebDAV grant")
+				}
+				// Preserve native role rights only when the notification
+				// repeats the role's complete canonical wire snapshot.
+				stored := projection.protocols[0].Permissions
+				if stored&model.OcmPermissionExactWebDAV == 0 {
+					role := webdavPermissionsFromModel(stored)
+					names := share.WebDAVPermissionNames(role, role.GetAddGrant())
+					canonical, err := share.ParseWebDAVPermissions(names)
+					if err == nil && proto.Equal(canonical, receivedWebDAVPermissions(*webdav)) {
+						expected = append(expected, projection)
+						continue
+					}
+				}
+			}
+			var rowChanged bool
+			if err := replaceReceivedPermissions(tx, projection, webdav, webapp, &rowChanged); err != nil {
 				return err
+			}
+			if rowChanged {
+				receipt.Changed = true
+				if onlyWebDAV {
+					receipt.Recipients = append(receipt.Recipients, &userpb.UserId{
+						OpaqueId: row.ShareWith,
+						Idp:      row.ShareWithIdp,
+						Type:     userpb.UserType(row.RecipientUserType),
+						TenantId: row.ShareWithTenant,
+					})
+				}
 			}
 			expected = append(expected, projection)
 		}
-		if changed {
+		if receipt.Changed {
 			check = commitCheck{grantKey: key, observe: func(db *gorm.DB) (share.CommitObservation, error) {
 				return observePermissionUpdate(db, expected)
 			}}
 		}
 		return nil
 	}, &check)
-	return changed && err == nil, err
+	if err != nil {
+		return nil, err
+	}
+	return &receipt, nil
 }
 
 func replaceReceivedPermissions(tx *gorm.DB, p *receivedProjection, webdav, webapp *model.OcmPermissions, changed *bool) error {
