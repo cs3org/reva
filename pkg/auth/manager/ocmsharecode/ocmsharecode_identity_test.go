@@ -39,9 +39,8 @@ func TestAuthenticateRejectsMalformedClientID(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			gw := &mockGW{
-				share:     testShare("share-abc", "code123"),
-				shareErr:  rpc.Code_CODE_OK,
-				remoteErr: rpc.Code_CODE_OK,
+				share:    testShare("share-abc", "code123"),
+				shareErr: rpc.Code_CODE_OK,
 			}
 			stampGateway(gw)
 			mgr := &manager{c: &config{}}
@@ -50,8 +49,8 @@ func TestAuthenticateRejectsMalformedClientID(t *testing.T) {
 			if user != nil || scopes != nil {
 				t.Fatalf("auth result: user=%v scopes=%v, want no token inputs", user, scopes)
 			}
-			if gw.shareCalls != 0 || gw.acceptedCalls != 0 {
-				t.Fatalf("calls: share=%d accepted=%d, want 0", gw.shareCalls, gw.acceptedCalls)
+			if gw.shareCalls != 0 {
+				t.Fatalf("calls: share=%d, want 0", gw.shareCalls)
 			}
 			cred, ok := err.(errtypes.InvalidCredentials)
 			if !ok || string(cred) != "invalid ocm client_id" {
@@ -107,7 +106,7 @@ func TestAuthenticateBindsStoredRecipient(t *testing.T) {
 			if tt.mutate != nil {
 				tt.mutate(share)
 			}
-			gw := &mockGW{share: share, shareErr: rpc.Code_CODE_OK, remoteErr: rpc.Code_CODE_OK}
+			gw := &mockGW{share: share, shareErr: rpc.Code_CODE_OK}
 			stampGateway(gw)
 			mgr := &manager{c: &config{}}
 
@@ -115,8 +114,8 @@ func TestAuthenticateBindsStoredRecipient(t *testing.T) {
 			if user != nil || scopes != nil {
 				t.Fatalf("auth result: user=%v scopes=%v, want no token inputs", user, scopes)
 			}
-			if gw.shareCalls != 1 || gw.acceptedCalls != 0 {
-				t.Fatalf("calls: share=%d accepted=%d", gw.shareCalls, gw.acceptedCalls)
+			if gw.shareCalls != 1 {
+				t.Fatalf("calls: share=%d", gw.shareCalls)
 			}
 			cred, ok := err.(errtypes.InvalidCredentials)
 			if !ok || string(cred) != "ocm share receiver does not match client_id" {
@@ -136,7 +135,7 @@ func TestAuthenticateNamesShareInUserOpaque(t *testing.T) {
 		mutateCreator("sender-alpha.example"),
 		mutateOwner("owner-alpha.example"),
 	)
-	stampGateway(&mockGW{share: share, shareErr: rpc.Code_CODE_OK, remoteErr: rpc.Code_CODE_OK})
+	stampGateway(&mockGW{share: share, shareErr: rpc.Code_CODE_OK})
 
 	user, _, err := (&manager{c: &config{}}).Authenticate(context.Background(), "receiver-a.example", share.Token)
 	if err != nil {

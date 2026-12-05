@@ -30,7 +30,6 @@ import (
 	gateway "github.com/cs3org/go-cs3apis/cs3/gateway/v1beta1"
 	grouppb "github.com/cs3org/go-cs3apis/cs3/identity/group/v1beta1"
 	userpb "github.com/cs3org/go-cs3apis/cs3/identity/user/v1beta1"
-	ocminvite "github.com/cs3org/go-cs3apis/cs3/ocm/invite/v1beta1"
 	rpc "github.com/cs3org/go-cs3apis/cs3/rpc/v1beta1"
 	ocm "github.com/cs3org/go-cs3apis/cs3/sharing/ocm/v1beta1"
 	provider "github.com/cs3org/go-cs3apis/cs3/storage/provider/v1beta1"
@@ -42,19 +41,14 @@ import (
 	"google.golang.org/grpc"
 )
 
-// fakeGW is a minimal gateway mock with call counters and independent
-// transport errors, statuses and payloads for the two RPCs the direct-secret
-// manager uses.
+// fakeGW supplies the stored grant lookup for the direct-secret manager.
 type fakeGW struct {
 	gateway.GatewayAPIClient
 
-	mu                sync.Mutex
-	shareRes          *ocm.GetOCMShareByTokenResponse
-	shareErr          error
-	userRes           *ocminvite.GetAcceptedUserResponse
-	userErr           error
-	shareCalls        int
-	acceptedUserCalls int
+	mu         sync.Mutex
+	shareRes   *ocm.GetOCMShareByTokenResponse
+	shareErr   error
+	shareCalls int
 }
 
 func (f *fakeGW) GetOCMShareByToken(context.Context, *ocm.GetOCMShareByTokenRequest, ...grpc.CallOption) (*ocm.GetOCMShareByTokenResponse, error) {
@@ -64,17 +58,10 @@ func (f *fakeGW) GetOCMShareByToken(context.Context, *ocm.GetOCMShareByTokenRequ
 	return f.shareRes, f.shareErr
 }
 
-func (f *fakeGW) GetAcceptedUser(context.Context, *ocminvite.GetAcceptedUserRequest, ...grpc.CallOption) (*ocminvite.GetAcceptedUserResponse, error) {
+func (f *fakeGW) count() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.acceptedUserCalls++
-	return f.userRes, f.userErr
-}
-
-func (f *fakeGW) counts() (int, int) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.shareCalls, f.acceptedUserCalls
+	return f.shareCalls
 }
 
 func newManager() *manager {
@@ -122,19 +109,9 @@ func editorShare(id string) *ocm.Share {
 	return s
 }
 
-func okUserResponse() *ocminvite.GetAcceptedUserResponse {
-	return &ocminvite.GetAcceptedUserResponse{
-		Status: &rpc.Status{Code: rpc.Code_CODE_OK},
-		RemoteUser: &userpb.User{
-			Id: &userpb.UserId{OpaqueId: "grantee", Idp: "remote.example.com", Type: userpb.UserType_USER_TYPE_FEDERATED},
-		},
-	}
-}
-
 func stampOK(share *ocm.Share) *fakeGW {
 	fake := &fakeGW{
 		shareRes: &ocm.GetOCMShareByTokenResponse{Status: &rpc.Status{Code: rpc.Code_CODE_OK}, Share: share},
-		userRes:  okUserResponse(),
 	}
 	stampGateway(fake)
 	return fake
@@ -154,26 +131,24 @@ func assertInvalidCredentials(t *testing.T, err error, wantMsg string) {
 	}
 }
 
-func assertNoAcceptedUserCall(t *testing.T, fake *fakeGW) {
-	t.Helper()
-	if _, acceptedCalls := fake.counts(); acceptedCalls != 0 {
-		t.Fatalf("GetAcceptedUser must not be called after a rejection, got %d calls", acceptedCalls)
-	}
-}
-
 func authenticate(ctx context.Context, requestedID string) (*userpb.User, map[string]*authpb.Scope, error) {
 	return newManager().Authenticate(ctx, requestedID, "secret-token")
 }
 
-func TestAuthenticateValidViewerShare(t *testing.T) {
-	fake := stampOK(validShare("share-abc"))
+func TestAuthenticateViewerGrantAfterContactUnlinkAndWithdrawal(t *testing.T) {
+	grant := validShare("share-abc")
+	grant.GetGrantee().GetUserId().TenantId = "remote-tenant"
+	fake := stampOK(grant)
 
 	user, scopes, err := authenticate(context.Background(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if user == nil || user.Id.OpaqueId != "grantee" {
+	if user.GetId().GetOpaqueId() != "grantee" || user.GetId().GetIdp() != "remote.example.com" || user.GetId().GetType() != userpb.UserType_USER_TYPE_FEDERATED {
 		t.Fatalf("unexpected user: %v", user)
+	}
+	if user.GetId().GetTenantId() != "remote-tenant" {
+		t.Fatalf("grant tenant: got %q, want remote-tenant", user.GetId().GetTenantId())
 	}
 	if user.Opaque == nil || user.Opaque.Map["ocm-share-role"] == nil || string(user.Opaque.Map["ocm-share-role"].Value) != "viewer" {
 		t.Fatalf("expected the viewer role attached to the user, got %v", user.Opaque)
@@ -181,9 +156,8 @@ func TestAuthenticateValidViewerShare(t *testing.T) {
 	if s := scopes["ocmshare:share-abc"]; s == nil || s.Role != authpb.Role_ROLE_VIEWER {
 		t.Fatalf("expected the viewer role on the ocmshare scope, got %v", s)
 	}
-	shareCalls, acceptedCalls := fake.counts()
-	if shareCalls != 1 || acceptedCalls != 1 {
-		t.Fatalf("unexpected gateway calls: share=%d accepted=%d", shareCalls, acceptedCalls)
+	if calls := fake.count(); calls != 1 {
+		t.Fatalf("unexpected grant lookup count: %d", calls)
 	}
 
 	// the scope keeps the direct-secret share record intact
@@ -206,6 +180,14 @@ func TestAuthenticateValidViewerShare(t *testing.T) {
 	}
 	if len(got.AccessMethods) != 1 {
 		t.Errorf("scope access methods: got %d, want 1", len(got.AccessMethods))
+	}
+
+	fake.mu.Lock()
+	fake.shareRes = &ocm.GetOCMShareByTokenResponse{Status: &rpc.Status{Code: rpc.Code_CODE_NOT_FOUND}}
+	fake.mu.Unlock()
+	user, scopes, err = authenticate(context.Background(), "")
+	if _, ok := err.(errtypes.NotFound); !ok || user != nil || scopes != nil {
+		t.Fatalf("withdrawn grant authenticated: user=%v scopes=%v err=%v", user, scopes, err)
 	}
 }
 
@@ -240,18 +222,17 @@ func TestAuthenticateMatchingRequestedShareID(t *testing.T) {
 }
 
 func TestAuthenticateRequestedShareIDMismatch(t *testing.T) {
-	fake := stampOK(validShare("share-abc"))
+	stampOK(validShare("share-abc"))
 
 	user, scopes, err := authenticate(context.Background(), "other-share")
 	if user != nil || scopes != nil {
 		t.Fatalf("expected nil auth outputs, got %v %v", user, scopes)
 	}
 	assertInvalidCredentials(t, err, "invalid shared secret")
-	assertNoAcceptedUserCall(t, fake)
 }
 
 func TestAuthenticateMismatchBeatsMissingGrantee(t *testing.T) {
-	fake := stampOK(func() *ocm.Share {
+	stampOK(func() *ocm.Share {
 		s := validShare("share-abc")
 		s.Grantee = nil
 		return s
@@ -266,7 +247,6 @@ func TestAuthenticateMismatchBeatsMissingGrantee(t *testing.T) {
 	if strings.Contains(err.Error(), "missing grantee") {
 		t.Fatalf("mismatch must take precedence, got %q", err.Error())
 	}
-	assertNoAcceptedUserCall(t, fake)
 }
 
 func TestAuthenticateShareTransportErrorWins(t *testing.T) {
@@ -287,7 +267,6 @@ func TestAuthenticateShareTransportErrorWins(t *testing.T) {
 	if !errors.Is(err, transportErr) {
 		t.Fatalf("expected the transport error to win, got %v", err)
 	}
-	assertNoAcceptedUserCall(t, fake)
 }
 
 func TestAuthenticateMismatchBeatsMalformedShare(t *testing.T) {
@@ -301,13 +280,12 @@ func TestAuthenticateMismatchBeatsMalformedShare(t *testing.T) {
 			{"nonempty mismatch uses invalid secret", "other-share", "invalid shared secret"},
 		} {
 			t.Run(shareCase.name+"/"+tc.name, func(t *testing.T) {
-				fake := stampOK(shareCase.share)
+				stampOK(shareCase.share)
 				user, scopes, err := authenticate(context.Background(), tc.requestedID)
 				if user != nil || scopes != nil {
 					t.Fatalf("expected nil auth outputs, got %v %v", user, scopes)
 				}
 				assertInvalidCredentials(t, err, tc.wantMsg)
-				assertNoAcceptedUserCall(t, fake)
 			})
 		}
 	}
@@ -373,13 +351,12 @@ func malformedShareCases() []struct {
 func TestAuthenticateRejectsMalformedShareRecords(t *testing.T) {
 	for _, tc := range malformedShareCases() {
 		t.Run(tc.name, func(t *testing.T) {
-			fake := stampOK(tc.share)
+			stampOK(tc.share)
 			user, scopes, err := authenticate(context.Background(), "")
 			if user != nil || scopes != nil {
 				t.Fatalf("expected nil auth outputs, got %v %v", user, scopes)
 			}
 			assertInvalidCredentials(t, err, "malformed ocm share record")
-			assertNoAcceptedUserCall(t, fake)
 		})
 	}
 }
@@ -466,13 +443,12 @@ func TestAuthenticateRejectsMalformedGrantees(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			fake := stampOK(tc.share)
+			stampOK(tc.share)
 			user, scopes, err := authenticate(context.Background(), "")
 			if user != nil || scopes != nil {
 				t.Fatalf("expected nil auth outputs, got %v %v", user, scopes)
 			}
 			assertInvalidCredentials(t, err, "ocm share is missing grantee")
-			assertNoAcceptedUserCall(t, fake)
 		})
 	}
 }
@@ -480,7 +456,7 @@ func TestAuthenticateRejectsMalformedGrantees(t *testing.T) {
 func TestAuthenticateNilGranteeWithDebugLogging(t *testing.T) {
 	logger := zerolog.New(io.Discard).Level(zerolog.DebugLevel)
 	ctx := appctx.WithLogger(context.Background(), &logger)
-	fake := stampOK(func() *ocm.Share {
+	stampOK(func() *ocm.Share {
 		s := validShare("share-abc")
 		s.Grantee = nil
 		return s
@@ -493,12 +469,11 @@ func TestAuthenticateNilGranteeWithDebugLogging(t *testing.T) {
 		t.Fatalf("expected nil auth outputs, got %v %v", user, scopes)
 	}
 	assertInvalidCredentials(t, err, "ocm share is missing grantee")
-	assertNoAcceptedUserCall(t, fake)
 }
 
 func TestAuthenticateNilGranteeWithoutDebugLogging(t *testing.T) {
 	// no logger in the context: the disabled logger still evaluates arguments
-	fake := stampOK(func() *ocm.Share {
+	stampOK(func() *ocm.Share {
 		s := validShare("share-abc")
 		s.Grantee = nil
 		return s
@@ -509,7 +484,6 @@ func TestAuthenticateNilGranteeWithoutDebugLogging(t *testing.T) {
 		t.Fatalf("expected nil auth outputs, got %v %v", user, scopes)
 	}
 	assertInvalidCredentials(t, err, "ocm share is missing grantee")
-	assertNoAcceptedUserCall(t, fake)
 }
 
 func TestAuthenticateRejectsMalformedCreators(t *testing.T) {
@@ -530,13 +504,12 @@ func TestAuthenticateRejectsMalformedCreators(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			fake := stampOK(tc.share)
+			stampOK(tc.share)
 			user, scopes, err := authenticate(context.Background(), "")
 			if user != nil || scopes != nil {
 				t.Fatalf("expected nil auth outputs, got %v %v", user, scopes)
 			}
 			assertInvalidCredentials(t, err, "ocm share is missing creator")
-			assertNoAcceptedUserCall(t, fake)
 		})
 	}
 }
@@ -562,13 +535,12 @@ func TestAuthenticateRejectsMalformedAccessMethods(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			fake := stampOK(tc.share)
+			stampOK(tc.share)
 			user, scopes, err := authenticate(context.Background(), "")
 			if user != nil || scopes != nil {
 				t.Fatalf("expected nil auth outputs, got %v %v", user, scopes)
 			}
 			assertInvalidCredentials(t, err, "malformed ocm share access method")
-			assertNoAcceptedUserCall(t, fake)
 		})
 	}
 }
@@ -585,14 +557,13 @@ func TestAuthenticateMustExchangeTokenShare(t *testing.T) {
 			},
 		},
 	}
-	fake := stampOK(s)
+	stampOK(s)
 
 	user, scopes, err := authenticate(context.Background(), "")
 	if user != nil || scopes != nil {
 		t.Fatalf("expected nil auth outputs, got %v %v", user, scopes)
 	}
 	assertInvalidCredentials(t, err, "share requires token exchange")
-	assertNoAcceptedUserCall(t, fake)
 }
 
 func TestAuthenticateShareNotFound(t *testing.T) {
@@ -626,142 +597,4 @@ func TestAuthenticateSharePermissionDenied(t *testing.T) {
 		t.Fatalf("expected nil auth outputs, got %v %v", user, scopes)
 	}
 	assertInvalidCredentials(t, err, "share denied")
-}
-
-func TestAuthenticateAcceptedUserTransportError(t *testing.T) {
-	userErr := errors.New("accepted user lookup failed")
-	stampGateway(&fakeGW{
-		shareRes: &ocm.GetOCMShareByTokenResponse{Status: &rpc.Status{Code: rpc.Code_CODE_OK}, Share: validShare("share-abc")},
-		userErr:  userErr,
-	})
-
-	user, scopes, err := authenticate(context.Background(), "")
-	if user != nil || scopes != nil {
-		t.Fatalf("expected nil auth outputs, got %v %v", user, scopes)
-	}
-	if !errors.Is(err, userErr) {
-		t.Fatalf("expected the transport error to be returned, got %v", err)
-	}
-}
-
-func TestAuthenticateNilAcceptedUserResponse(t *testing.T) {
-	stampGateway(&fakeGW{
-		shareRes: &ocm.GetOCMShareByTokenResponse{Status: &rpc.Status{Code: rpc.Code_CODE_OK}, Share: validShare("share-abc")},
-	})
-
-	user, scopes, err := authenticate(context.Background(), "")
-	if user != nil || scopes != nil {
-		t.Fatalf("expected nil auth outputs, got %v %v", user, scopes)
-	}
-	if _, ok := err.(errtypes.InternalError); !ok {
-		t.Fatalf("expected errtypes.InternalError, got %T: %v", err, err)
-	}
-	if !strings.Contains(err.Error(), "missing accepted user response") {
-		t.Fatalf("unexpected error message: %v", err)
-	}
-}
-
-func TestAuthenticateNilAcceptedUserStatus(t *testing.T) {
-	stampGateway(&fakeGW{
-		shareRes: &ocm.GetOCMShareByTokenResponse{Status: &rpc.Status{Code: rpc.Code_CODE_OK}, Share: validShare("share-abc")},
-		userRes:  &ocminvite.GetAcceptedUserResponse{},
-	})
-
-	user, scopes, err := authenticate(context.Background(), "")
-	if user != nil || scopes != nil {
-		t.Fatalf("expected nil auth outputs, got %v %v", user, scopes)
-	}
-	if _, ok := err.(errtypes.InternalError); !ok {
-		t.Fatalf("expected errtypes.InternalError, got %T: %v", err, err)
-	}
-	if !strings.Contains(err.Error(), "missing accepted user response") {
-		t.Fatalf("unexpected error message: %v", err)
-	}
-}
-
-func TestAuthenticateAcceptedUserNotFoundUsesUserMessage(t *testing.T) {
-	stampGateway(&fakeGW{
-		shareRes: &ocm.GetOCMShareByTokenResponse{
-			Status: &rpc.Status{Code: rpc.Code_CODE_OK, Message: "share lookup message"},
-			Share:  validShare("share-abc"),
-		},
-		userRes: &ocminvite.GetAcceptedUserResponse{
-			Status: &rpc.Status{Code: rpc.Code_CODE_NOT_FOUND, Message: "accepted user message"},
-		},
-	})
-
-	user, scopes, err := authenticate(context.Background(), "")
-	if user != nil || scopes != nil {
-		t.Fatalf("expected nil auth outputs, got %v %v", user, scopes)
-	}
-	if _, ok := err.(errtypes.NotFound); !ok {
-		t.Fatalf("expected errtypes.NotFound, got %T: %v", err, err)
-	}
-	if !strings.Contains(err.Error(), "accepted user message") {
-		t.Fatalf("the NOT_FOUND error must carry the accepted-user status message, got %q", err.Error())
-	}
-	if strings.Contains(err.Error(), "share lookup message") {
-		t.Fatalf("the NOT_FOUND error must not carry the share status message, got %q", err.Error())
-	}
-}
-
-func TestAuthenticateAcceptedUserOtherNonOK(t *testing.T) {
-	stampGateway(&fakeGW{
-		shareRes: &ocm.GetOCMShareByTokenResponse{Status: &rpc.Status{Code: rpc.Code_CODE_OK}, Share: validShare("share-abc")},
-		userRes: &ocminvite.GetAcceptedUserResponse{
-			Status: &rpc.Status{Code: rpc.Code_CODE_PERMISSION_DENIED, Message: "denied user"},
-		},
-	})
-
-	user, scopes, err := authenticate(context.Background(), "")
-	if user != nil || scopes != nil {
-		t.Fatalf("expected nil auth outputs, got %v %v", user, scopes)
-	}
-	if _, ok := err.(errtypes.InternalError); !ok {
-		t.Fatalf("expected errtypes.InternalError, got %T: %v", err, err)
-	}
-	if !strings.Contains(err.Error(), "denied user") {
-		t.Fatalf("unexpected error message: %v", err)
-	}
-}
-
-func TestAuthenticateMalformedAcceptedUserPayload(t *testing.T) {
-	cases := []struct {
-		name    string
-		userRes *ocminvite.GetAcceptedUserResponse
-	}{
-		{"nil remote user", &ocminvite.GetAcceptedUserResponse{
-			Status: &rpc.Status{Code: rpc.Code_CODE_OK},
-		}},
-		{"remote user without id", &ocminvite.GetAcceptedUserResponse{
-			Status:     &rpc.Status{Code: rpc.Code_CODE_OK},
-			RemoteUser: &userpb.User{},
-		}},
-		{"remote user with blank id", &ocminvite.GetAcceptedUserResponse{
-			Status:     &rpc.Status{Code: rpc.Code_CODE_OK},
-			RemoteUser: &userpb.User{Id: &userpb.UserId{OpaqueId: "   "}},
-		}},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			fake := &fakeGW{
-				shareRes: &ocm.GetOCMShareByTokenResponse{Status: &rpc.Status{Code: rpc.Code_CODE_OK}, Share: validShare("share-abc")},
-				userRes:  tc.userRes,
-			}
-			stampGateway(fake)
-			user, scopes, err := authenticate(context.Background(), "")
-			if user != nil || scopes != nil {
-				t.Fatalf("expected nil auth outputs, got %v %v", user, scopes)
-			}
-			if _, ok := err.(errtypes.InternalError); !ok {
-				t.Fatalf("expected errtypes.InternalError, got %T: %v", err, err)
-			}
-			if !strings.Contains(err.Error(), "malformed accepted user response") {
-				t.Fatalf("unexpected error message: %v", err)
-			}
-			if _, acceptedCalls := fake.counts(); acceptedCalls != 1 {
-				t.Fatalf("expected exactly one GetAcceptedUser call, got %d", acceptedCalls)
-			}
-		})
-	}
 }
