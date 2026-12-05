@@ -80,7 +80,7 @@ func handleGrantNotification(ctx context.Context, n *Notification) error {
 			SenderDomain: ingress.senderDomain, ProviderId: n.File.ProviderID,
 			SharedResourceType: kind, RecipientType: recipient,
 		})
-		return grantNotificationResult(res.GetStatus(), err)
+		return notificationEffectResult(res.GetStatus(), err)
 	case NotificationShareChangePermission:
 		var permissions *provider.ResourcePermissions
 		if n.File.Permissions != nil {
@@ -96,7 +96,7 @@ func handleGrantNotification(ctx context.Context, n *Notification) error {
 			SenderDomain:     ingress.senderDomain, ProviderId: n.File.ProviderID,
 			SharedResourceType: kind, RecipientType: recipient, Permissions: permissions,
 		})
-		return grantNotificationResult(res.GetStatus(), err)
+		return notificationEffectResult(res.GetStatus(), err)
 	default:
 		return errtypes.NotSupported("grant notification not supported")
 	}
@@ -108,26 +108,26 @@ func notificationMachineContext(ctx context.Context) (context.Context, error) {
 	return scope.ContextWithMachineScope(ctx)
 }
 
-func grantNotificationResult(result *rpc.Status, err error) error {
+func notificationEffectResult(result *rpc.Status, err error) error {
 	if grpcstatus.Code(err) == codes.Unimplemented {
-		return errtypes.NotSupported("grant notification not supported")
+		return errtypes.NotSupported("notification effect not supported")
 	}
 	if err != nil {
 		return err
 	}
 	if result == nil {
-		return errors.New("missing grant notification status")
+		return errors.New("missing notification effect status")
 	}
 	switch result.GetCode() {
 	case rpc.Code_CODE_OK:
 		return nil
 	case rpc.Code_CODE_UNIMPLEMENTED, rpc.Code_CODE_FAILED_PRECONDITION:
-		return errtypes.NotSupported("grant notification not supported")
+		return errtypes.NotSupported("notification effect not supported")
 	case rpc.Code_CODE_PERMISSION_DENIED, rpc.Code_CODE_UNAUTHENTICATED:
-		return errtypes.PermissionDenied("grant notification denied")
+		return errtypes.PermissionDenied("notification effect denied")
 	case rpc.Code_CODE_INVALID_ARGUMENT:
-		return errtypes.BadRequest("invalid grant notification selector")
+		return errtypes.BadRequest("invalid notification effect selector")
 	default:
-		return errors.New("grant notification did not complete")
+		return errors.New("notification effect did not complete")
 	}
 }

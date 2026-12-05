@@ -72,6 +72,7 @@ type service struct {
 	repo       invite.Repository
 	ocmClient  *ocmd.OCMClient
 	signingKey *httpsig.Key
+	notifier   *ocmd.AsyncNotifier
 }
 
 func (c *config) ApplyDefaults() {
@@ -119,16 +120,24 @@ func New(ctx context.Context, m map[string]any) (rgrpc.Service, error) {
 		return nil, err
 	}
 
+	timeout := time.Duration(c.OCMClientTimeout) * time.Second
 	service := &service{
 		conf:       &c,
 		repo:       repo,
-		ocmClient:  ocmd.NewClient(time.Duration(c.OCMClientTimeout)*time.Second, c.OCMClientInsecure),
+		ocmClient:  ocmd.NewClient(timeout, c.OCMClientInsecure),
 		signingKey: key,
+	}
+	service.notifier = &ocmd.AsyncNotifier{
+		Client: ocmd.NewPublicOnlyClient(timeout, false),
+		Key:    key,
 	}
 	return service, nil
 }
 
 func (s *service) Close() error {
+	if s.notifier != nil {
+		return s.notifier.Close()
+	}
 	return nil
 }
 
@@ -337,6 +346,14 @@ func (s *service) AcceptInvite(ctx context.Context, req *invitepb.AcceptInviteRe
 		}, nil
 	}
 
+	issuer, resolved := token.GetUserId(), initiator.GetId()
+	if resolved.GetOpaqueId() != issuer.GetOpaqueId() ||
+		(issuer.GetIdp() != "" && resolved.GetIdp() != issuer.GetIdp()) ||
+		(issuer.GetType() != userpb.UserType_USER_TYPE_INVALID && resolved.GetType() != issuer.GetType()) ||
+		(issuer.GetTenantId() != "" && resolved.GetTenantId() != issuer.GetTenantId()) {
+		return &invitepb.AcceptInviteResponse{Status: status.NewInvalidArg(ctx, "invalid invite initiator")}, nil
+	}
+
 	remoteUser := req.GetRemoteUser()
 	ocmd.CanonicalizeRemoteUserID(remoteUser.GetId())
 	if err := invite.ValidateUserID(remoteUser.GetId(), "remote user id"); err != nil {
@@ -345,7 +362,7 @@ func (s *service) AcceptInvite(ctx context.Context, req *invitepb.AcceptInviteRe
 		}, nil
 	}
 
-	if err := s.repo.AddRemoteUser(ctx, token.GetUserId(), remoteUser); err != nil {
+	if err := s.repo.AddRemoteUser(ctx, resolved, remoteUser); err != nil {
 		if errors.Is(err, invite.ErrUserAlreadyAccepted) {
 			return &invitepb.AcceptInviteResponse{
 				Status: status.NewAlreadyExists(ctx, err, err.Error()),
@@ -496,38 +513,3 @@ func (s *service) FindAcceptedUsers(ctx context.Context, req *invitepb.FindAccep
 		AcceptedUsers: acceptedUsers,
 	}, nil
 }
-
-func (s *service) DeleteAcceptedUser(ctx context.Context, req *invitepb.DeleteAcceptedUserRequest) (*invitepb.DeleteAcceptedUserResponse, error) {
-	if req == nil {
-		return &invitepb.DeleteAcceptedUserResponse{
-			Status: status.NewInvalidArg(ctx, "missing request"),
-		}, nil
-	}
-	user, err := contextUser(ctx)
-	if err != nil {
-		return &invitepb.DeleteAcceptedUserResponse{
-			Status: status.NewUnauthenticated(ctx, err, "user not found in context"),
-		}, nil
-	}
-	if err := invite.ValidateUserID(req.GetRemoteUserId(), "remote user id"); err != nil {
-		return &invitepb.DeleteAcceptedUserResponse{
-			Status: status.NewInvalidArg(ctx, "invalid remote user id"),
-		}, nil
-	}
-	if err := s.repo.DeleteRemoteUser(ctx, user.GetId(), req.GetRemoteUserId()); err != nil {
-		return &invitepb.DeleteAcceptedUserResponse{
-			Status: status.NewStatusFromErrType(ctx, "error deleting remote users", err),
-		}, nil
-	}
-	s.contactRemoved(ctx, user.Id, req.RemoteUserId)
-
-	return &invitepb.DeleteAcceptedUserResponse{
-		Status: status.NewOK(ctx),
-	}, nil
-}
-
-// contactRemoved is the seam after a contact was removed locally. It
-// deliberately sends nothing and no contact-removal capability is
-// advertised: notifying the peer needs an exact pair-scoped contract, and
-// the legacy USER_REMOVED notification must not be used for it.
-func (s *service) contactRemoved(context.Context, *userpb.UserId, *userpb.UserId) {}

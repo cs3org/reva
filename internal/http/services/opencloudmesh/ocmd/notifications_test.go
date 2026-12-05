@@ -151,7 +151,7 @@ func TestNotificationsReceiverMatrix(t *testing.T) {
 		{"unknown", "application/json", `{"notificationType":"FUTURE",` + envelope + `}`, 201, 0, "", true},
 		{"padded", "application/json", `{"notificationType":" SHARE_UNSHARED ",` + envelope + `}`, 201, 0, "", true},
 		{"whitespace", "application/json", `{"notificationType":" \t",` + envelope + `}`, 201, 0, "", true},
-		{"known unhandled", "application/json", `{"notificationType":"CONTACT_REMOVED","senderDomain":"` + host + `","shareType":"user","notification":{"user":{"userId":"a@peer.example","targetUserId":"b@local.example"}}}`, 501, 0, reqres.APIErrorUnimplemented, false},
+		{"known unhandled", "application/json", unsupportedReshareNotice(host), 501, 0, reqres.APIErrorUnimplemented, false},
 		{"malformed JSON", "application/json", `{`, 400, 0, reqres.APIErrorInvalidParameter, false},
 		{"invalid envelope", "application/json", `{"notificationType":"FUTURE","resourceType":"file"}`, 400, 0, reqres.APIErrorInvalidParameter, false},
 		{"invalid known payload", "application/json", `{"notificationType":"USER_REMOVED","senderDomain":"` + host + `","shareType":"user","notification":{"user":{"userId":"invalid"}}}`, 400, 0, reqres.APIErrorInvalidParameter, false},

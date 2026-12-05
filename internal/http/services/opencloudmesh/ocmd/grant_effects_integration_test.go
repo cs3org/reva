@@ -88,7 +88,7 @@ const publicNotificationURI = "https://receiver.example.org:8443/ocm/notificatio
 
 func init() { sharedconf.Init(&config.Shared{JWTSecret: testJWT}) }
 
-func signingPeer(t *testing.T) (*httptest.Server, *httpsig.Key) {
+func signingPeer(t *testing.T) (*httptest.Server, *httpsig.Key, string) {
 	t.Helper()
 	_, private, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -120,7 +120,7 @@ func signingPeer(t *testing.T) (*httptest.Server, *httpsig.Key) {
 	mux.HandleFunc("/jwks", func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(jwks) })
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
-	return server, key
+	return server, key, name
 }
 
 type env struct {
@@ -130,6 +130,8 @@ type env struct {
 	origin      string
 	key         *httpsig.Key
 	persistence string
+	keyPath     string
+	registry    registry.Registry
 }
 
 // serve runs svc on its own gRPC server with the auth interceptor and the
@@ -161,7 +163,7 @@ func newEnv(t *testing.T, driver string) *env {
 		cfg = map[string]any{"file": persistence}
 		openRepo = jsonrepo.New
 	}
-	peer, key := signingPeer(t)
+	peer, key, keyPath := signingPeer(t)
 	origin := peer.Listener.Addr().String()
 	providers := filepath.Join(t.TempDir(), "providers.json")
 	if err := os.WriteFile(providers, []byte(fmt.Sprintf(`[{"domain":%q,"services":[{"endpoint":{"type":{"name":"OCM"},"path":"http://%s/ocm"},"host":"127.0.0.1"}]}]`, origin, origin)), 0600); err != nil {
@@ -186,7 +188,7 @@ func newEnv(t *testing.T, driver string) *env {
 	reg := memory.New(nil)
 	gwAddr := serve(t, gw)
 	users := filepath.Join(t.TempDir(), "users.json")
-	require.NoError(t, os.WriteFile(users, []byte(`[{"id":{"opaque_id":"alice-local","idp":"local.example.org"},"username":"alice-local"}]`), 0600))
+	require.NoError(t, os.WriteFile(users, []byte(`[{"id":{"opaque_id":"alice-local","idp":"local.example.org","type":1},"username":"alice-local"}]`), 0600))
 	userService, err := userprovider.New(ctx, map[string]any{
 		"driver": "json", "drivers": map[string]any{"json": map[string]any{"users": users}},
 	})
@@ -223,7 +225,7 @@ func newEnv(t *testing.T, driver string) *env {
 	}
 	r := router.New()
 	svc.Routes(r.Service("ocmd"))
-	return &env{handler: r, repo: repo, gateway: gwAddr, origin: origin, key: key, persistence: persistence}
+	return &env{handler: r, repo: repo, gateway: gwAddr, origin: origin, key: key, persistence: persistence, keyPath: keyPath, registry: reg}
 }
 
 func (e *env) notify(t *testing.T, addr, body string, signed bool) int {
