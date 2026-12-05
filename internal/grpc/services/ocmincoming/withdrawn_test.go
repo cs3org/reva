@@ -91,25 +91,31 @@ func TestMalformedSenderNeverReachesTheRepository(t *testing.T) {
 	}
 	repo := &countingRepo{Repository: inner}
 	s := &service{repo: repo}
-	for _, sender := range []*userpb.UserId{
-		nil,
-		{OpaqueId: "", Idp: "a.example.org"},
-		{OpaqueId: "alice", Idp: ""},
-		{OpaqueId: "alice", Idp: "evil.example@a.example.org"},
-		{OpaqueId: "alice", Idp: "https://a.example.org"},
-		{OpaqueId: "alice", Idp: "a.example.org:x8443"},
+	for _, tc := range []struct {
+		sender *userpb.UserId
+		domain string
+	}{
+		{sender: nil},
+		{sender: &userpb.UserId{OpaqueId: "", Idp: "a.example.org"}},
+		{sender: &userpb.UserId{OpaqueId: "alice", Idp: ""}},
+		{sender: &userpb.UserId{OpaqueId: "alice", Idp: "evil.example@a.example.org"}},
+		{sender: &userpb.UserId{OpaqueId: "alice", Idp: "https://a.example.org"}},
+		{sender: &userpb.UserId{OpaqueId: "alice", Idp: "a.example.org:x8443"}},
+		{sender: &userpb.UserId{OpaqueId: "alice", Idp: "a.example.org:8443"}, domain: "a.example.org"},
+		{sender: &userpb.UserId{OpaqueId: "alice", Idp: "a.example.org"}, domain: "https://a.example.org"},
 	} {
 		res, err := s.CreateOCMIncomingShare(ctx, &ocmincoming.CreateOCMIncomingShareRequest{
 			Name:               "doc.txt",
 			ResourceId:         "42",
 			Owner:              &userpb.UserId{OpaqueId: "alice", Idp: "a.example.org"},
-			Sender:             sender,
+			Sender:             tc.sender,
+			SenderDomain:       tc.domain,
 			ShareWith:          &userpb.UserId{OpaqueId: "marie", Idp: "local.example"},
 			SharedResourceType: ocm.SharedResourceType_SHARE_RESOURCE_TYPE_FILE,
 			RecipientType:      ocm.RecipientType_RECIPIENT_TYPE_USER,
 		})
 		if err != nil || res.Status.Code != rpc.Code_CODE_INVALID_ARGUMENT {
-			t.Fatalf("sender %v: %v %v", sender, res, err)
+			t.Fatalf("sender %v, domain %q: %v %v", tc.sender, tc.domain, res, err)
 		}
 	}
 	if repo.calls != 0 {
@@ -122,6 +128,7 @@ func TestMalformedSenderNeverReachesTheRepository(t *testing.T) {
 		ResourceId:         "42",
 		Owner:              &userpb.UserId{OpaqueId: "alice", Idp: "a.example.org"},
 		Sender:             &userpb.UserId{OpaqueId: "opaque@kept ", Idp: "A.Example.org:8443"},
+		SenderDomain:       "a.example.org:8443",
 		ShareWith:          &userpb.UserId{OpaqueId: "marie", Idp: "local.example"},
 		SharedResourceType: ocm.SharedResourceType_SHARE_RESOURCE_TYPE_FILE,
 		RecipientType:      ocm.RecipientType_RECIPIENT_TYPE_USER,

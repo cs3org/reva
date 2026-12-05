@@ -899,6 +899,8 @@ github.com/creasty/defaults v1.11.0 h1:lZ8c5bHZGtyIeumdTPXKOKkHtNL+qQWVrGhNPGqeF
 github.com/creasty/defaults v1.11.0/go.mod h1:TGHvg4OCP/fVv+yotLzg97i5PKrF+iZSvg6Kmm7Y12Y=
 github.com/cs3org/go-cs3apis v0.0.0-20261117082545-c5d786421d26 h1:gGNlLbvApUpbkD+U1OJlk9TuRqPGT7VjZf0/5mqkJ3o=
 github.com/cs3org/go-cs3apis v0.0.0-20261117082545-c5d786421d26/go.mod h1:DedpcqXl193qF/08Y04IO0PpxyyMu8+GrkD6kWK2MEQ=
+github.com/cs3org/go-cs3apis v0.0.0-20261205160822-800e6b5af536 h1:uGGTKS2pNCLjhSEiv2z3gXmhNy90Yzhjq3LlhgBTKNw=
+github.com/cs3org/go-cs3apis v0.0.0-20261205160822-800e6b5af536/go.mod h1:DedpcqXl193qF/08Y04IO0PpxyyMu8+GrkD6kWK2MEQ=
 github.com/davecgh/go-spew v1.1.0/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
 github.com/davecgh/go-spew v1.1.1/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
 github.com/denisenkom/go-mssqldb v0.10.0 h1:QykgLZBorFE95+gO3u9esLd0BmbvpWp0/waNNZfHBM8=

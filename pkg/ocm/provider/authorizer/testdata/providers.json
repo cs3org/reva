@@ -1,0 +1,13 @@
+[
+  {"domain": "a.example.org:8443", "services": [{"endpoint": {"type": {"name": "OCM"}}, "host": "192.0.2.10"}]},
+  {"domain": "a.example.org", "services": [{"endpoint": {"type": {"name": "OCM"}}, "host": "192.0.2.20"}]},
+  {"domain": "[2001:db8::1]", "services": [{"endpoint": {"type": {"name": "OCM"}}, "host": "2001:db8::1"}]},
+  {"domain": "[2001:db8::2]:8443", "services": [{"endpoint": {"type": {"name": "OCM"}}, "host": "2001:db8::2"}]},
+  {"domain": "b.example.org:", "services": [{"endpoint": {"type": {"name": "OCM"}}, "host": "192.0.2.30"}]},
+  {"domain": "Mixed.Example.ORG", "services": [{"endpoint": {"type": {"name": "OCM"}}, "host": "192.0.2.40"}]},
+  {"domain": "https://url.example.org", "services": [{"endpoint": {"type": {"name": "OCM"}}, "host": "192.0.2.50"}]},
+  {"domain": "2001:db8::3", "services": [{"endpoint": {"type": {"name": "OCM"}}, "host": "2001:db8::3"}]},
+  {"domain": "2001:db8::4:443", "services": [{"endpoint": {"type": {"name": "OCM"}}, "host": "2001:db8::4:443"}]},
+  {"domain": "2001:db8::5", "services": [{"endpoint": {"type": {"name": "OCM"}}, "host": "2001:db8::6"}]},
+  {"domain": "[2001:db8::5]", "services": [{"endpoint": {"type": {"name": "OCM"}}, "host": "2001:db8::5"}]}
+]

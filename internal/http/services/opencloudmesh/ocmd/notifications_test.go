@@ -125,6 +125,10 @@ func checkResponse(t *testing.T, rr *httptest.ResponseRecorder, status int, apiC
 	}
 }
 
+func unsupportedReshareNotice(host string) string {
+	return `{"notificationType":"REQUEST_RESHARE","senderDomain":"` + host + `","resourceType":"file","notification":{"file":{"providerId":"42","shareWith":"b@peer.example"}}}`
+}
+
 func TestNotificationsReceiverMatrix(t *testing.T) {
 	s, host := newNotificationsService(t)
 	h := handlerFor(s)
@@ -205,12 +209,15 @@ func TestNotificationsDefaultHandlersMakeNoEffectCalls(t *testing.T) {
 	t.Cleanup(unrelatedPeer.Close)
 	s, host := newNotificationsService(t)
 	h := handlerFor(s)
-	for _, typ := range []string{"SHARE_ACCEPTED", "SHARE_DECLINED", "SHARE_UNSHARED", "SHARE_CHANGE_PERMISSION"} {
+	for _, typ := range []string{"SHARE_ACCEPTED", "SHARE_DECLINED"} {
 		rr, _ := postNotification(t, h, "application/json", `{"notificationType":"`+typ+`","senderDomain":"`+host+`","resourceType":"file","notification":{"file":{"providerId":"42"}}}`)
 		checkResponse(t, rr, http.StatusNotImplemented, reqres.APIErrorUnimplemented)
 	}
+	rr, _ := postNotification(t, h, "application/json", `{"notificationType":"SHARE_CHANGE_PERMISSION","senderDomain":"`+host+`","resourceType":"file","notification":{"file":{"providerId":"42","permissions":["read"]}}}`)
+	checkResponse(t, rr, http.StatusUnauthorized, reqres.APIErrorUnauthenticated)
+
 	userHost := strings.TrimPrefix(unrelatedPeer.URL, "http://")
-	rr, _ := postNotification(t, h, "application/json", `{"notificationType":"USER_REMOVED","senderDomain":"`+host+`","shareType":"user","notification":{"user":{"userId":"alice@`+userHost+`"}}}`)
+	rr, _ = postNotification(t, h, "application/json", `{"notificationType":"USER_REMOVED","senderDomain":"`+host+`","shareType":"user","notification":{"user":{"userId":"alice@`+userHost+`"}}}`)
 	checkResponse(t, rr, http.StatusNotImplemented, reqres.APIErrorUnimplemented)
 }
 
@@ -229,7 +236,7 @@ func TestNotificationsDiagnosticsCarryNoCallerText(t *testing.T) {
 		{"opaque envelope object", `"sharedSecret":{"value":"` + value + `"},`, `"file":{"providerId":"42"}`, 501, reqres.APIErrorUnimplemented},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			body := `{"notificationType":"SHARE_UNSHARED","senderDomain":"` + host + `","resourceType":"file",` + tc.extra + `"notification":{` + tc.payload + `}}`
+			body := `{"notificationType":"SHARE_ACCEPTED","senderDomain":"` + host + `","resourceType":"file",` + tc.extra + `"notification":{` + tc.payload + `}}`
 			rr, logs := postNotification(t, handlerFor(s), "application/json", body)
 			checkResponse(t, rr, tc.status, tc.apiCode)
 			if strings.Contains(rr.Body.String()+logs, key) || strings.Contains(rr.Body.String()+logs, value) {
@@ -285,16 +292,12 @@ func (m *notificationsDenyGW) IsProviderAllowed(context.Context, *ocmprovider.Is
 }
 
 func TestNotificationsSignatureModeMatrix(t *testing.T) {
-	body := func(domain string) string {
-		return `{"notificationType":"SHARE_UNSHARED","senderDomain":"` + domain + `","resourceType":"file","notification":{"file":{"providerId":"42"}}}`
-	}
-
 	t.Run("permissive unsigned advertiser rejected", func(t *testing.T) {
 		key := newSigningKey(t)
 		peer := signingServer(t, key)
 		t.Cleanup(peer.Close)
 		h := handlerFor(newNotificationTestService(t, "permissive", &notificationsMockGW{}))
-		rr, _ := postNotification(t, h, "application/json", body(peer.Listener.Addr().String()))
+		rr, _ := postNotification(t, h, "application/json", unsupportedReshareNotice(peer.Listener.Addr().String()))
 		checkResponse(t, rr, http.StatusUnauthorized, reqres.APIErrorUnauthenticated)
 	})
 
@@ -302,7 +305,7 @@ func TestNotificationsSignatureModeMatrix(t *testing.T) {
 		peer := ocmDiscoveryServer(t, "webdav", "file")
 		t.Cleanup(peer.Close)
 		h := handlerFor(newNotificationTestService(t, "strict", &notificationsMockGW{}))
-		rr, _ := postNotification(t, h, "application/json", body(peer.Listener.Addr().String()))
+		rr, _ := postNotification(t, h, "application/json", unsupportedReshareNotice(peer.Listener.Addr().String()))
 		checkResponse(t, rr, http.StatusUnauthorized, reqres.APIErrorUnauthenticated)
 	})
 
@@ -310,7 +313,7 @@ func TestNotificationsSignatureModeMatrix(t *testing.T) {
 		peer := ocmDiscoveryServer(t, "webdav", "file")
 		t.Cleanup(peer.Close)
 		h := handlerFor(newNotificationTestService(t, "permissive", &notificationsMockGW{}))
-		rr, _ := postNotification(t, h, "application/json", body(peer.Listener.Addr().String()))
+		rr, _ := postNotification(t, h, "application/json", unsupportedReshareNotice(peer.Listener.Addr().String()))
 		checkResponse(t, rr, http.StatusNotImplemented, reqres.APIErrorUnimplemented)
 	})
 
@@ -319,7 +322,7 @@ func TestNotificationsSignatureModeMatrix(t *testing.T) {
 		peer := signingServer(t, key)
 		t.Cleanup(peer.Close)
 		h := handlerFor(newNotificationTestService(t, "strict", &notificationsMockGW{}))
-		payload := body(peer.Listener.Addr().String())
+		payload := unsupportedReshareNotice(peer.Listener.Addr().String())
 		req := newNotificationTestRequest(http.MethodPost, notificationTestEndpoint, payload)
 		req.Header.Set("Content-Type", "application/json")
 		if err := key.Sign(req, []byte(payload)); err != nil {
@@ -337,7 +340,7 @@ func TestNotificationsSignatureModeMatrix(t *testing.T) {
 				peer := signingServer(t, key)
 				t.Cleanup(peer.Close)
 				h := handlerFor(newNotificationTestService(t, mode, &notificationsMockGW{}))
-				payload := body(peer.Listener.Addr().String())
+				payload := unsupportedReshareNotice(peer.Listener.Addr().String())
 				req := newNotificationTestRequest(http.MethodPost, notificationTestEndpoint, payload)
 				req.Header.Set("Content-Type", "application/json")
 				// Sign altered bytes but send the original body.
@@ -361,7 +364,7 @@ func TestNotificationsSignatureModeMatrix(t *testing.T) {
 		peer := signingServer(t, key)
 		t.Cleanup(peer.Close)
 		h := handlerFor(newNotificationTestService(t, "permissive", &notificationsDenyGW{}))
-		payload := body(peer.Listener.Addr().String())
+		payload := unsupportedReshareNotice(peer.Listener.Addr().String())
 		req := newNotificationTestRequest(http.MethodPost, notificationTestEndpoint, payload)
 		req.Header.Set("Content-Type", "application/json")
 		if err := key.Sign(req, []byte(payload)); err != nil {
@@ -411,7 +414,7 @@ func TestNotificationsSignatureModeMatrix(t *testing.T) {
 
 	t.Run("undiscoverable sender is a fixed dependency error", func(t *testing.T) {
 		h := handlerFor(newNotificationTestService(t, "permissive", &notificationsMockGW{}))
-		rr, _ := postNotification(t, h, "application/json", body("192.0.2.1"))
+		rr, _ := postNotification(t, h, "application/json", unsupportedReshareNotice("192.0.2.1"))
 		checkResponse(t, rr, http.StatusInternalServerError, reqres.APIErrorServerError)
 		if strings.Contains(rr.Body.String(), "192.0.2.1") {
 			t.Fatalf("untrusted sender value leaked into the response")

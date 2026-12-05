@@ -42,6 +42,7 @@ import (
 	"github.com/cs3org/reva/v3/pkg/utils"
 	"github.com/cs3org/reva/v3/pkg/utils/cfg"
 	"google.golang.org/grpc"
+	"google.golang.org/protobuf/proto"
 )
 
 func init() {
@@ -116,7 +117,7 @@ func (s *service) UnprotectedEndpoints() []string {
 
 // CreateOCMIncomingShare is called when a remote OCM request comes into this reva instance.
 func (s *service) CreateOCMIncomingShare(ctx context.Context, req *ocmincoming.CreateOCMIncomingShareRequest) (*ocmincoming.CreateOCMIncomingShareResponse, error) {
-	if req.RecipientType != ocm.RecipientType_RECIPIENT_TYPE_USER {
+	if req.GetRecipientType() != ocm.RecipientType_RECIPIENT_TYPE_USER {
 		return nil, errtypes.NotSupported("share type not supported")
 	}
 	origin, err := share.ReceivedGrantOrigin(req.GetSender())
@@ -124,6 +125,18 @@ func (s *service) CreateOCMIncomingShare(ctx context.Context, req *ocmincoming.C
 		return &ocmincoming.CreateOCMIncomingShareResponse{
 			Status: status.NewInvalidArg(ctx, "invalid provider or remote share ID"),
 		}, nil
+	}
+
+	creator := req.GetSender()
+	if domain := req.GetSenderDomain(); domain != "" {
+		verified, err := share.CanonicalGrantOrigin(domain)
+		if err != nil || verified != origin {
+			return &ocmincoming.CreateOCMIncomingShareResponse{
+				Status: status.NewInvalidArg(ctx, "sender domain does not match the sharing server"),
+			}, nil
+		}
+		creator = proto.CloneOf(creator)
+		creator.Idp = verified
 	}
 
 	now := &typesv1beta1.Timestamp{
@@ -142,7 +155,7 @@ func (s *service) CreateOCMIncomingShare(ctx context.Context, req *ocmincoming.C
 		SharedResourceType: req.SharedResourceType,
 		RecipientType:      req.RecipientType,
 		Owner:              req.Owner,
-		Creator:            req.Sender,
+		Creator:            creator,
 		Protocols:          req.Protocols,
 		Ctime:              now,
 		Mtime:              now,
@@ -210,12 +223,4 @@ func resolveRecipient(ctx context.Context, recipient *userpb.UserId) (*userpb.Us
 		return nil, status.NewInternal(ctx, errors.New(unavailable), unavailable)
 	}
 	return nil, status.NewFailedPrecondition(ctx, nil, unverified)
-}
-
-func (s *service) UpdateOCMIncomingShare(ctx context.Context, req *ocmincoming.UpdateOCMIncomingShareRequest) (*ocmincoming.UpdateOCMIncomingShareResponse, error) {
-	return nil, errtypes.NotSupported("not implemented")
-}
-
-func (s *service) DeleteOCMIncomingShare(ctx context.Context, req *ocmincoming.DeleteOCMIncomingShareRequest) (*ocmincoming.DeleteOCMIncomingShareResponse, error) {
-	return nil, errtypes.NotSupported("not implemented")
 }
