@@ -660,11 +660,14 @@ func (m *mgr) GetReceivedShare(ctx context.Context, user *userpb.User, ref *ocm.
 	return s, err
 }
 
-// receivedBy compares the local identity independently of SQL collation. A row
-// with a grant key binds IdP and tenant, and a blank IdP also binds user type.
-// Older rows only have the opaque ID.
+// receivedBy compares the local identity independently of SQL collation.
+// A recorded user type must match. A grant key binds IdP and tenant. An empty
+// IdP on a keyed row requires an exact user type.
 func receivedBy(row *model.OcmReceivedShare, id *userpb.UserId) bool {
 	if id.GetOpaqueId() == "" || row.ShareWith != id.GetOpaqueId() {
+		return false
+	}
+	if row.RecipientUserType != 0 && row.RecipientUserType != int32(id.GetType()) {
 		return false
 	}
 	if row.GrantKey == nil {

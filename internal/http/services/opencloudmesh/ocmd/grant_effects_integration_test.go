@@ -207,7 +207,6 @@ func newEnvWithEvents(t *testing.T, driver string, queue *backends.NATSConfig, l
 	users := filepath.Join(t.TempDir(), "users.json")
 	if localUser == nil {
 		localUser = recipient("alice-local")
-		localUser.Id.Type = userpb.UserType_USER_TYPE_PRIMARY
 		localUser.Username = "alice-local"
 	}
 	directory, err := json.Marshal([]*userpb.User{localUser})
@@ -276,7 +275,7 @@ func unshared(origin, id, rt string) string {
 }
 
 func recipient(id string) *userpb.User {
-	return &userpb.User{Id: &userpb.UserId{OpaqueId: id, Idp: "local.example.org"}}
+	return &userpb.User{Id: &userpb.UserId{OpaqueId: id, Idp: "local.example.org", Type: userpb.UserType_USER_TYPE_PRIMARY}}
 }
 
 func (e *env) store(t *testing.T, to, origin, id, secret string) *ocm.ReceivedShare {
