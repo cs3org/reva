@@ -42,7 +42,7 @@ import (
 	"gorm.io/gorm"
 )
 
-func mountContacts(t *testing.T, e *env) (invite.Repository, string) {
+func mountContacts(t *testing.T, e *env, contactEvent string) (invite.Repository, string) {
 	t.Helper()
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "contacts.sqlite")
@@ -50,7 +50,7 @@ func mountContacts(t *testing.T, e *env) (invite.Repository, string) {
 	backend, err := ocminvitemanager.New(ctx, map[string]any{
 		"driver": "sql", "signing_key": e.keyPath, "provider_domain": "receiver.example.org:8443", "gatewaysvc": "localhost:0",
 		"drivers":     map[string]any{"sql": db},
-		"ocm_timeout": 2,
+		"ocm_timeout": 2, "user_events": map[string]any{"contact_removed": contactEvent},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -86,7 +86,7 @@ func contactUserContext(t *testing.T, id *userpb.UserId) context.Context {
 
 func TestSignedContactRemovalIsContactOnly(t *testing.T) {
 	e := newEnv(t, "sql")
-	repo, dbPath := mountContacts(t, e)
+	repo, dbPath := mountContacts(t, e, "")
 	ctx := context.Background()
 	local := &userpb.UserId{OpaqueId: "Alice@internal", Idp: "directory", TenantId: "tenant-a", Type: userpb.UserType_USER_TYPE_PRIMARY}
 	other := &userpb.UserId{OpaqueId: "Alice@other", Idp: local.Idp, Type: local.Type}

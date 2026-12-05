@@ -56,6 +56,7 @@ import (
 	"github.com/cs3org/reva/v3/internal/http/services/wellknown"
 	"github.com/cs3org/reva/v3/pkg/appctx"
 	"github.com/cs3org/reva/v3/pkg/auth/scope"
+	"github.com/cs3org/reva/v3/pkg/notifications/backends"
 	"github.com/cs3org/reva/v3/pkg/ocm/httpsig"
 	_ "github.com/cs3org/reva/v3/pkg/ocm/provider/authorizer/json"
 	"github.com/cs3org/reva/v3/pkg/ocm/share"
@@ -155,6 +156,11 @@ func serve(t *testing.T, svc rgrpc.Service) string {
 
 func newEnv(t *testing.T, driver string) *env {
 	t.Helper()
+	return newEnvWithEvents(t, driver, nil, nil)
+}
+
+func newEnvWithEvents(t *testing.T, driver string, queue *backends.NATSConfig, localUser *userpb.User) *env {
+	t.Helper()
 	ctx := context.Background()
 	persistence := filepath.Join(t.TempDir(), "ocm."+driver)
 	cfg := map[string]any{"db_engine": "sqlite", "db_name": persistence}
@@ -176,19 +182,37 @@ func newEnv(t *testing.T, driver string) *env {
 		t.Fatal(err)
 	}
 	drivers := map[string]any{driver: cfg}
-	incoming, err := ocmincoming.New(ctx, map[string]any{"driver": driver, "drivers": drivers})
+	incomingConfig := map[string]any{"driver": driver, "drivers": drivers}
+	if queue != nil {
+		incomingConfig["user_events"] = map[string]any{
+			"share_withdrawn": withdrawnEvent, "share_permissions_changed": permissionsEvent,
+		}
+	}
+	incoming, err := ocmincoming.New(ctx, incomingConfig)
 	if err != nil {
 		t.Fatal(err)
 	}
-	gw, err := gateway.New(ctx, map[string]any{"token_managers": map[string]any{"jwt": map[string]any{"secret": testJWT}}})
+	gatewayConfig := map[string]any{"token_managers": map[string]any{"jwt": map[string]any{"secret": testJWT}}}
+	if queue != nil {
+		gatewayConfig["events"] = map[string]any{"nats": map[string]any{"address": queue.Address, "namespace": queue.Namespace}}
+	}
+	gw, err := gateway.New(ctx, gatewayConfig)
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = gw.Close() })
 	ready := map[string]string{registry.MetaTransport: registry.TransportGRPC, registry.MetaState: registry.StateReady}
 	reg := memory.New(nil)
 	gwAddr := serve(t, gw)
 	users := filepath.Join(t.TempDir(), "users.json")
-	require.NoError(t, os.WriteFile(users, []byte(`[{"id":{"opaque_id":"alice-local","idp":"local.example.org","type":1},"username":"alice-local"}]`), 0600))
+	if localUser == nil {
+		localUser = recipient("alice-local")
+		localUser.Id.Type = userpb.UserType_USER_TYPE_PRIMARY
+		localUser.Username = "alice-local"
+	}
+	directory, err := json.Marshal([]*userpb.User{localUser})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(users, directory, 0600))
 	userService, err := userprovider.New(ctx, map[string]any{
 		"driver": "json", "drivers": map[string]any{"json": map[string]any{"users": users}},
 	})
@@ -257,12 +281,17 @@ func recipient(id string) *userpb.User {
 
 func (e *env) store(t *testing.T, to, origin, id, secret string) *ocm.ReceivedShare {
 	t.Helper()
+	return e.storeFor(t, recipient(to).Id, origin, id, secret)
+}
+
+func (e *env) storeFor(t *testing.T, to *userpb.UserId, origin, id, secret string) *ocm.ReceivedShare {
+	t.Helper()
 	now := &typesv1beta1.Timestamp{Seconds: uint64(time.Now().Unix())}
 	rs, err := e.repo.StoreReceivedShare(context.Background(), &ocm.ReceivedShare{
 		Name:          "doc",
 		RemoteShareId: id,
 		Grantee: &provider.Grantee{Type: provider.GranteeType_GRANTEE_TYPE_USER, Id: &provider.Grantee_UserId{
-			UserId: &userpb.UserId{OpaqueId: to, Idp: "local.example.org"},
+			UserId: to,
 		}},
 		Owner:              &userpb.UserId{OpaqueId: "service", Idp: "owner.example.org"},
 		Creator:            &userpb.UserId{OpaqueId: "alice", Idp: origin},

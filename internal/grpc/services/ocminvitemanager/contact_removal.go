@@ -27,6 +27,7 @@ import (
 	invitepb "github.com/cs3org/go-cs3apis/cs3/ocm/invite/v1beta1"
 	rpc "github.com/cs3org/go-cs3apis/cs3/rpc/v1beta1"
 	"github.com/cs3org/reva/v3/internal/http/services/opencloudmesh/ocmd"
+	"github.com/cs3org/reva/v3/internal/ocmnotify"
 	"github.com/cs3org/reva/v3/pkg/appctx"
 	"github.com/cs3org/reva/v3/pkg/auth/scope"
 	"github.com/cs3org/reva/v3/pkg/ocm/invite"
@@ -132,7 +133,11 @@ func (s *service) deleteNotifiedContact(ctx context.Context, req *invitepb.Delet
 		return status.NewOK(ctx)
 	}
 	receipt, err := repo.DeleteRemoteUserWithReceipt(ctx, owner, actor)
-	return contactRemovalStatus(ctx, receipt, err)
+	result := contactRemovalStatus(ctx, receipt, err)
+	if result.GetCode() == rpc.Code_CODE_OK && receipt.Changed {
+		ocmnotify.Publish(ctx, s.conf.UserEvents.ContactRemoved, []*userpb.UserId{receipt.Initiator})
+	}
+	return result
 }
 
 func historicalContactOwner(ctx context.Context, target *userpb.UserId) (*userpb.UserId, error) {

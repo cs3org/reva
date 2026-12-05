@@ -25,6 +25,7 @@ import (
 	incoming "github.com/cs3org/go-cs3apis/cs3/ocm/incoming/v1beta1"
 	rpc "github.com/cs3org/go-cs3apis/cs3/rpc/v1beta1"
 	ocm "github.com/cs3org/go-cs3apis/cs3/sharing/ocm/v1beta1"
+	"github.com/cs3org/reva/v3/internal/ocmnotify"
 	"github.com/cs3org/reva/v3/pkg/appctx"
 	"github.com/cs3org/reva/v3/pkg/auth/scope"
 	"github.com/cs3org/reva/v3/pkg/errtypes"
@@ -61,7 +62,11 @@ func (s *service) UpdateOCMIncomingShare(ctx context.Context, req *incoming.Upda
 	snapshot := &ocm.SharePermissions{Permissions: permissions, Reshare: permissions.GetAddGrant()}
 	permissions.AddGrant = false
 	receipt, err := updater.ChangeReceivedWebDAVPermissions(ctx, grant, snapshot)
-	return &incoming.UpdateOCMIncomingShareResponse{Status: grantMutationStatus(ctx, receipt, err)}, nil
+	result := grantMutationStatus(ctx, receipt, err)
+	if result.GetCode() == rpc.Code_CODE_OK && receipt.Changed {
+		ocmnotify.Publish(ctx, s.conf.UserEvents.SharePermissionsChanged, receipt.Recipients)
+	}
+	return &incoming.UpdateOCMIncomingShareResponse{Status: result}, nil
 }
 
 func (s *service) DeleteOCMIncomingShare(ctx context.Context, req *incoming.DeleteOCMIncomingShareRequest) (*incoming.DeleteOCMIncomingShareResponse, error) {
@@ -81,7 +86,11 @@ func (s *service) DeleteOCMIncomingShare(ctx context.Context, req *incoming.Dele
 		return &incoming.DeleteOCMIncomingShareResponse{Status: failure}, nil
 	}
 	receipt, err := s.repo.WithdrawReceivedGrant(ctx, grant)
-	return &incoming.DeleteOCMIncomingShareResponse{Status: grantMutationStatus(ctx, receipt, err)}, nil
+	result := grantMutationStatus(ctx, receipt, err)
+	if result.GetCode() == rpc.Code_CODE_OK && receipt.Changed {
+		ocmnotify.Publish(ctx, s.conf.UserEvents.ShareWithdrawn, receipt.Recipients)
+	}
+	return &incoming.DeleteOCMIncomingShareResponse{Status: result}, nil
 }
 
 func isNotificationCaller(ctx context.Context) bool {

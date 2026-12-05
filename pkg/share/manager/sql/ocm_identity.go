@@ -318,6 +318,15 @@ func lockReceivedGrant(tx *gorm.DB, grant *share.GrantWithdrawal, scope received
 	return selected, key, nil
 }
 
+func receivedEventRecipient(row model.OcmReceivedShare) *userpb.UserId {
+	return &userpb.UserId{
+		OpaqueId: row.ShareWith,
+		Idp:      row.ShareWithIdp,
+		Type:     userpb.UserType(row.RecipientUserType),
+		TenantId: row.ShareWithTenant,
+	}
+}
+
 // WithdrawReceivedGrant physically deletes matching unexpired projections and their protocols.
 func (m *mgr) WithdrawReceivedGrant(ctx context.Context, grant *share.GrantWithdrawal) (*share.GrantWithdrawalReceipt, error) {
 	var receipt share.GrantWithdrawalReceipt
@@ -330,8 +339,13 @@ func (m *mgr) WithdrawReceivedGrant(ctx context.Context, grant *share.GrantWithd
 			return err
 		}
 		ids := make([]uint, 0, len(rows))
+		userFileOrFolder := grant.ResourceType == ocm.SharedResourceType_SHARE_RESOURCE_TYPE_FILE ||
+			grant.ResourceType == ocm.SharedResourceType_SHARE_RESOURCE_TYPE_CONTAINER
 		for _, row := range rows {
 			ids = append(ids, row.ID)
+			if userFileOrFolder && row.RecipientType == model.OcmShareTypeUser {
+				receipt.Recipients = append(receipt.Recipients, receivedEventRecipient(row))
+			}
 		}
 		if err := tx.Unscoped().Where("ocm_received_share_id IN ?", ids).Delete(&model.OcmReceivedShareProtocol{}).Error; err != nil {
 			return err
@@ -450,12 +464,7 @@ func (m *mgr) updateReceivedGrantPermissions(ctx context.Context, grant *share.G
 			if rowChanged {
 				receipt.Changed = true
 				if onlyWebDAV {
-					receipt.Recipients = append(receipt.Recipients, &userpb.UserId{
-						OpaqueId: row.ShareWith,
-						Idp:      row.ShareWithIdp,
-						Type:     userpb.UserType(row.RecipientUserType),
-						TenantId: row.ShareWithTenant,
-					})
+					receipt.Recipients = append(receipt.Recipients, receivedEventRecipient(row))
 				}
 			}
 			expected = append(expected, projection)

@@ -59,6 +59,11 @@ type config struct {
 	Drivers map[string]map[string]any `mapstructure:"drivers"`
 	// AllowVerifiedEmptyRecipientIdp requires a qualified local directory and authentication source.
 	AllowVerifiedEmptyRecipientIdp bool `mapstructure:"allow_verified_empty_recipient_idp"`
+
+	UserEvents struct {
+		ShareWithdrawn          string `mapstructure:"share_withdrawn"`
+		SharePermissionsChanged string `mapstructure:"share_permissions_changed"`
+	} `mapstructure:"user_events"`
 }
 
 type service struct {
