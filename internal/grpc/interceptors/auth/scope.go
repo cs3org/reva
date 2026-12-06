@@ -82,7 +82,7 @@ func (i *interceptor) expandAndVerifyScope(ctx context.Context, req any, tokenSc
 					return nil
 				}
 			case strings.HasPrefix(k, "ocmshare"):
-				if err = resolveOCMShare(ctx, ref, tokenScope[k], user, client, mgr); err == nil {
+				if err = resolveOCMShare(ctx, req, ref, tokenScope[k], user, client, mgr); err == nil {
 					return nil
 				}
 			}
@@ -261,10 +261,13 @@ func resolvePublicShare(ctx context.Context, ref *provider.Reference, scope *aut
 	return checkCacheForNestedResource(ctx, ref, share.ResourceId, user, client, mgr)
 }
 
-func resolveOCMShare(ctx context.Context, ref *provider.Reference, scope *authpb.Scope, user *userpb.User, client gateway.GatewayAPIClient, mgr token.Manager) error {
+func resolveOCMShare(ctx context.Context, req any, ref *provider.Reference, tokenScope *authpb.Scope, user *userpb.User, client gateway.GatewayAPIClient, mgr token.Manager) error {
 	var share ocmv1beta1.Share
-	if err := utils.UnmarshalJSONToProtoV1(scope.Resource.Value, &share); err != nil {
+	if err := utils.UnmarshalJSONToProtoV1(tokenScope.Resource.Value, &share); err != nil {
 		return err
+	}
+	if !scope.OCMSharePermitsOperation(&share, req) {
+		return errtypes.PermissionDenied("operation not allowed by the OCM share")
 	}
 
 	return checkCacheForNestedResource(ctx, ref, share.ResourceId, user, client, mgr)

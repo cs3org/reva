@@ -20,11 +20,19 @@ package auth
 
 import (
 	"context"
+	"errors"
 	"testing"
 
+	"github.com/bluele/gcache"
 	rpc "github.com/cs3org/go-cs3apis/cs3/rpc/v1beta1"
+	ocm "github.com/cs3org/go-cs3apis/cs3/sharing/ocm/v1beta1"
 	provider "github.com/cs3org/go-cs3apis/cs3/storage/provider/v1beta1"
 	mockgateway "github.com/cs3org/go-cs3apis/mocks/github.com/cs3org/go-cs3apis/cs3/gateway/v1beta1"
+	"github.com/cs3org/reva/v3/pkg/auth/scope"
+	"github.com/cs3org/reva/v3/pkg/errtypes"
+	"github.com/cs3org/reva/v3/pkg/ocm/share"
+	"github.com/cs3org/reva/v3/pkg/permissions"
+	"github.com/cs3org/reva/v3/pkg/utils/resourceid"
 	"github.com/stretchr/testify/mock"
 )
 
@@ -51,5 +59,39 @@ func TestNestedResourceByAbsolutePath(t *testing.T) {
 		if got != want {
 			t.Errorf("%s: nested = %v, want %v", p, got, want)
 		}
+	}
+}
+
+func TestFileEditorScopeExpansionDoesNotPermitDelete(t *testing.T) {
+	previous := scopeExpansionCache
+	scopeExpansionCache = gcache.New(1).Build()
+	t.Cleanup(func() { scopeExpansionCache = previous })
+
+	ctx := context.Background()
+	stored := &ocm.Share{
+		Id:         &ocm.ShareId{OpaqueId: "file"},
+		ResourceId: &provider.ResourceId{StorageId: "eos", OpaqueId: "file"},
+		AccessMethods: []*ocm.AccessMethod{
+			share.NewWebDavAccessMethod(permissions.NewFileEditorRole().CS3ResourcePermissions(), nil, nil),
+		},
+	}
+	role, _ := share.GetRole(stored)
+	scopes, err := scope.AddOCMShareScope(stored, role, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := &provider.Reference{Path: "/ocm/file"}
+	key := resourceid.OwnCloudResourceIDWrap(stored.ResourceId) + scopeDelimiter + getRefKey(ref)
+	if err := scopeExpansionCache.Set(key, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	sc := scopes["ocmshare:file"]
+	var denied errtypes.PermissionDenied
+	if err := resolveOCMShare(ctx, &provider.DeleteRequest{Ref: ref}, ref, sc, nil, nil, nil); !errors.As(err, &denied) {
+		t.Fatalf("cached DELETE scope expansion returned %v", err)
+	}
+	if err := resolveOCMShare(ctx, &provider.InitiateFileUploadRequest{Ref: ref}, ref, sc, nil, nil, nil); err != nil {
+		t.Fatalf("cached upload scope expansion returned %v", err)
 	}
 }
