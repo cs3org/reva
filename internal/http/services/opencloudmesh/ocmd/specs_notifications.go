@@ -90,6 +90,10 @@ type Notification struct {
 	User  *NotificationUser
 	Group *NotificationGroup
 
+	// Only populated for validated collection requests and declines.
+	collectionLocalHost  string
+	collectionSenderHost string
+
 	// Payload holds opaque notification members. Do not log it.
 	Payload map[string]json.RawMessage `json:"-"`
 }
@@ -196,6 +200,14 @@ func decodeNotification(body []byte) (*Notification, error) {
 	}
 	if n.ResourceType == "" && n.ShareType == "" {
 		return nil, missingField("resourceType or shareType")
+	}
+	if n.Type == NotificationRequestShare || (n.Type == NotificationShareDeclined && n.ResourceType == "collection") {
+		if _, err := memberString(members, "collectionId", "collectionId", true); err != nil {
+			return nil, err
+		}
+		if n.Type == NotificationRequestShare && members["collectionSize"] != nil {
+			return nil, invalidField("collectionSize")
+		}
 	}
 	if raw, ok := members["notification"]; ok {
 		if err := n.decodePayload(raw); err != nil {
@@ -322,9 +334,9 @@ func payloadAddress(obj map[string]json.RawMessage, object, key string) (string,
 }
 
 // An absent list returns nil. A present empty list returns a non-nil empty slice.
-func filePermissions(file map[string]json.RawMessage) ([]string, error) {
-	const field = "notification.file.permissions"
-	raw, ok := file["permissions"]
+func notificationPermissions(obj map[string]json.RawMessage, object string) ([]string, error) {
+	field := "notification." + object + ".permissions"
+	raw, ok := obj["permissions"]
 	if !ok {
 		return nil, nil
 	}
@@ -388,7 +400,7 @@ func validateShareState(n *Notification) error {
 	if f.ProviderID, err = payloadString(file, "file", "providerId"); err != nil {
 		return err
 	}
-	if f.Permissions, err = filePermissions(file); err != nil {
+	if f.Permissions, err = notificationPermissions(file, "file"); err != nil {
 		return err
 	}
 	n.File = f
@@ -410,10 +422,57 @@ func validateRequestReshare(n *Notification) error {
 	if f.ShareWith, err = payloadAddress(file, "file", "shareWith"); err != nil {
 		return err
 	}
-	if f.Permissions, err = filePermissions(file); err != nil {
+	if f.Permissions, err = notificationPermissions(file, "file"); err != nil {
 		return err
 	}
 	n.File = f
+	return nil
+}
+
+// A collection decline identifies the requester at the receiving server. A
+// collection request identifies a local owner and a requester at the sender.
+func validateCollection(n *Notification) error {
+	if err := n.requireResourceType("collection"); err != nil {
+		return err
+	}
+	collection, err := n.payloadObject("collection")
+	if err != nil {
+		return err
+	}
+	host := func(key string) (string, error) {
+		address, err := payloadString(collection, "collection", key)
+		if err != nil {
+			return "", err
+		}
+		_, domain, err := providerdomain.ParseOCMAddress(address)
+		if err != nil {
+			return "", invalidField("notification.collection." + key)
+		}
+		return domain, nil
+	}
+	requester, err := host("shareWith")
+	if err != nil {
+		return err
+	}
+	if n.Type == NotificationShareDeclined {
+		n.collectionLocalHost = requester
+		return nil
+	}
+	if n.ShareType == "" {
+		return missingField("shareType")
+	}
+	owner, err := host("owner")
+	if err != nil {
+		return err
+	}
+	permissions, err := notificationPermissions(collection, "collection")
+	if err != nil {
+		return err
+	}
+	if permissions == nil {
+		return missingField("notification.collection.permissions")
+	}
+	n.collectionLocalHost, n.collectionSenderHost = owner, requester
 	return nil
 }
 
@@ -552,7 +611,7 @@ var builtinContracts = map[string]ValidateNotificationFunc{
 
 // Valid events of these types are recognized but have no handler.
 var requestContracts = map[string]ValidateNotificationFunc{
-	NotificationRequestShare:   nil,
+	NotificationRequestShare:   validateCollection,
 	NotificationRequestReshare: validateRequestReshare,
 	NotificationServerAdded:    validateServerMembership,
 	NotificationServerLeft:     validateServerMembership,

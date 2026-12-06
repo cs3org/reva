@@ -223,7 +223,7 @@ func TestParseCollectionDeclineIsNotAFileGrant(t *testing.T) {
 	if err := reg.SetHandler(NotificationShareDeclined, h); err != nil {
 		t.Fatal(err)
 	}
-	n, err := reg.Parse([]byte(`{"notificationType":"SHARE_DECLINED","senderDomain":"b.example.org","resourceType":"collection","notification":{"file":{"providerId":"grant-1"}}}`))
+	n, err := reg.Parse([]byte(`{"notificationType":"SHARE_DECLINED","senderDomain":"b.example.org","resourceType":"collection","collectionId":"catalog-7","notification":{"collection":{"shareWith":"user@receiver.example.org"},"file":{"providerId":"grant-1"}}}`))
 	if code, ok := NotificationErrorCodeOf(err); !ok || code != NotificationErrNotImplemented || n.Class != NotificationClassRequest {
 		t.Fatalf("class %s: %v", n.Class, err)
 	}

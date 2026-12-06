@@ -58,7 +58,7 @@ func TestRegistryDispatchOutcomes(t *testing.T) {
 		t.Fatalf("no handler %s %v", out, err)
 	}
 
-	req, err := r.Parse([]byte(`{"notificationType":"REQUEST_SHARE","senderDomain":"b.example.org","resourceType":"collection"}`))
+	req, err := r.Parse([]byte(`{"notificationType":"REQUEST_SHARE","senderDomain":"b.example.org","resourceType":"collection","collectionId":"catalog-7","shareType":"user","notification":{"collection":{"owner":"owner@receiver.example.org","shareWith":"user@b.example.org","permissions":["read"]}}}`))
 	if code, ok := NotificationErrorCodeOf(err); !ok || code != NotificationErrNotImplemented || req.Class != NotificationClassRequest {
 		t.Fatalf("request status %v", err)
 	}

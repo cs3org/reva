@@ -421,3 +421,52 @@ func TestNotificationsSignatureModeMatrix(t *testing.T) {
 		}
 	})
 }
+
+func TestSignedCollectionNotice(t *testing.T) {
+	key := newSigningKey(t)
+	peer := signingServer(t, key)
+	t.Cleanup(peer.Close)
+	sender := peer.Listener.Addr().String()
+	h := handlerFor(newNotificationTestService(t, "strict", &notificationsMockGW{}))
+	const local = "owner@receiver.example.org:8443"
+	const scope = `"resourceType":"collection","collectionId":"catalog-7"`
+	const request = scope + `,"shareType":"user"`
+	requester := "user@directory@" + sender
+	collection := func(owner, recipient, permissions string) string {
+		return fmt.Sprintf(`{"collection":{"owner":%q,"shareWith":%q,"permissions":%s}}`, owner, recipient, permissions)
+	}
+	for _, tc := range []struct {
+		name, typ, address, payload string
+		want                        int
+	}{
+		{"request", "REQUEST_SHARE", request, collection(local, requester, `["read","view"]`), 501},
+		{"empty permissions", "REQUEST_SHARE", request, collection(local, requester, "[]"), 501},
+		{"missing ID", "REQUEST_SHARE", `"resourceType":"collection","shareType":"user"`, collection(local, requester, "[]"), 400},
+		{"missing share type", "REQUEST_SHARE", scope, collection(local, requester, "[]"), 400},
+		{"wrong resource type", "REQUEST_SHARE", strings.Replace(request, `"collection"`, `"file"`, 1), collection(local, requester, "[]"), 400},
+		{"creation size on request", "REQUEST_SHARE", request + `,"collectionSize":1`, collection(local, requester, "[]"), 400},
+		{"missing permissions", "REQUEST_SHARE", request, fmt.Sprintf(`{"collection":{"owner":%q,"shareWith":%q}}`, local, requester), 400},
+		{"unknown permission", "REQUEST_SHARE", request, collection(local, requester, `["unknown"]`), 400},
+		{"null permissions", "REQUEST_SHARE", request, collection(local, requester, "null"), 400},
+		{"malformed recipient", "REQUEST_SHARE", request, collection(local, "user", "[]"), 400},
+		{"wrong owner port", "REQUEST_SHARE", request, collection("owner@receiver.example.org", requester, "[]"), 400},
+		{"wrong requester", "REQUEST_SHARE", request, collection(local, local, "[]"), 400},
+		{"decline", "SHARE_DECLINED", scope, fmt.Sprintf(`{"collection":{"shareWith":%q},"file":{"providerId":"grant-1"}}`, local), 501},
+		{"decline without target", "SHARE_DECLINED", scope, `{"file":{"providerId":"grant-1"}}`, 400},
+		{"decline wrong target", "SHARE_DECLINED", scope, fmt.Sprintf(`{"collection":{"shareWith":%q}}`, requester), 400},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := fmt.Sprintf(`{"notificationType":%q,"senderDomain":%q,%s,"notification":%s}`, tc.typ, sender, tc.address, tc.payload)
+			req := newNotificationTestRequest(http.MethodPost, notificationTestEndpoint, body)
+			req.Header.Set("Content-Type", "application/json")
+			if err := key.Sign(req, []byte(body)); err != nil {
+				t.Fatal(err)
+			}
+			rr := httptest.NewRecorder()
+			h.ServeHTTP(rr, req)
+			if rr.Code != tc.want {
+				t.Errorf("status %d, want %d", rr.Code, tc.want)
+			}
+		})
+	}
+}

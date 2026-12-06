@@ -90,14 +90,12 @@ func (r *NotificationRegistry) Parse(body []byte) (*Notification, error) {
 	// Collection scope is decided before the handler lookup so that this decline
 	// never reaches the handler of a resource grant.
 	if n.Type == NotificationShareDeclined && n.ResourceType == "collection" {
-		unsupported = true
+		validate, unsupported = validateCollection, true
 	}
 	if unsupported {
-		if validate != nil {
-			if err := validate(n); err != nil {
-				n.Class = NotificationClassMalformed
-				return n, err
-			}
+		if err := validate(n); err != nil {
+			n.Class = NotificationClassMalformed
+			return n, err
 		}
 		n.Class = NotificationClassRequest
 		return n, &NotificationError{Code: NotificationErrNotImplemented}
