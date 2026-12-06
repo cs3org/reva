@@ -37,11 +37,23 @@ type testResolver struct {
 	calls int
 }
 
-func (r *testResolver) Gateway(context.Context) (gateway.GatewayAPIClient, error) {
+func (r *testResolver) Gateway(ctx context.Context) (gateway.GatewayAPIClient, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.calls++
+	if r.gw == nil && r.Clients != nil {
+		return r.Clients.Gateway(ctx)
+	}
 	return r.gw, nil
+}
+
+// UseTestClients makes the test resolver delegate every lookup to c, for the
+// external tests that share this process-wide resolver.
+func UseTestClients(c service.Clients) {
+	stampGateway(nil)
+	globalTestResolver.mu.Lock()
+	globalTestResolver.Clients = c
+	globalTestResolver.mu.Unlock()
 }
 
 var (

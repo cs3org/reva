@@ -32,6 +32,7 @@ import (
 	"github.com/cs3org/reva/v3/pkg/ocm/invite/repository/registry"
 	"github.com/cs3org/reva/v3/pkg/utils"
 	"github.com/cs3org/reva/v3/pkg/utils/list"
+	"google.golang.org/protobuf/proto"
 )
 
 func init() {
@@ -53,6 +54,7 @@ type manager struct {
 	// the duplicate check and the list update one atomic step.
 	acceptedUsersMu sync.RWMutex
 	acceptedUsers   map[string][]*userpb.User
+	contactOwners   map[string]*userpb.UserId
 }
 
 func (m *manager) AddToken(ctx context.Context, token *invitepb.InviteToken) error {
@@ -121,24 +123,25 @@ func (m *manager) AddRemoteUser(ctx context.Context, initiator *userpb.UserId, r
 	m.acceptedUsersMu.Lock()
 	defer m.acceptedUsersMu.Unlock()
 
-	log := appctx.GetLogger(ctx)
 	key := initiator.GetOpaqueId()
 	acceptedUsers := m.acceptedUsers[key]
-	var warnedMalformedUser bool
-	for _, acceptedUser := range acceptedUsers {
-		if invite.ValidateRemoteUser(acceptedUser) != nil {
-			if !warnedMalformedUser {
-				log.Warn().Msg("skipping malformed stored remote user")
-				warnedMalformedUser = true
-			}
-			continue
+	index, err := invite.ContactAdmissionIndex(ctx, acceptedUsers, remoteUser.GetId())
+	if err != nil {
+		return err
+	}
+	if index >= 0 {
+		stored := acceptedUsers[index].GetId()
+		if owner := m.contactOwners[invite.ContactOwnerKey(initiator, stored)]; owner != nil && !invite.SameLocalUser(initiator, owner) {
+			return errtypes.PermissionDenied("contact owner binding does not match")
 		}
-		if acceptedUser.Id.GetOpaqueId() == remoteUser.Id.OpaqueId && acceptedUser.Id.GetIdp() == remoteUser.Id.Idp {
-			return invite.ErrUserAlreadyAccepted
-		}
+		return invite.ErrUserAlreadyAccepted
 	}
 
-	m.acceptedUsers[key] = append(acceptedUsers, remoteUser)
+	m.acceptedUsers[key] = append(acceptedUsers, proto.CloneOf(remoteUser))
+	if m.contactOwners == nil {
+		m.contactOwners = make(map[string]*userpb.UserId)
+	}
+	m.contactOwners[invite.ContactOwnerKey(initiator, remoteUser.GetId())] = proto.CloneOf(initiator)
 	return nil
 }
 
@@ -163,8 +166,8 @@ func (m *manager) GetRemoteUser(ctx context.Context, initiator *userpb.UserId, r
 			}
 			continue
 		}
-		if (acceptedUser.Id.GetOpaqueId() == remoteUserID.OpaqueId) && (remoteUserID.Idp == "" || acceptedUser.Id.GetIdp() == remoteUserID.Idp) {
-			return acceptedUser, nil
+		if (acceptedUser.Id.GetOpaqueId() == remoteUserID.OpaqueId) && (remoteUserID.Idp == "" || acceptedUser.Id.GetIdp() == remoteUserID.Idp || invite.SameRemoteUser(acceptedUser.Id, remoteUserID)) {
+			return proto.CloneOf(acceptedUser), nil
 		}
 	}
 	return nil, errtypes.NotFound(remoteUserID.OpaqueId)
@@ -190,7 +193,7 @@ func (m *manager) FindRemoteUsers(ctx context.Context, initiator *userpb.UserId,
 			continue
 		}
 		if query == "" || userContains(acceptedUser, query) {
-			users = append(users, acceptedUser)
+			users = append(users, proto.CloneOf(acceptedUser))
 		}
 	}
 	return users, nil
@@ -205,33 +208,63 @@ func userContains(u *userpb.User, query string) bool {
 		strings.Contains(strings.ToLower(u.Mail), query) || strings.Contains(strings.ToLower(u.Id.OpaqueId), query)
 }
 
-func (m *manager) DeleteRemoteUser(ctx context.Context, initiator *userpb.UserId, remoteUser *userpb.UserId) error {
-	if err := invite.ValidateUserID(initiator, "initiator id"); err != nil {
-		return err
+func (m *manager) GetContactIdentity(ctx context.Context, local, remote *userpb.UserId) (*userpb.UserId, error) {
+	if err := invite.ValidatePair(local, remote); err != nil {
+		return nil, err
 	}
-	if err := invite.ValidateUserID(remoteUser, "remote user id"); err != nil {
-		return err
+	m.acceptedUsersMu.RLock()
+	defer m.acceptedUsersMu.RUnlock()
+	users := m.acceptedUsers[local.GetOpaqueId()]
+	index, err := invite.ContactIndex(ctx, users, remote)
+	if err != nil || index < 0 {
+		return nil, err
 	}
+	owner := m.contactOwners[invite.ContactOwnerKey(local, users[index].GetId())]
+	if owner == nil {
+		return nil, invite.ErrContactOwnerUnbound
+	}
+	if owner.GetOpaqueId() != local.GetOpaqueId() {
+		return nil, errtypes.PermissionDenied("contact owner binding does not match")
+	}
+	return proto.CloneOf(owner), nil
+}
 
+func (m *manager) DeleteRemoteUser(ctx context.Context, local, remote *userpb.UserId) error {
+	_, err := m.deleteRemoteUser(ctx, local, remote, invite.ContactIndex)
+	return err
+}
+
+func (m *manager) DeleteRemoteUserWithReceipt(ctx context.Context, local, remote *userpb.UserId) (*invite.RemoteUserRemoval, error) {
+	return m.deleteRemoteUser(ctx, local, remote, invite.ContactAdmissionIndex)
+}
+
+func (m *manager) deleteRemoteUser(ctx context.Context, local, remote *userpb.UserId,
+	selectContact func(context.Context, []*userpb.User, *userpb.UserId) (int, error),
+) (*invite.RemoteUserRemoval, error) {
+	if err := invite.ValidateUserID(local, "initiator id"); err != nil {
+		return nil, err
+	}
+	if err := invite.ValidateUserID(remote, "remote user id"); err != nil {
+		return nil, err
+	}
 	m.acceptedUsersMu.Lock()
 	defer m.acceptedUsersMu.Unlock()
-
-	log := appctx.GetLogger(ctx)
-	key := initiator.GetOpaqueId()
-	acceptedUsers := m.acceptedUsers[key]
-	var warnedMalformedUser bool
-	for i, user := range acceptedUsers {
-		if invite.ValidateRemoteUser(user) != nil {
-			if !warnedMalformedUser {
-				log.Warn().Msg("skipping malformed stored remote user")
-				warnedMalformedUser = true
-			}
-			continue
-		}
-		if (user.Id.GetOpaqueId() == remoteUser.OpaqueId) && (remoteUser.Idp == "" || user.Id.GetIdp() == remoteUser.Idp) {
-			m.acceptedUsers[key] = list.Remove(acceptedUsers, i)
-			return nil
-		}
+	receipt := &invite.RemoteUserRemoval{Initiator: local, RemoteUser: remote}
+	key := local.GetOpaqueId()
+	users := m.acceptedUsers[key]
+	index, err := selectContact(ctx, users, remote)
+	if err != nil {
+		return nil, err
 	}
-	return nil
+	if index < 0 {
+		return receipt, nil
+	}
+	ownerKey := invite.ContactOwnerKey(local, users[index].GetId())
+	if owner := m.contactOwners[ownerKey]; owner != nil && !invite.SameLocalUser(local, owner) {
+		return nil, errtypes.PermissionDenied("contact owner binding does not match")
+	}
+	m.acceptedUsers[key] = list.Remove(users, index)
+	delete(m.contactOwners, ownerKey)
+	receipt.Changed = true
+	return receipt, nil
 }

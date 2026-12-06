@@ -1,0 +1,130 @@
+// Copyright 2018-2026 CERN
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package sql
+
+import (
+	"context"
+	"fmt"
+
+	userpb "github.com/cs3org/go-cs3apis/cs3/identity/user/v1beta1"
+	"github.com/cs3org/reva/v3/pkg/errtypes"
+	"github.com/cs3org/reva/v3/pkg/ocm/invite"
+	"google.golang.org/protobuf/proto"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
+
+// findContact uses indexed candidate selection and compares both IDs byte for byte.
+func findContact(db *gorm.DB, local, remote *userpb.UserId) (*OcmRemoteUser, error) {
+	var rows []OcmRemoteUser
+	if err := db.Where("initiator = ? AND opaque_user_id = ?", local.GetOpaqueId(), remote.GetOpaqueId()).Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	var match *OcmRemoteUser
+	for i := range rows {
+		row := &rows[i]
+		if row.Initiator != local.GetOpaqueId() || row.OpaqueUserID != remote.GetOpaqueId() {
+			continue
+		}
+		if row.Idp != remote.GetIdp() && !invite.SameRemoteUser(row.toCS3User().GetId(), remote) {
+			continue
+		}
+		if match != nil {
+			return nil, errtypes.PermissionDenied("ambiguous contact identity")
+		}
+		match = row
+	}
+	return match, nil
+}
+
+func (u *OcmRemoteUser) owner() (*userpb.UserId, error) {
+	if len(u.LocalPrincipal) == 0 {
+		return nil, nil
+	}
+	owner := &userpb.UserId{}
+	if err := proto.Unmarshal(u.LocalPrincipal, owner); err != nil || owner.GetOpaqueId() != u.Initiator {
+		return nil, errtypes.PermissionDenied("invalid contact owner binding")
+	}
+	return owner, nil
+}
+
+func (u *OcmRemoteUser) checkOwner(local *userpb.UserId) error {
+	owner, err := u.owner()
+	if err != nil {
+		return err
+	}
+	if owner != nil && !invite.SameLocalUser(owner, local) {
+		return errtypes.PermissionDenied("contact owner binding does not match")
+	}
+	return nil
+}
+
+func (m *mgr) GetContactIdentity(ctx context.Context, local, remote *userpb.UserId) (*userpb.UserId, error) {
+	if err := invite.ValidatePair(local, remote); err != nil {
+		return nil, err
+	}
+	row, err := findContact(m.db.WithContext(ctx), local, remote)
+	if err != nil || row == nil {
+		return nil, err
+	}
+	owner, err := row.owner()
+	if err == nil && owner == nil {
+		return nil, invite.ErrContactOwnerUnbound
+	}
+	return owner, err
+}
+
+// DeleteRemoteUser removes the existing exact pair.
+func (m *mgr) DeleteRemoteUser(ctx context.Context, local, remote *userpb.UserId) error {
+	_, err := m.DeleteRemoteUserWithReceipt(ctx, local, remote)
+	return err
+}
+
+func (m *mgr) DeleteRemoteUserWithReceipt(ctx context.Context, local, remote *userpb.UserId) (*invite.RemoteUserRemoval, error) {
+	if err := invite.ValidateUserID(local, "initiator id"); err != nil {
+		return nil, err
+	}
+	if err := invite.ValidateUserID(remote, "remote user id"); err != nil {
+		return nil, err
+	}
+	tx := m.db.WithContext(ctx).Begin()
+	if tx.Error != nil {
+		return nil, tx.Error
+	}
+	defer tx.Rollback()
+	row, err := findContact(tx.Clauses(clause.Locking{Strength: "UPDATE"}), local, remote)
+	if err != nil {
+		return nil, err
+	}
+	receipt := &invite.RemoteUserRemoval{Initiator: local, RemoteUser: remote}
+	if row == nil {
+		return receipt, nil
+	}
+	if err := row.checkOwner(local); err != nil {
+		return nil, err
+	}
+	result := tx.Delete(row)
+	if result.Error != nil {
+		return nil, result.Error
+	}
+	if result.RowsAffected != 1 {
+		return nil, errtypes.InternalError("contact deletion did not select one row")
+	}
+	if err := tx.Commit().Error; err != nil {
+		return nil, fmt.Errorf("%w: contact delete was not acknowledged", invite.ErrContactCommitUnknown)
+	}
+	receipt.Changed = true
+	return receipt, nil
+}

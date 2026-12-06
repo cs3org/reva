@@ -32,12 +32,19 @@ import (
 	rpc "github.com/cs3org/go-cs3apis/cs3/rpc/v1beta1"
 	"github.com/cs3org/reva/v3/internal/http/services/reqres"
 	"github.com/cs3org/reva/v3/pkg/appctx"
+	"github.com/cs3org/reva/v3/pkg/errtypes"
 	"github.com/cs3org/reva/v3/pkg/service"
 	"github.com/cs3org/reva/v3/pkg/utils"
 	"github.com/rs/zerolog"
 )
 
 const maxNotificationBody = 1 << 20
+
+type verifiedNotificationKey struct{}
+
+type verifiedNotification struct {
+	senderDomain string
+}
 
 type notifHandler struct {
 	registry          *NotificationRegistry
@@ -47,11 +54,18 @@ type notifHandler struct {
 	ocmClient         *OCMClient
 }
 
-func (h *notifHandler) init(c *config) {
+func (h *notifHandler) init(c *config) error {
 	h.registry = NewNotificationRegistry()
 	h.endpoint = c.Endpoint
 	h.strictHTTPSig = c.HTTPSigMode == "strict"
 	h.trustForwardedFor = c.TrustForwardedFor
+	if err := h.registry.SetHandler(NotificationShareUnshared, TypeHandlerFunc(handleGrantNotification)); err != nil {
+		return err
+	}
+	if err := h.registry.SetHandler(NotificationShareChangePermission, TypeHandlerFunc(handleGrantNotification)); err != nil {
+		return err
+	}
+	return h.registry.SetHandler(NotificationContactRemoved, TypeHandlerFunc(h.handleContactRemoval))
 }
 
 // Notifications receives OCM notifications and returns an empty 201 on success.
@@ -75,12 +89,27 @@ func (h *notifHandler) Notifications(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Check provider policy and signature requirements before dispatch.
-	if err := h.authenticate(ctx, w, r, body, n); err != nil {
+	ctx, err = h.authenticate(ctx, w, r, body, n)
+	if err != nil {
 		return
 	}
 	outcome, err := h.registry.Dispatch(ctx, n)
 	switch {
 	case err != nil:
+		var unsupported errtypes.NotSupported
+		var denied errtypes.PermissionDenied
+		var invalid errtypes.BadRequest
+		switch {
+		case errors.As(err, &unsupported):
+			reqres.WriteError(w, r, reqres.APIErrorUnimplemented, "notification effect not supported", nil)
+			return
+		case errors.As(err, &denied):
+			reqres.WriteError(w, r, reqres.APIErrorUnauthenticated, "notification effect not authorized", nil)
+			return
+		case errors.As(err, &invalid):
+			reqres.WriteError(w, r, reqres.APIErrorInvalidParameter, "invalid notification effect selector", nil)
+			return
+		}
 		notificationLog(log.Warn(), n).Str("outcome", "failed").Msg("OCM notification handler failed")
 		reqres.WriteError(w, r, reqres.APIErrorServerError, "error handling OCM notification", nil)
 		return
@@ -95,21 +124,21 @@ func (h *notifHandler) Notifications(w http.ResponseWriter, r *http.Request) {
 }
 
 // Verify the original body bytes; re-encoding would change the signed content.
-func (h *notifHandler) authenticate(ctx context.Context, w http.ResponseWriter, r *http.Request, body []byte, n *Notification) error {
+func (h *notifHandler) authenticate(ctx context.Context, w http.ResponseWriter, r *http.Request, body []byte, n *Notification) (context.Context, error) {
 	log := appctx.GetLogger(ctx)
 	if n == nil || n.SenderDomain == "" {
 		reqres.WriteError(w, r, reqres.APIErrorInvalidParameter, "notification senderDomain is required", nil)
-		return errors.New("rejected")
+		return ctx, errors.New("rejected")
 	}
 	senderIP, err := utils.GetClientIP(r, h.trustForwardedFor)
 	if err != nil {
 		reqres.WriteError(w, r, reqres.APIErrorServerError, "error retrieving client IP from request", nil)
-		return err
+		return ctx, err
 	}
 	gatewayClient, err := service.Gateway(ctx)
 	if err != nil {
 		reqres.WriteError(w, r, reqres.APIErrorServerError, "error getting gateway client", nil)
-		return err
+		return ctx, err
 	}
 	providerAllowedResp, err := gatewayClient.IsProviderAllowed(ctx, &ocmprovider.IsProviderAllowedRequest{
 		Provider: &ocmprovider.ProviderInfo{
@@ -121,11 +150,11 @@ func (h *notifHandler) authenticate(ctx context.Context, w http.ResponseWriter, 
 	})
 	if err != nil {
 		reqres.WriteError(w, r, reqres.APIErrorServerError, "error sending a grpc isProviderAllowed request", nil)
-		return err
+		return ctx, err
 	}
 	if providerAllowedResp == nil || providerAllowedResp.Status == nil {
 		reqres.WriteError(w, r, reqres.APIErrorServerError, "invalid provider policy response", nil)
-		return errors.New("missing provider policy status")
+		return ctx, errors.New("missing provider policy status")
 	}
 	// The provider authorizers report an unknown provider or a wrong sender IP
 	// with these codes. Other codes are a policy backend failure.
@@ -134,17 +163,17 @@ func (h *notifHandler) authenticate(ctx context.Context, w http.ResponseWriter, 
 	case rpc.Code_CODE_UNAUTHENTICATED, rpc.Code_CODE_NOT_FOUND, rpc.Code_CODE_PERMISSION_DENIED, rpc.Code_CODE_INVALID_ARGUMENT:
 		notificationLog(log.Info(), n).Str("outcome", "rejected").Msg("notification sender provider not authorized")
 		reqres.WriteError(w, r, reqres.APIErrorUntrustedService, "provider not authorized", nil)
-		return errors.New("rejected")
+		return ctx, errors.New("rejected")
 	default:
 		notificationLog(log.Warn(), n).Str("outcome", "failed").Str("policy_status", providerAllowedResp.Status.Code.String()).Msg("notification sender provider policy unavailable")
 		reqres.WriteError(w, r, reqres.APIErrorServerError, "error checking provider policy", nil)
-		return errors.New("provider policy failed")
+		return ctx, errors.New("provider policy failed")
 	}
 	base, ok := notificationDiscoveryBase(n.SenderDomain)
 	if !ok {
 		notificationLog(log.Info(), n).Str("outcome", "rejected").Msg("notification sender host cannot be discovered")
 		reqres.WriteError(w, r, reqres.APIErrorServerError, "error discovering the sending OCM server", nil)
-		return errors.New("unsupported sender host")
+		return ctx, errors.New("unsupported sender host")
 	}
 	// Keep receiver diagnostics independent of peer discovery response metadata.
 	discard := zerolog.Nop()
@@ -152,14 +181,20 @@ func (h *notifHandler) authenticate(ctx context.Context, w http.ResponseWriter, 
 	if err != nil {
 		notificationLog(log.Info(), n).Str("outcome", "rejected").Msg("notification sender discovery failed")
 		reqres.WriteError(w, r, reqres.APIErrorServerError, "error discovering the sending OCM server", nil)
-		return err
+		return ctx, err
 	}
-	if err := verifySignature(ctx, h.ocmClient, r, body, h.endpoint, h.strictHTTPSig, disco); err != nil {
+	verified, err := verifySignatureStatus(ctx, h.ocmClient, r, body, h.endpoint, h.strictHTTPSig, disco)
+	if err != nil {
 		notificationLog(log.Info(), n).Str("outcome", "rejected").Msg("notification signature verification failed")
 		reqres.WriteError(w, r, reqres.APIErrorUnauthenticated, "invalid HTTP signature", nil)
-		return err
+		return ctx, err
 	}
-	return nil
+	if verified {
+		ctx = context.WithValue(ctx, verifiedNotificationKey{}, verifiedNotification{
+			senderDomain: n.SenderDomain,
+		})
+	}
+	return ctx, nil
 }
 
 // Keep the exact identity: dropping an empty port or decoding escapes

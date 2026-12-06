@@ -20,9 +20,49 @@ package provider
 
 import (
 	"context"
+	"net/netip"
+	"strings"
 
 	ocmprovider "github.com/cs3org/go-cs3apis/cs3/ocm/provider/v1beta1"
+	"github.com/cs3org/reva/v3/pkg/ocm/providerdomain"
 )
+
+// MatchProvider returns the registered provider whose identity is exactly
+// domain, and the identity it compared. A valid OCM host keeps its complete
+// canonical spelling, so ports, brackets and an empty port never merge; any
+// other domain of an older caller keeps its literal registered comparison
+// after normalize.
+func MatchProvider(providers []*ocmprovider.ProviderInfo, domain string, normalize func(string) (string, error)) (*ocmprovider.ProviderInfo, string, error) {
+	identity, err := providerdomain.CanonicalOCMHost(domain)
+	if err != nil {
+		if identity, err = normalize(domain); err != nil {
+			return nil, "", err
+		}
+		for _, p := range providers {
+			if p != nil && p.Domain == identity {
+				return p, identity, nil
+			}
+		}
+		return nil, identity, nil
+	}
+	// Registries can hold a zone-free IPv6 address without brackets. It is only
+	// the same host with no port, and a direct canonical record has precedence.
+	var alias *ocmprovider.ProviderInfo
+	for _, p := range providers {
+		if p == nil {
+			continue
+		}
+		if registered, err := providerdomain.CanonicalOCMHost(p.Domain); err == nil {
+			if registered == identity {
+				return p, identity, nil
+			}
+		} else if ip, err := netip.ParseAddr(p.Domain); alias == nil && err == nil && ip.Is6() && ip.Zone() == "" &&
+			"["+strings.ToLower(p.Domain)+"]" == identity {
+			alias = p
+		}
+	}
+	return alias, identity, nil
+}
 
 // Authorizer provides provisions to verify and add sync'n'share system providers.
 type Authorizer interface {

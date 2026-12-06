@@ -336,7 +336,7 @@ func TestNotificationDiscoveryUsesNetworkPolicy(t *testing.T) {
 	peer := signingServer(t, key)
 	t.Cleanup(peer.Close)
 	sv := newNotificationTestService(t, "strict", &notificationsMockGW{})
-	body := `{"notificationType":"SHARE_UNSHARED","senderDomain":"` + peer.Listener.Addr().String() + `","resourceType":"file","notification":{"file":{"providerId":"42"}}}`
+	body := unsupportedReshareNotice(peer.Listener.Addr().String())
 	for _, allow := range []bool{false, true} {
 		t.Run(fmt.Sprintf("allowLoopback=%t", allow), func(t *testing.T) {
 			sv.notifications.ocmClient = NewPublicOnlyClientWithConfig(client.TransportConfig{AllowLoopback: allow})

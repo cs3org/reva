@@ -21,9 +21,14 @@ package invite
 import (
 	"context"
 	"errors"
+	"strconv"
+	"unicode/utf8"
 
 	userpb "github.com/cs3org/go-cs3apis/cs3/identity/user/v1beta1"
 	invitepb "github.com/cs3org/go-cs3apis/cs3/ocm/invite/v1beta1"
+	"github.com/cs3org/reva/v3/pkg/appctx"
+	"github.com/cs3org/reva/v3/pkg/errtypes"
+	"github.com/cs3org/reva/v3/pkg/ocm/providerdomain"
 )
 
 // Repository is the interfaces used to store the tokens and the invited users.
@@ -56,8 +61,65 @@ type Repository interface {
 	// FindRemoteUsers finds remote users who have accepted invites based on their attributes.
 	FindRemoteUsers(ctx context.Context, initiator *userpb.UserId, query string) ([]*userpb.User, error)
 
-	// DeleteRemoteUser removes from the remote user from the initiator's list.
+	// DeleteRemoteUser removes a contact of the initiator.
 	DeleteRemoteUser(ctx context.Context, initiator *userpb.UserId, remoteUser *userpb.UserId) error
+}
+
+// ExactContactRepository can remove exactly one pair and acknowledge the change.
+type ExactContactRepository interface {
+	DeleteRemoteUserWithReceipt(context.Context, *userpb.UserId, *userpb.UserId) (*RemoteUserRemoval, error)
+}
+
+// RemoteUserRemoval is the committed result of removing one contact.
+type RemoteUserRemoval struct {
+	// Changed is true only when this call removed an existing contact.
+	Changed    bool
+	Initiator  *userpb.UserId
+	RemoteUser *userpb.UserId
+}
+
+// ErrIncompletePair is returned when a contact pair is not fully identified.
+var ErrIncompletePair = errtypes.BadRequest("contact pair is not fully identified")
+
+// ValidatePair checks that a contact pair names exactly one local initiator
+// and one remote user at a valid provider host. Opaque IDs are compared byte
+// for byte, so they may contain any character, spaces included.
+func ValidatePair(initiator, remoteUser *userpb.UserId) error {
+	if !validContactIDs(initiator, remoteUser) {
+		return ErrIncompletePair
+	}
+	if _, err := CanonicalProvider(remoteUser.GetIdp()); err != nil {
+		return ErrIncompletePair
+	}
+	return nil
+}
+
+func validContactIDs(initiator, remote *userpb.UserId) bool {
+	return ValidateUserID(initiator, "initiator id") == nil && ValidateUserID(remote, "remote user id") == nil &&
+		utf8.ValidString(initiator.GetOpaqueId()) && utf8.ValidString(remote.GetOpaqueId())
+}
+
+// ErrInvalidProvider is returned for a contact provider that is not a valid
+// OCM host.
+var ErrInvalidProvider = errtypes.BadRequest("contact provider is not a valid OCM host")
+
+// CanonicalProvider is the form in which the provider of a contact is stored
+// and compared: a valid OCM host[:port] in lower case. A scheme or any other
+// invalid part is refused, never stripped, and a port is kept.
+func CanonicalProvider(idp string) (string, error) {
+	host, err := providerdomain.CanonicalOCMHost(idp)
+	if err != nil {
+		return "", ErrInvalidProvider
+	}
+	return host, nil
+}
+
+// SameRemoteUser reports whether a and b are the same remote user: the same
+// opaque ID, byte for byte, at the same valid canonical provider.
+func SameRemoteUser(a, b *userpb.UserId) bool {
+	pa, errA := CanonicalProvider(a.GetIdp())
+	pb, errB := CanonicalProvider(b.GetIdp())
+	return errA == nil && errB == nil && a.GetOpaqueId() == b.GetOpaqueId() && pa == pb
 }
 
 // ErrTokenNotFound is the error returned when the token does not exist.
@@ -66,3 +128,69 @@ var ErrTokenNotFound = errors.New("token not found")
 // ErrUserAlreadyAccepted is the error returned when the user was
 // already added to the accepted users list.
 var ErrUserAlreadyAccepted = errors.New("user already added to accepted users")
+
+// ErrContactIdentityConflict means the storage key prevents identifying or
+// adding the exact contact pair. Peers interpret AlreadyExists as acceptance.
+var ErrContactIdentityConflict = errtypes.Conflict("stored contact conflicts with this identity")
+
+// SameLocalUser compares the full stored local principal without normalizing it.
+func SameLocalUser(a, b *userpb.UserId) bool {
+	return a != nil && b != nil && a.GetOpaqueId() == b.GetOpaqueId() && a.GetIdp() == b.GetIdp() && a.GetType() == b.GetType() && a.GetTenantId() == b.GetTenantId()
+}
+
+// ContactIdentityRepository resolves an existing public contact pair to its
+// stored full local principal. A nil result denotes proven absence.
+type ContactIdentityRepository interface {
+	GetContactIdentity(context.Context, *userpb.UserId, *userpb.UserId) (*userpb.UserId, error)
+}
+
+// ErrContactOwnerUnbound means a historical contact lacks a full local principal.
+var ErrContactOwnerUnbound = errors.New("contact owner binding unavailable")
+
+// ErrContactCommitUnknown means the repository cannot acknowledge the outcome.
+var ErrContactCommitUnknown = errors.New("contact commit outcome is unknown")
+
+// ContactOwnerKey addresses a stored binding without normalizing identifiers.
+func ContactOwnerKey(local, remote *userpb.UserId) string {
+	return strconv.Quote(local.GetOpaqueId()) + strconv.Quote(remote.GetOpaqueId()) + strconv.Quote(remote.GetIdp())
+}
+
+// ContactIndex selects a contact by public identity. An omitted provider
+// matches the first contact with the same opaque ID.
+func ContactIndex(ctx context.Context, users []*userpb.User, remote *userpb.UserId) (int, error) {
+	return contactIndex(ctx, users, remote, true)
+}
+
+// ContactAdmissionIndex selects a unique contact for admission. An omitted
+// provider matches only a stored contact whose provider is also omitted.
+func ContactAdmissionIndex(ctx context.Context, users []*userpb.User, remote *userpb.UserId) (int, error) {
+	return contactIndex(ctx, users, remote, false)
+}
+
+func contactIndex(ctx context.Context, users []*userpb.User, remote *userpb.UserId, wildcardProvider bool) (int, error) {
+	index := -1
+	warned := false
+	for i, user := range users {
+		if ValidateRemoteUser(user) != nil {
+			if !warned {
+				appctx.GetLogger(ctx).Warn().Msg("skipping malformed stored remote user")
+				warned = true
+			}
+			continue
+		}
+		if user.GetId().GetOpaqueId() != remote.GetOpaqueId() {
+			continue
+		}
+		if wildcardProvider && remote.GetIdp() == "" {
+			return i, nil
+		}
+		if user.GetId().GetIdp() != remote.GetIdp() && !SameRemoteUser(user.GetId(), remote) {
+			continue
+		}
+		if index >= 0 {
+			return -1, errtypes.PermissionDenied("ambiguous contact identity")
+		}
+		index = i
+	}
+	return index, nil
+}

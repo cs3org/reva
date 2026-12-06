@@ -24,10 +24,10 @@ import (
 	"strings"
 	"testing"
 
+	authpb "github.com/cs3org/go-cs3apis/cs3/auth/provider/v1beta1"
 	gateway "github.com/cs3org/go-cs3apis/cs3/gateway/v1beta1"
 	grouppb "github.com/cs3org/go-cs3apis/cs3/identity/group/v1beta1"
 	userpb "github.com/cs3org/go-cs3apis/cs3/identity/user/v1beta1"
-	ocminvite "github.com/cs3org/go-cs3apis/cs3/ocm/invite/v1beta1"
 	rpc "github.com/cs3org/go-cs3apis/cs3/rpc/v1beta1"
 	ocm "github.com/cs3org/go-cs3apis/cs3/sharing/ocm/v1beta1"
 	provider "github.com/cs3org/go-cs3apis/cs3/storage/provider/v1beta1"
@@ -36,7 +36,6 @@ import (
 	"github.com/cs3org/reva/v3/pkg/permissions"
 	"github.com/cs3org/reva/v3/pkg/token"
 	jwtpkg "github.com/cs3org/reva/v3/pkg/token/manager/jwt"
-	"github.com/cs3org/reva/v3/pkg/utils"
 	jwtv5 "github.com/golang-jwt/jwt/v5"
 	"google.golang.org/grpc"
 )
@@ -45,24 +44,20 @@ import (
 const testJWTSigningKey = "test-jwt-signing-key"
 
 // mockGW is a minimal gateway mock that satisfies gateway.GatewayAPIClient.
-// Only GetOCMShareByToken and GetAcceptedUser are implemented.
+// Only GetOCMShareByToken is implemented.
 type mockGW struct {
 	gateway.GatewayAPIClient
 
-	share               *ocm.Share
-	shareErr            rpc.Code
-	shareMsg            string
-	remoteErr           rpc.Code
-	remoteMsg           string
-	lastToken           string
-	shareCalls          int
-	acceptedCalls       int
-	shareRPCErr         error
-	nilResponse         bool
-	nilStatus           bool
-	nilAcceptedResponse bool
-	nilAcceptedStatus   bool
-	lastAccepted        *ocminvite.GetAcceptedUserRequest
+	share    *ocm.Share
+	shareErr rpc.Code
+	shareMsg string
+
+	lastToken  string
+	shareCalls int
+
+	shareRPCErr error
+	nilResponse bool
+	nilStatus   bool
 }
 
 func (m *mockGW) GetOCMShareByToken(
@@ -87,28 +82,6 @@ func (m *mockGW) GetOCMShareByToken(
 	return &ocm.GetOCMShareByTokenResponse{
 		Status: status,
 		Share:  m.share,
-	}, nil
-}
-
-func (m *mockGW) GetAcceptedUser(
-	_ context.Context,
-	req *ocminvite.GetAcceptedUserRequest,
-	_ ...grpc.CallOption,
-) (*ocminvite.GetAcceptedUserResponse, error) {
-	m.acceptedCalls++
-	m.lastAccepted = req
-	if m.nilAcceptedResponse {
-		return nil, nil
-	}
-	var status *rpc.Status
-	if !m.nilAcceptedStatus {
-		status = &rpc.Status{Code: m.remoteErr, Message: m.remoteMsg}
-	}
-	return &ocminvite.GetAcceptedUserResponse{
-		Status: status,
-		RemoteUser: &userpb.User{
-			Id: &userpb.UserId{OpaqueId: "accepted-user", Idp: "remote.example.com", Type: userpb.UserType_USER_TYPE_FEDERATED},
-		},
 	}, nil
 }
 
@@ -139,9 +112,10 @@ func testShare(id, token string) *ocm.Share {
 	}
 }
 
-func TestAuthenticateValidCode(t *testing.T) {
+func TestAuthenticateCodeGrantAfterContactUnlinkAndWithdrawal(t *testing.T) {
 	s := testShare("share-abc", "code123")
-	stampGateway(&mockGW{share: s, shareErr: rpc.Code_CODE_OK, remoteErr: rpc.Code_CODE_OK})
+	gw := &mockGW{share: s, shareErr: rpc.Code_CODE_OK}
+	stampGateway(gw)
 	mgr := &manager{
 		c: &config{},
 	}
@@ -150,8 +124,15 @@ func TestAuthenticateValidCode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if user.Id.OpaqueId != "accepted-user" {
-		t.Errorf("user: got %s, want accepted-user", user.Id.OpaqueId)
+	if user.GetId().GetOpaqueId() != "grantee" || user.GetId().GetIdp() != "remote.example.com" || user.GetId().GetType() != userpb.UserType_USER_TYPE_FEDERATED {
+		t.Fatalf("unexpected grant principal: %v", user)
+	}
+
+	if got := string(user.GetOpaque().GetMap()["ocm-share-role"].GetValue()); got != "viewer" {
+		t.Fatalf("user role: got %q, want viewer", got)
+	}
+	if grantScope := scopes["ocmshare:share-abc"]; grantScope == nil || grantScope.Role != authpb.Role_ROLE_VIEWER {
+		t.Fatalf("expected the viewer role on the ocmshare scope, got %v", grantScope)
 	}
 
 	// Scope should be code-flow (no Token embedded)
@@ -167,6 +148,11 @@ func TestAuthenticateValidCode(t *testing.T) {
 	}
 	if _, ok := scopes["user"]; ok {
 		t.Error("code-flow token must not contain 'user' scope key")
+	}
+	gw.share, gw.shareErr = nil, rpc.Code_CODE_NOT_FOUND
+	user, scopes, err = mgr.Authenticate(context.Background(), "remote.example.com", "code123")
+	if _, ok := err.(errtypes.NotFound); !ok || user != nil || scopes != nil {
+		t.Fatalf("withdrawn grant authenticated: user=%v scopes=%v err=%v", user, scopes, err)
 	}
 }
 
@@ -184,8 +170,8 @@ func TestAuthenticateShareNotFound(t *testing.T) {
 	if _, ok := err.(errtypes.NotFound); !ok {
 		t.Errorf("expected NotFound, got %T: %v", err, err)
 	}
-	if gw.shareCalls != 1 || gw.acceptedCalls != 0 {
-		t.Fatalf("calls: share=%d accepted=%d", gw.shareCalls, gw.acceptedCalls)
+	if gw.shareCalls != 1 {
+		t.Fatalf("calls: share=%d", gw.shareCalls)
 	}
 }
 
@@ -203,8 +189,8 @@ func TestAuthenticatePermissionDenied(t *testing.T) {
 	if _, ok := err.(errtypes.InvalidCredentials); !ok {
 		t.Errorf("expected InvalidCredentials, got %T: %v", err, err)
 	}
-	if gw.shareCalls != 1 || gw.acceptedCalls != 0 {
-		t.Fatalf("calls: share=%d accepted=%d", gw.shareCalls, gw.acceptedCalls)
+	if gw.shareCalls != 1 {
+		t.Fatalf("calls: share=%d", gw.shareCalls)
 	}
 }
 
@@ -382,7 +368,7 @@ func TestAuthenticateClientIDClaimFollowsResolvedShare(t *testing.T) {
 		t.Fatal("client_id leaked between shares")
 	}
 
-	gw := &mockGW{share: alpha, shareErr: rpc.Code_CODE_OK, remoteErr: rpc.Code_CODE_OK}
+	gw := &mockGW{share: alpha, shareErr: rpc.Code_CODE_OK}
 	stampGateway(gw)
 	mgr := &manager{c: &config{}}
 	user, scopes, err := mgr.Authenticate(context.Background(), "receiver-b.example", alpha.Token)
@@ -393,8 +379,8 @@ func TestAuthenticateClientIDClaimFollowsResolvedShare(t *testing.T) {
 	if user != nil || scopes != nil {
 		t.Fatalf("auth result: user=%v scopes=%v, want no token inputs", user, scopes)
 	}
-	if gw.shareCalls != 1 || gw.acceptedCalls != 0 {
-		t.Fatalf("calls: share=%d accepted=%d", gw.shareCalls, gw.acceptedCalls)
+	if gw.shareCalls != 1 {
+		t.Fatalf("calls: share=%d", gw.shareCalls)
 	}
 	if gw.lastToken != alpha.Token {
 		t.Fatalf("lookup key: got %q, want %q", gw.lastToken, alpha.Token)
@@ -403,7 +389,7 @@ func TestAuthenticateClientIDClaimFollowsResolvedShare(t *testing.T) {
 
 func mintAuthenticatedShare(t *testing.T, minter token.Manager, share *ocm.Share, receiver string) string {
 	t.Helper()
-	gw := &mockGW{share: share, shareErr: rpc.Code_CODE_OK, remoteErr: rpc.Code_CODE_OK}
+	gw := &mockGW{share: share, shareErr: rpc.Code_CODE_OK}
 	stampGateway(gw)
 	mgr := &manager{c: &config{}}
 
@@ -418,31 +404,11 @@ func mintAuthenticatedShare(t *testing.T, minter token.Manager, share *ocm.Share
 		t.Fatal("request client_id was used as the share lookup key")
 	}
 
-	if gw.acceptedCalls != 1 || gw.lastAccepted == nil {
-		t.Fatalf("accepted-user lookups: %d", gw.acceptedCalls)
-	}
-	if gw.lastAccepted.GetRemoteUserId().GetOpaqueId() != share.GetGrantee().GetUserId().GetOpaqueId() {
-		t.Fatalf("accepted user: got %#v", gw.lastAccepted.GetRemoteUserId())
-	}
-	if gw.lastAccepted.GetRemoteUserId().GetIdp() != share.GetGrantee().GetUserId().GetIdp() {
-		t.Fatalf("accepted user idp: got %q", gw.lastAccepted.GetRemoteUserId().GetIdp())
-	}
-	filter := gw.lastAccepted.GetOpaque().GetMap()["user-filter"]
-	if filter == nil || filter.Decoder != "json" {
-		t.Fatal("accepted-user filter missing")
-	}
-	var filtered userpb.UserId
-	if err := utils.UnmarshalJSONToProtoV1(filter.Value, &filtered); err != nil {
-		t.Fatal(err)
-	}
-	if filtered.GetOpaqueId() != share.GetCreator().GetOpaqueId() || filtered.GetIdp() != share.GetCreator().GetIdp() {
-		t.Fatalf("user filter: got %#v, want creator", &filtered)
-	}
-	if filtered.GetIdp() == share.GetGrantee().GetUserId().GetIdp() {
-		t.Fatal("user filter used the recipient instead of the creator")
-	}
-	if share.GetOwner().GetIdp() != share.GetCreator().GetIdp() && filtered.GetIdp() == share.GetOwner().GetIdp() {
-		t.Fatal("user filter used the owner instead of the creator")
+	recipient := share.GetGrantee().GetUserId()
+	if user.GetId().GetOpaqueId() != recipient.GetOpaqueId() ||
+		user.GetId().GetIdp() != strings.ToLower(recipient.GetIdp()) ||
+		user.GetId().GetType() != userpb.UserType_USER_TYPE_FEDERATED {
+		t.Fatalf("unexpected grant principal: %v", user.GetId())
 	}
 
 	shares, err := scope.GetOCMSharesFromScopes(scopes)

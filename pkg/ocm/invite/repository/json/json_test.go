@@ -519,7 +519,9 @@ func expectedJSONSkippedRowState(t *testing.T, before string, owner *userpb.User
 	}
 	switch operation {
 	case "add":
-		expected.AcceptedUsers[owner.GetOpaqueId()] = append(users, newRemoteUser("new-u", "one.example.com"))
+		remote := newRemoteUser("new-u", "one.example.com")
+		expected.AcceptedUsers[owner.GetOpaqueId()] = append(users, remote)
+		expected.ContactOwners = map[string]*userpb.UserId{invite.ContactOwnerKey(owner, remote.Id): owner}
 	case "delete":
 		expected.AcceptedUsers[owner.GetOpaqueId()] = users[:3]
 	}

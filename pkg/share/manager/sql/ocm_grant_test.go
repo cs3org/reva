@@ -247,15 +247,16 @@ func TestReceivedCommitObservationChecksRecipientType(t *testing.T) {
 	})
 }
 
-// A bound projection matches only its exact recipient, an empty tenant
-// included. A row without a grant key still matches on the opaque ID.
+// A bound projection matches its exact recipient, including a stored user type.
+// Historical rows without a stored type retain their existing identity checks.
 func TestBoundRecipientIsExact(t *testing.T) {
 	forEachDialect(t, func(t *testing.T, m *mgr) {
 		ctx := context.Background()
-		exact := &userpb.User{Id: &userpb.UserId{OpaqueId: "Alice", Idp: "local.example"}}
+		exact := &userpb.User{Id: &userpb.UserId{OpaqueId: "Alice", Idp: "local.example", Type: userpb.UserType_USER_TYPE_PRIMARY}}
 		req := grantShare(exact, "peer.example", "bound", file)
-		req.Grantee.GetUserId().Idp = "local.example"
+		req.Grantee.GetUserId().Type = exact.GetId().GetType()
 		bound := mustStore(t, m, req)
+		untyped := mustStore(t, m, grantShare(exact, "peer.example", "untyped", file))
 		legacy := mustStore(t, m, grantShare(exact, "peer.example", "legacy", file))
 		if err := m.db.Model(&model.OcmReceivedShare{}).Where("id = ?", legacy.Id.OpaqueId).Update("grant_key", nil).Error; err != nil {
 			t.Fatal(err)
@@ -264,33 +265,47 @@ func TestBoundRecipientIsExact(t *testing.T) {
 			return &ocm.ReceivedShare{Id: rs.Id, State: ocm.ShareState_SHARE_STATE_ACCEPTED}
 		}
 
-		for _, other := range []*userpb.UserId{
-			{OpaqueId: "Alice", Idp: "local.example", TenantId: "tenant"},
-			{OpaqueId: "Alice", Idp: "other.example"},
-			{OpaqueId: "Alice"},
+		otherType := &userpb.UserId{OpaqueId: "Alice", Idp: "local.example", Type: userpb.UserType_USER_TYPE_FEDERATED}
+		for _, mismatch := range []struct {
+			id        *userpb.UserId
+			wantCount int
+		}{
+			{&userpb.UserId{OpaqueId: "Alice", Idp: "local.example", TenantId: "tenant"}, 1},
+			{&userpb.UserId{OpaqueId: "Alice", Idp: "other.example"}, 1},
+			{&userpb.UserId{OpaqueId: "Alice"}, 1},
+			{otherType, 2},
 		} {
-			u := &userpb.User{Id: other}
+			u := &userpb.User{Id: mismatch.id}
 			if got, err := m.GetReceivedShare(ctx, u, idRef(bound.Id)); !errors.Is(err, share.ErrShareNotFound) {
-				t.Fatalf("%v read the bound share: %v %v", other, got, err)
+				t.Fatalf("%v read the bound share: %v %v", mismatch.id, got, err)
 			}
 			if got, err := m.UpdateReceivedShare(ctx, u, accept(bound), stateMask()); !errors.Is(err, share.ErrShareNotFound) {
-				t.Fatalf("%v updated the bound share: %v %v", other, got, err)
+				t.Fatalf("%v updated the bound share: %v %v", mismatch.id, got, err)
 			}
 			list, err := m.ListReceivedShares(ctx, u, nil)
-			if err != nil || len(list) != 1 || list[0].Id.OpaqueId != legacy.Id.OpaqueId {
-				t.Fatalf("%v listed %v %v", other, list, err)
+			if err != nil || len(list) != mismatch.wantCount {
+				t.Fatalf("%v listed %v %v", mismatch.id, list, err)
+			}
+			for _, projection := range list {
+				if projection.GetId().GetOpaqueId() == bound.GetId().GetOpaqueId() {
+					t.Fatalf("%v listed the bound share", mismatch.id)
+				}
 			}
 		}
 
 		got, err := m.GetReceivedShare(ctx, exact, idRef(bound.Id))
-		if err != nil || got.GetGrantee().GetUserId().GetIdp() != "local.example" || got.GetGrantee().GetUserId().GetTenantId() != "" {
+		if err != nil || got.GetGrantee().GetUserId().GetIdp() != "local.example" || got.GetGrantee().GetUserId().GetTenantId() != "" ||
+			got.GetGrantee().GetUserId().GetType() != exact.GetId().GetType() {
 			t.Fatalf("exact recipient read: %v %v", got, err)
 		}
 		if u, err := m.UpdateReceivedShare(ctx, exact, accept(bound), stateMask()); err != nil || !u.StateChanged() {
 			t.Fatalf("exact recipient update: %v %v", u, err)
 		}
-		if list, err := m.ListReceivedShares(ctx, exact, nil); err != nil || len(list) != 2 {
+		if list, err := m.ListReceivedShares(ctx, exact, nil); err != nil || len(list) != 3 {
 			t.Fatalf("exact recipient listed %v %v", list, err)
+		}
+		if u, err := m.UpdateReceivedShare(ctx, &userpb.User{Id: otherType}, accept(untyped), stateMask()); err != nil || !u.StateChanged() {
+			t.Fatalf("untyped share update: %v %v", u, err)
 		}
 		if u, err := m.UpdateReceivedShare(ctx, &userpb.User{Id: &userpb.UserId{OpaqueId: "Alice", Idp: "other.example"}}, accept(legacy), stateMask()); err != nil || !u.StateChanged() {
 			t.Fatalf("legacy update: %v %v", u, err)
