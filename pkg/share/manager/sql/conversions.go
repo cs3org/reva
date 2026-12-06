@@ -136,6 +136,9 @@ func convertToCS3OCMReceivedShare(s *model.OcmReceivedShare, p []*ocm.Protocol) 
 			Id: &provider.Grantee_UserId{
 				UserId: &userpb.UserId{
 					OpaqueId: s.ShareWith,
+					Idp:      s.ShareWithIdp,
+					TenantId: s.ShareWithTenant,
+					Type:     userpb.UserType(s.RecipientUserType),
 				},
 			},
 		},
@@ -216,9 +219,7 @@ func convertToCS3Protocol(p *model.OcmReceivedShareProtocol) *ocm.Protocol {
 	switch p.Type {
 	case model.WebDAVProtocol:
 		return share.NewWebDAVProtocol(p.Uri, p.SharedSecret,
-			&ocm.SharePermissions{
-				Permissions: webdavPermissionsFromModel(p.Permissions),
-			},
+			receivedWebDAVPermissions(p.Permissions),
 			accessTypesIntToArray(ocm.AccessType(p.AccessTypes)),
 			stringsFromJSON(p.Requirements),
 		)
@@ -234,6 +235,56 @@ func convertToCS3Protocol(p *model.OcmReceivedShareProtocol) *ocm.Protocol {
 		return share.NewEmbeddedProtocol(string(p.Payload))
 	}
 	return nil
+}
+
+func receivedWebDAVPermissions(mask model.OcmPermissions) *ocm.SharePermissions {
+	if mask&model.OcmPermissionExactWebDAV == 0 {
+		return &ocm.SharePermissions{Permissions: webdavPermissionsFromModel(mask)}
+	}
+
+	read := mask&model.OcmPermissionRead != 0
+	create := mask&model.OcmPermissionCreate != 0
+	update := mask&model.OcmPermissionWrite != 0
+	deleteResource := mask&model.OcmPermissionDelete != 0
+	return &ocm.SharePermissions{
+		Permissions: &provider.ResourcePermissions{
+			GetPath:              read || create || update || deleteResource,
+			Stat:                 read || create || update || deleteResource,
+			ListContainer:        read,
+			InitiateFileDownload: read,
+			InitiateFileUpload:   update,
+			CreateContainer:      create,
+			Delete:               deleteResource,
+			DeleteContainer:      mask&model.OcmPermissionDeleteContainer != 0,
+		},
+		Reshare: mask&model.OcmPermissionShare != 0,
+	}
+}
+
+func exactWebDAVMask(p *provider.ResourcePermissions, reshare bool) model.OcmPermissions {
+	mask := model.OcmPermissionExactWebDAV
+	if p.GetInitiateFileDownload() {
+		mask |= model.OcmPermissionRead
+	}
+	if p.GetInitiateFileUpload() {
+		mask |= model.OcmPermissionWrite
+	}
+	if p.GetCreateContainer() {
+		mask |= model.OcmPermissionCreate
+	}
+	if p.GetDelete() {
+		mask |= model.OcmPermissionDelete
+	}
+	if p.GetDeleteContainer() {
+		mask |= model.OcmPermissionDeleteContainer
+	}
+	if reshare {
+		mask |= model.OcmPermissionShare
+	}
+	if mask == model.OcmPermissionExactWebDAV {
+		return 0
+	}
+	return mask
 }
 
 // webdavPermissionsToModel keeps the legacy OCS encoding of webdav rows.

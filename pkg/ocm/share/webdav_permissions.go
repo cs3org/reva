@@ -19,6 +19,9 @@
 package share
 
 import (
+	"context"
+	"errors"
+
 	ocm "github.com/cs3org/go-cs3apis/cs3/sharing/ocm/v1beta1"
 	provider "github.com/cs3org/go-cs3apis/cs3/storage/provider/v1beta1"
 	"github.com/cs3org/reva/v3/pkg/errtypes"
@@ -103,4 +106,13 @@ func SameWebDAVOperations(a, b *provider.ResourcePermissions) bool {
 		a.GetInitiateFileUpload() == b.GetInitiateFileUpload() &&
 		a.GetCreateContainer() == b.GetCreateContainer() &&
 		a.GetDelete() == b.GetDelete()
+}
+
+// ErrReceivedGrantWithoutWebDAV means the active grant lacks the requested protocol.
+var ErrReceivedGrantWithoutWebDAV = errors.New("active received grant does not carry WebDAV")
+
+// ReceivedWebDAVPermissionUpdater is supported by repositories with atomic
+// updates to an unambiguous active received WebDAV grant.
+type ReceivedWebDAVPermissionUpdater interface {
+	ChangeReceivedWebDAVPermissions(context.Context, *GrantWithdrawal, *ocm.SharePermissions) (*ReceivedGrantChangeReceipt, error)
 }
