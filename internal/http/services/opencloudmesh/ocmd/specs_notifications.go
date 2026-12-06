@@ -44,6 +44,7 @@ const (
 	NotificationUserRemoved           = "USER_REMOVED"
 	NotificationGroupRemoved          = "GROUP_REMOVED"
 	NotificationServerAdded           = "OCM_SERVER_ADDED"
+	NotificationServerLeft            = "OCM_SERVER_LEFT"
 	NotificationServerRemoved         = "OCM_SERVER_REMOVED"
 )
 
@@ -427,8 +428,29 @@ func validateServerMembership(n *Notification) error {
 	if err != nil {
 		return err
 	}
-	if err := memberText(federation, "federationId", "notification.federation.federationId", true); err != nil {
-		return err
+	for _, key := range []string{"name", "mlsGroupId"} {
+		if err := memberText(federation, key, "notification.federation."+key, false); err != nil {
+			return err
+		}
+	}
+	if n.Type == NotificationServerRemoved {
+		// Older peers identify the removed server by URL.
+		if err := memberText(federation, "federationId", "notification.federation.federationId", true); err != nil {
+			return err
+		}
+	} else {
+		id, err := payloadString(federation, "federation", "federationId")
+		if err != nil {
+			return err
+		}
+		if strings.Trim(id, "abcdefghijklmnopqrstuvwxyz0123456789-") != "" {
+			return invalidField("notification.federation.federationId")
+		}
+		// LEFT identifies the departing server by senderDomain. ADDED may
+		// also carry the URL used by older peers.
+		if n.Type == NotificationServerLeft || federation["url"] == nil {
+			return nil
+		}
 	}
 	rawURL, err := payloadString(federation, "federation", "url")
 	if err != nil {
@@ -447,11 +469,6 @@ func validateServerMembership(n *Notification) error {
 	}
 	if strings.ContainsAny(rawURL, "?#") {
 		return invalidField(urlField)
-	}
-	for _, key := range []string{"name", "mlsGroupId"} {
-		if err := memberText(federation, key, "notification.federation."+key, false); err != nil {
-			return err
-		}
 	}
 	return nil
 }
@@ -538,5 +555,6 @@ var requestContracts = map[string]ValidateNotificationFunc{
 	NotificationRequestShare:   nil,
 	NotificationRequestReshare: validateRequestReshare,
 	NotificationServerAdded:    validateServerMembership,
+	NotificationServerLeft:     validateServerMembership,
 	NotificationServerRemoved:  validateServerMembership,
 }
