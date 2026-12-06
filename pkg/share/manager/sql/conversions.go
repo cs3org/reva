@@ -199,8 +199,12 @@ func appsFromJSON(r datatypes.JSON) []*ocm.WebappApp {
 func convertToCS3AccessMethod(m *model.OcmShareProtocol) *ocm.AccessMethod {
 	switch m.Type {
 	case model.WebDAVProtocol:
+		p := webdavPermissionsFromModel(m.Permissions)
+		if m.Permissions == model.OcmPermissionFileEditor {
+			p = permissions.NewFileEditorRole().CS3ResourcePermissions()
+		}
 		return share.NewWebDavAccessMethod(
-			webdavPermissionsFromModel(m.Permissions),
+			p,
 			accessTypesIntToArray(ocm.AccessType(m.AccessTypes)),
 			stringsFromJSON(m.Requirements),
 		)

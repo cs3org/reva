@@ -119,6 +119,8 @@ const (
 	// OcmPermissionExactWebDAV distinguishes received snapshots from legacy role masks.
 	OcmPermissionExactWebDAV     OcmPermissions = 256
 	OcmPermissionDeleteContainer OcmPermissions = 512
+	// OcmPermissionFileEditor is the native role in outgoing WebDAV rows.
+	OcmPermissionFileEditor OcmPermissions = 1024
 )
 
 // ShareID only contains IDs of shares and public links. This is because the Web UI requires

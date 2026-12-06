@@ -892,6 +892,37 @@ func TestUpdateShareReceiptUnderTypedPermissions(t *testing.T) {
 	})
 }
 
+func TestOutgoingFileEditorUpdateKeepsNativePermissions(t *testing.T) {
+	forEachDialect(t, func(t *testing.T, m *mgr) {
+		ctx, owner := ownerContext(t, "einstein")
+		stored := storeOutgoing(t, m, ctx, owner, "editor", "legacy-editor")
+		ref := idRef(stored.Id)
+		legacy := permissions.NewEditorRole().CS3ResourcePermissions()
+		fileEditor := permissions.NewFileEditorRole().CS3ResourcePermissions()
+		before, err := m.GetShare(ctx, owner, ref)
+		if err != nil || !proto.Equal(webdavPermissions(before.GetAccessMethods()), legacy) {
+			t.Fatalf("legacy Editor: %v, %v", before, err)
+		}
+		field := &ocm.UpdateOCMShareRequest_UpdateField{Field: &ocm.UpdateOCMShareRequest_UpdateField_AccessMethods{
+			AccessMethods: share.NewWebDavAccessMethod(fileEditor, nil, nil),
+		}}
+		for _, wantChanged := range []bool{true, false} {
+			change, err := m.UpdateShare(ctx, owner, ref, field)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if change.WebDAVPermissionsChanged != wantChanged ||
+				!proto.Equal(webdavPermissions(change.After.GetAccessMethods()), fileEditor) {
+				t.Errorf("committed File Editor: changed=%v, permissions=%v", change.WebDAVPermissionsChanged, webdavPermissions(change.After.GetAccessMethods()))
+			}
+		}
+		after, err := m.GetShare(ctx, owner, ref)
+		if err != nil || !proto.Equal(webdavPermissions(after.GetAccessMethods()), fileEditor) {
+			t.Fatalf("File Editor readback: %v, %v", after, err)
+		}
+	})
+}
+
 // Two concurrent acceptances on separate connections: one commits and returns
 // the only changed receipt, the other changes nothing.
 func TestConcurrentAcceptanceHasOneWinner(t *testing.T) {

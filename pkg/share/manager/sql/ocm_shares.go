@@ -35,6 +35,7 @@ import (
 	"github.com/cs3org/reva/v3/pkg/appctx"
 	"github.com/cs3org/reva/v3/pkg/errtypes"
 	"github.com/cs3org/reva/v3/pkg/ocm/share"
+	"github.com/cs3org/reva/v3/pkg/permissions"
 	model "github.com/cs3org/reva/v3/pkg/share/manager/sql/model"
 	"github.com/cs3org/reva/v3/pkg/utils/cfg"
 	"github.com/google/uuid"
@@ -1060,7 +1061,7 @@ func (m *mgr) getAccessMethods(ctx context.Context, id int) ([]*ocm.AccessMethod
 	return methods, nil
 }
 
-func (m *mgr) queriesUpdatesOnShare(ctx context.Context, id *ocm.ShareId, f ...*ocm.UpdateOCMShareRequest_UpdateField) (map[string]any, []func(*gorm.DB) error, error) {
+func (m *mgr) queriesUpdatesOnShare(ctx context.Context, id *ocm.ShareId, itemType model.ItemType, f ...*ocm.UpdateOCMShareRequest_UpdateField) (map[string]any, []func(*gorm.DB) error, error) {
 	var updates map[string]any
 	var accessMethodUpdates []func(*gorm.DB) error
 
@@ -1074,10 +1075,15 @@ func (m *mgr) queriesUpdatesOnShare(ctx context.Context, id *ocm.ShareId, f ...*
 		case *ocm.UpdateOCMShareRequest_UpdateField_AccessMethods:
 			switch t := u.AccessMethods.Term.(type) {
 			case *ocm.AccessMethod_WebdavOptions:
+				p := t.WebdavOptions.GetPermissions()
+				mask := webdavPermissionsToModel(p)
+				if itemType == model.ItemTypeFile && permissions.IsExactFileEditor(p) {
+					mask = model.OcmPermissionFileEditor
+				}
 				accessMethodUpdates = append(accessMethodUpdates, func(tx *gorm.DB) error {
 					return tx.Model(&model.OcmShareProtocol{}).
 						Where("ocm_share_id = ? AND type = ?", id.OpaqueId, model.WebDAVProtocol).
-						Update("permissions", webdavPermissionsToModel(t.WebdavOptions.Permissions)).Error
+						Update("permissions", mask).Error
 				})
 			case *ocm.AccessMethod_WebappOptions:
 				accessMethodUpdates = append(accessMethodUpdates, func(tx *gorm.DB) error {
@@ -1105,7 +1111,7 @@ func (m *mgr) UpdateShare(ctx context.Context, user *userpb.User, ref *ocm.Share
 		}
 		before := matches[0]
 		id := &ocm.ShareId{OpaqueId: strconv.FormatUint(uint64(before.Id), 10)}
-		updates, accessMethodUpdates, err := m.queriesUpdatesOnShare(ctx, id, f...)
+		updates, accessMethodUpdates, err := m.queriesUpdatesOnShare(ctx, id, before.ItemType, f...)
 		if err != nil {
 			return err
 		}

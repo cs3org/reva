@@ -29,6 +29,11 @@ import (
 
 // ParseWebDAVPermissions translates one explicit WebDAV wire permission set.
 func ParseWebDAVPermissions(names []string) (*ocm.SharePermissions, error) {
+	return ParseWebDAVPermissionsForResource(ocm.SharedResourceType_SHARE_RESOURCE_TYPE_INVALID, names)
+}
+
+// ParseWebDAVPermissionsForResource translates a wire snapshot for the given resource type.
+func ParseWebDAVPermissionsForResource(resourceType ocm.SharedResourceType, names []string) (*ocm.SharePermissions, error) {
 	var read, create, update, deleteResource, reshare bool
 	for _, name := range names {
 		switch name {
@@ -50,14 +55,13 @@ func ParseWebDAVPermissions(names []string) (*ocm.SharePermissions, error) {
 			return nil, errtypes.BadRequest("invalid WebDAV permission")
 		}
 	}
-	// CS3 upload cannot distinguish creation from overwrite.
-	if create != update {
+	if !WebDAVUploadRepresentable(resourceType, create, update) {
 		return nil, errtypes.NotSupported("asymmetric WebDAV file upload permissions")
 	}
 	return &ocm.SharePermissions{
 		Permissions: &provider.ResourcePermissions{
-			GetPath:              read || deleteResource || create,
-			Stat:                 read || deleteResource || create,
+			GetPath:              read || deleteResource || create || update,
+			Stat:                 read || deleteResource || create || update,
 			ListContainer:        read,
 			InitiateFileDownload: read,
 			InitiateFileUpload:   update,
@@ -67,6 +71,12 @@ func ParseWebDAVPermissions(names []string) (*ocm.SharePermissions, error) {
 		},
 		Reshare: reshare,
 	}, nil
+}
+
+// WebDAVUploadRepresentable distinguishes overwriting a single shared file
+// from folder upload, which cannot separate creating from overwriting children.
+func WebDAVUploadRepresentable(resourceType ocm.SharedResourceType, create, update bool) bool {
+	return create == update || resourceType == ocm.SharedResourceType_SHARE_RESOURCE_TYPE_FILE && update
 }
 
 // WebDAVPermissionNames serializes WebDAV rights without promoting a subset to write.

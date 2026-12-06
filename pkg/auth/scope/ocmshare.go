@@ -34,6 +34,7 @@ import (
 	registry "github.com/cs3org/go-cs3apis/cs3/storage/registry/v1beta1"
 	types "github.com/cs3org/go-cs3apis/cs3/types/v1beta1"
 	"github.com/cs3org/reva/v3/pkg/auth/scope/ocmshare"
+	"github.com/cs3org/reva/v3/pkg/permissions"
 	"github.com/cs3org/reva/v3/pkg/utils"
 	"github.com/rs/zerolog"
 )
@@ -46,6 +47,10 @@ func ocmShareScope(_ context.Context, scope *authpb.Scope, resource any, _ *zero
 	var share ocmv1beta1.Share
 	if err := utils.UnmarshalJSONToProtoV1(scope.Resource.Value, &share); err != nil {
 		return false, err
+	}
+
+	if !OCMSharePermitsOperation(&share, resource) {
+		return false, nil
 	}
 
 	switch v := resource.(type) {
@@ -104,6 +109,20 @@ func ocmShareScope(_ context.Context, scope *authpb.Scope, resource any, _ *zero
 		return checkDAVOCMPath(v, &share), nil
 	}
 	return false, nil
+}
+
+// OCMSharePermitsOperation applies File Editor's restrictions before direct
+// or expanded scope checks. The coarse editor role alone cannot express them.
+func OCMSharePermitsOperation(share *ocmv1beta1.Share, request any) bool {
+	switch request.(type) {
+	case *provider.CreateContainerRequest, *provider.TouchFileRequest, *provider.DeleteRequest, *provider.MoveRequest:
+		for _, method := range share.GetAccessMethods() {
+			if webdav := method.GetWebdavOptions(); webdav != nil {
+				return !permissions.IsExactFileEditor(webdav.GetPermissions())
+			}
+		}
+	}
+	return true
 }
 
 // checkStorageRefForOCMShare reports whether ref refers to a resource inside this OCM share.

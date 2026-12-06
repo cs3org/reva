@@ -80,11 +80,16 @@ func resourceTypeName(t ocm.SharedResourceType) string {
 }
 
 // projectWebDAVPermissions returns nil when the snapshot cannot be sent.
-func projectWebDAVPermissions(snapshot *provider.ResourcePermissions) []string {
+func projectWebDAVPermissions(snapshot *provider.ResourcePermissions, resourceType ocm.SharedResourceType) []string {
 	if snapshot == nil {
 		return nil
 	}
 	names := share.WebDAVPermissionNames(snapshot, snapshot.GetAddGrant())
+	// A file upload overwrites the single shared resource. The folder
+	// decoder's create/update pairing does not apply to File Editor.
+	if resourceType == ocm.SharedResourceType_SHARE_RESOURCE_TYPE_FILE && permissions.IsExactFileEditor(snapshot) {
+		return names
+	}
 	decoded, err := share.ParseWebDAVPermissions(names)
 	if err != nil || !share.SameWebDAVOperations(snapshot, decoded.GetPermissions()) ||
 		snapshot.GetAddGrant() != decoded.GetReshare() {
@@ -104,11 +109,11 @@ func projectWebDAVPermissions(snapshot *provider.ResourcePermissions) []string {
 	return names
 }
 
-func changedWebDAVPermissionNames(sh *ocm.Share, fields []*ocm.UpdateOCMShareRequest_UpdateField) []string {
+func changedWebDAVPermissionNames(sh *ocm.Share, fields []*ocm.UpdateOCMShareRequest_UpdateField, resourceType ocm.SharedResourceType) []string {
 	var requested []string
 	for _, field := range slices.Backward(fields) {
 		if options := field.GetAccessMethods().GetWebdavOptions(); options != nil {
-			requested = projectWebDAVPermissions(options.GetPermissions())
+			requested = projectWebDAVPermissions(options.GetPermissions(), resourceType)
 			if requested == nil {
 				return nil
 			}
@@ -117,7 +122,7 @@ func changedWebDAVPermissionNames(sh *ocm.Share, fields []*ocm.UpdateOCMShareReq
 	}
 	for _, method := range sh.GetAccessMethods() {
 		if snapshot := method.GetWebdavOptions().GetPermissions(); snapshot != nil {
-			committed := projectWebDAVPermissions(snapshot)
+			committed := projectWebDAVPermissions(snapshot, resourceType)
 			// Legacy storage can broaden a granular update to a full role.
 			if requested != nil && !slices.Equal(requested, committed) {
 				return nil
@@ -167,7 +172,7 @@ func (s *service) notifyPermissionChange(ctx context.Context, update *share.Shar
 	var perms []string
 	var stillCurrent func(context.Context) bool
 	if update.WebDAVPermissionsChanged {
-		perms = changedWebDAVPermissionNames(sh, fields)
+		perms = changedWebDAVPermissionNames(sh, fields, update.ResourceType)
 	}
 	if perms != nil {
 		ref := &ocm.ShareReference{Spec: &ocm.ShareReference_Id{Id: sh.GetId()}}
@@ -176,7 +181,7 @@ func (s *service) notifyPermissionChange(ctx context.Context, update *share.Shar
 			if err != nil || current.GetGrantee().GetUserId().GetIdp() != domain {
 				return false
 			}
-			names := changedWebDAVPermissionNames(current, nil)
+			names := changedWebDAVPermissionNames(current, nil, update.ResourceType)
 			return names != nil && slices.Equal(names, perms)
 		}
 	}
