@@ -94,7 +94,32 @@ func TestActiveWebDAVPermissionEffects(t *testing.T) {
 						t.Fatal("unrepresentable typed snapshot changed the grant")
 					}
 				}
+				updateOnly := &ocm.SharePermissions{Permissions: &provider.ResourcePermissions{
+					GetPath: true, Stat: true, ListContainer: true, InitiateFileDownload: true, InitiateFileUpload: true,
+				}}
+				createOnly := &ocm.SharePermissions{Permissions: &provider.ResourcePermissions{
+					GetPath: true, Stat: true, ListContainer: true, InitiateFileDownload: true, CreateContainer: true,
+				}}
+				for _, asymmetric := range []*ocm.SharePermissions{updateOnly, createOnly} {
+					if resourceType == file && asymmetric == updateOnly {
+						continue
+					}
+					receipt, err := m.ChangeReceivedWebDAVPermissions(ctx, selector, asymmetric)
+					if receipt != nil || !errors.As(err, &unsupported) || !proto.Equal(before, read()) {
+						t.Fatalf("asymmetric snapshot changed grant: %v receipt=%v err=%v", asymmetric, receipt, err)
+					}
+				}
+
 				check(written)
+				if resourceType == file {
+					check(updateOnly)
+				} else {
+					paired, err := share.ParseWebDAVPermissions([]string{"read", "create", "update"})
+					if err != nil {
+						t.Fatal(err)
+					}
+					check(paired)
+				}
 				check(narrow)
 				check(&ocm.SharePermissions{})
 				if _, err := m.WithdrawReceivedGrant(ctx, selector); err != nil {

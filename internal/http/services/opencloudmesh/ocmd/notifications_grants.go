@@ -84,7 +84,7 @@ func handleGrantNotification(ctx context.Context, n *Notification) error {
 	case NotificationShareChangePermission:
 		var permissions *provider.ResourcePermissions
 		if n.File.Permissions != nil {
-			snapshot, err := share.ParseWebDAVPermissions(n.File.Permissions)
+			snapshot, err := share.ParseWebDAVPermissionsForResource(kind, n.File.Permissions)
 			if err != nil {
 				return err
 			}

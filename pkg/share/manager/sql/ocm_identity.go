@@ -399,9 +399,6 @@ func (m *mgr) ChangeReceivedWebDAVPermissions(ctx context.Context, grant *share.
 		return nil, share.ErrInvalidGrantIdentity
 	}
 	p := snapshot.GetPermissions()
-	if p.GetCreateContainer() != p.GetInitiateFileUpload() {
-		return nil, errtypes.NotSupported("asymmetric WebDAV file upload permissions")
-	}
 	mask := exactWebDAVMask(p, snapshot.GetReshare())
 	if p == nil {
 		snapshot = proto.CloneOf(snapshot)
@@ -444,14 +441,20 @@ func (m *mgr) updateReceivedGrantPermissions(ctx context.Context, grant *share.G
 				if row.RecipientType != model.OcmShareTypeUser || len(projection.protocols) != 1 {
 					return errtypes.NotSupported("permission change requires an unambiguous user WebDAV grant")
 				}
+				requested := receivedWebDAVPermissions(*webdav)
+				p := requested.GetPermissions()
+				kind := convertToCS3SharedResourceType(row.ItemType)
+				if !share.WebDAVUploadRepresentable(kind, p.GetCreateContainer(), p.GetInitiateFileUpload()) {
+					return errtypes.NotSupported("asymmetric WebDAV file upload permissions")
+				}
 				// Preserve native role rights only when the notification
 				// repeats the role's complete canonical wire snapshot.
 				stored := projection.protocols[0].Permissions
 				if stored&model.OcmPermissionExactWebDAV == 0 {
 					role := webdavPermissionsFromModel(stored)
 					names := share.WebDAVPermissionNames(role, role.GetAddGrant())
-					canonical, err := share.ParseWebDAVPermissions(names)
-					if err == nil && proto.Equal(canonical, receivedWebDAVPermissions(*webdav)) {
+					canonical, err := share.ParseWebDAVPermissionsForResource(kind, names)
+					if err == nil && proto.Equal(canonical, requested) {
 						expected = append(expected, projection)
 						continue
 					}

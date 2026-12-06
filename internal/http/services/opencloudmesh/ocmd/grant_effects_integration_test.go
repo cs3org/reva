@@ -485,6 +485,16 @@ func TestSignedCreateAndGrantEffects(t *testing.T) {
 	notify("file", "user", `,"permissions":["read","write"]`, http.StatusCreated)
 	require.True(t, proto.Equal(initial, protocol()), "an unchanged or unsupported notice modified the grant")
 
+	overwrite := &ocm.SharePermissions{Permissions: &provider.ResourcePermissions{
+		GetPath: true, Stat: true, ListContainer: true, InitiateFileDownload: true, InitiateFileUpload: true,
+	}}
+	for range 2 {
+		notify("file", "user", `,"permissions":["read","update"]`, http.StatusCreated)
+		got := protocol()
+		require.True(t, proto.Equal(overwrite, got.GetPermissions()), "file overwrite snapshot %v", got.GetPermissions())
+		require.Equal(t, initial.GetSharedSecret(), got.GetSharedSecret())
+	}
+
 	for _, tc := range []struct {
 		member string
 		want   []string
