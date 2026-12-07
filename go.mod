@@ -11,7 +11,7 @@ require (
 	github.com/ceph/go-ceph v0.42.1
 	github.com/cern-eos/go-eosgrpc v0.0.0-20251208134355-97fba509448d
 	github.com/cheggaaa/pb v1.0.29
-	github.com/coreos/go-oidc/v3 v3.21.0
+	github.com/coreos/go-oidc/v3 v3.22.0
 	github.com/creasty/defaults v1.11.0
 	github.com/cs3org/go-cs3apis v0.0.0-20261117082545-c5d786421d26
 	github.com/dgraph-io/ristretto v0.2.0
