@@ -54,6 +54,11 @@ func (s *svc) CreateShare(ctx context.Context, req *collaboration.CreateShareReq
 	if s.isSharedFolder(ctx, req.ResourceInfo.GetPath()) {
 		return nil, errtypes.AlreadyExists("gateway: can't share the share folder itself")
 	}
+	if isExpired(req.Grant.GetExpiration()) {
+		return &collaboration.CreateShareResponse{
+			Status: status.NewInvalid(ctx, "expiration date is in the past"),
+		}, nil
+	}
 
 	log := appctx.GetLogger(ctx)
 
@@ -390,6 +395,13 @@ func (s *svc) ListExistingShares(ctx context.Context, req *collaboration.ListSha
 }
 
 func (s *svc) UpdateShare(ctx context.Context, req *collaboration.UpdateShareRequest) (*collaboration.UpdateShareResponse, error) {
+	_, isExpUpdate := req.Field.GetField().(*collaboration.UpdateShareRequest_UpdateField_Expiration)
+	if isExpUpdate && isExpired(req.Field.GetExpiration()) {
+		return &collaboration.UpdateShareResponse{
+			Status: status.NewInvalid(ctx, "expiration date is in the past"),
+		}, nil
+	}
+
 	c, err := service.UserShareProvider(ctx)
 	if err != nil {
 		err = errors.Wrap(err, "gateway: error calling GetUserShareProviderClient")
@@ -421,20 +433,17 @@ func (s *svc) UpdateShare(ctx context.Context, req *collaboration.UpdateShareReq
 	}
 
 	_, isPermUpdate := req.Field.GetField().(*collaboration.UpdateShareRequest_UpdateField_Permissions)
-	_, isExpUpdate := req.Field.GetField().(*collaboration.UpdateShareRequest_UpdateField_Expiration)
 	wasExpired := isExpired(currentShare.Expiration)
-	willBeExpired := isExpUpdate && isExpired(req.Field.GetExpiration())
 
 	// An expired share has no storage grant: a permission update on it only changes the db,
 	// and the grant comes back (through the hierarchy check) when the expiration moves to the future.
-	regrant := (isPermUpdate && !wasExpired) || (isExpUpdate && wasExpired && !willBeExpired)
-	revoke := isExpUpdate && !wasExpired && willBeExpired
+	regrant := (isPermUpdate && !wasExpired) || (isExpUpdate && wasExpired)
 	newPerms := currentShare.Permissions.Permissions
 	if isPermUpdate {
 		newPerms = req.Field.GetPermissions().GetPermissions()
 	}
 
-	if (regrant || revoke) && currentShare.ResourceId.SpaceId == "" {
+	if regrant && currentShare.ResourceId.SpaceId == "" {
 		if stat, statErr := s.Stat(ctx, &provider.StatRequest{Ref: &provider.Reference{ResourceId: currentShare.ResourceId}}); statErr == nil && stat.Status.Code == rpc.Code_CODE_OK && stat.Info.Id.SpaceId != "" {
 			currentShare.ResourceId.SpaceId = stat.Info.Id.SpaceId
 			appctx.GetLogger(ctx).Debug().Str("spaceId", currentShare.ResourceId.SpaceId).Msg("sharehierarchy: populated missing spaceId for UpdateShare via stat")
@@ -480,15 +489,6 @@ func (s *svc) UpdateShare(ctx context.Context, req *collaboration.UpdateShareReq
 		}
 		toDelete = sharehierarchy.Shares(result.ToDelete)
 		toReapply = sharehierarchy.Shares(result.ToReapply)
-	}
-
-	if revoke && s.c.CommitShareToStorageGrant {
-		if revokeStatus, err := s.revokeGrant(ctx, c, currentShare); err != nil || revokeStatus.Code != rpc.Code_CODE_OK {
-			if err != nil {
-				return nil, err
-			}
-			return &collaboration.UpdateShareResponse{Status: revokeStatus}, nil
-		}
 	}
 
 	if regrant && s.c.CommitShareToStorageGrant {
