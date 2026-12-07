@@ -1610,7 +1610,7 @@ func (fs *cephmountfs) TouchFile(ctx context.Context, ref *provider.Reference) e
 	return nil
 }
 
-func (fs *cephmountfs) EmptyRecycle(ctx context.Context) error {
+func (fs *cephmountfs) EmptyRecycle(ctx context.Context, basePath string) error {
 	return errtypes.NotSupported("unimplemented")
 }
 

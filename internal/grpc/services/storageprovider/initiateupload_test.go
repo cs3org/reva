@@ -70,7 +70,9 @@ func (noopFS) RestoreRecycleItem(ctx context.Context, basePath, key, relativePat
 func (noopFS) PurgeRecycleItem(ctx context.Context, basePath, key, relativePath string) error {
 	return errtypes.NotSupported("noop")
 }
-func (noopFS) EmptyRecycle(ctx context.Context) error { return errtypes.NotSupported("noop") }
+func (noopFS) EmptyRecycle(ctx context.Context, basePath string) error {
+	return errtypes.NotSupported("noop")
+}
 func (noopFS) GetPathByID(ctx context.Context, id *provider.ResourceId) (string, error) {
 	return "", errtypes.NotSupported("noop")
 }
