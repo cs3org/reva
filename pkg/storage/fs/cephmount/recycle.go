@@ -661,6 +661,30 @@ func (fs *cephmountfs) PurgeRecycleItem(ctx context.Context, basePath, key, rela
 	return nil
 }
 
+// EmptyRecycle removes all items from the bin of the space at basePath. It needs
+// the same access as a purge. The bin folder stays, as the deletes expect it.
+func (fs *cephmountfs) EmptyRecycle(ctx context.Context, basePath string) error {
+	fs.logOperation(ctx, "EmptyRecycle", basePath)
+
+	_, bin, err := fs.spaceRecycle(ctx, basePath, unix.W_OK|unix.X_OK)
+	if err != nil {
+		return err
+	}
+	entries, err := iofs.ReadDir(fs.rootFS.FS(), bin)
+	if errors.Is(err, iofs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return errors.Wrap(err, "cephmount: failed to read the recycle bin")
+	}
+	for _, e := range entries {
+		if err := fs.rootFS.RemoveAll(filepath.Join(bin, e.Name())); err != nil {
+			return errors.Wrap(err, "cephmount: failed to empty the recycle bin of "+basePath)
+		}
+	}
+	return nil
+}
+
 // recycleRestore keeps what one restore did. An older copy of an item that the
 // same restore put back stays in the bin, and is not a collision.
 type recycleRestore struct {

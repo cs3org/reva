@@ -1610,10 +1610,6 @@ func (fs *cephmountfs) TouchFile(ctx context.Context, ref *provider.Reference) e
 	return nil
 }
 
-func (fs *cephmountfs) EmptyRecycle(ctx context.Context, basePath string) error {
-	return errtypes.NotSupported("unimplemented")
-}
-
 func (fs *cephmountfs) CreateStorageSpace(ctx context.Context, req *provider.CreateStorageSpaceRequest) (r *provider.CreateStorageSpaceResponse, err error) {
 	return nil, errtypes.NotSupported("unimplemented")
 }

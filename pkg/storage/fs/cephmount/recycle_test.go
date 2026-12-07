@@ -602,6 +602,40 @@ func TestRecycleReaderCannotPurge(t *testing.T) {
 	assert.FileExists(t, filepath.Join(day, "x.txt"), "the item stays in the bin")
 }
 
+func TestEmptyRecycleEmptiesOnlyTheBinOfTheSpace(t *testing.T) {
+	fs, ctx, _ := newRecycleTestFS(t, 1)
+	for _, p := range []string{"proj/f.txt", "proj/a/g.txt", "other/h.txt"} {
+		writeTestFile(t, filepath.Join(fs.chrootDir, p), "deleted")
+		require.NoError(t, fs.Delete(ctx, &provider.Reference{Path: "/" + p}))
+	}
+
+	require.NoError(t, fs.EmptyRecycle(ctx, "/proj"))
+
+	items, err := fs.ListRecycle(ctx, "/proj", "", "", nil, nil)
+	require.NoError(t, err)
+	assert.Empty(t, items)
+	items, err = fs.ListRecycle(ctx, "/other", "", "", nil, nil)
+	require.NoError(t, err)
+	assert.Len(t, items, 1, "the bin of another space stays")
+	assert.NoError(t, fs.EmptyRecycle(ctx, "/proj"), "an empty bin is no error")
+}
+
+func TestRecycleReaderCannotEmpty(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes to a folder without write access")
+	}
+	fs, ctx, day := newRecycleTestFS(t, 1)
+	space := filepath.Join(fs.chrootDir, "proj")
+	writeTestFile(t, filepath.Join(space, "x.txt"), "deleted")
+	require.NoError(t, fs.Delete(ctx, &provider.Reference{Path: "/proj/x.txt"}))
+	require.NoError(t, os.Chmod(space, 0o555))
+	t.Cleanup(func() { _ = os.Chmod(space, 0o755) })
+
+	err := fs.EmptyRecycle(ctx, "/proj")
+	assert.IsType(t, errtypes.PermissionDenied(""), err)
+	assert.FileExists(t, filepath.Join(day, "x.txt"), "the item stays in the bin")
+}
+
 func TestListRecycleRootAsTheStorageProviderGivesIt(t *testing.T) {
 	fs, ctx, _ := newRecycleTestFS(t, 1)
 	writeTestFile(t, filepath.Join(fs.chrootDir, "proj", "file.txt"), "deleted")
