@@ -3,10 +3,10 @@ publiccodeYmlVersion: "0.8"
 name: CERNBox
 url: "https://github.com/cs3org/reva"
 landingURL: "https://cernbox.web.cern.ch"
+logo: docs/static/logo.svg
 # softwareVersion and releaseDate are updated automatically
 softwareVersion: "3.16.0"
 releaseDate: "2026-11-30"
-logo: docs/static/logo.svg
 
 platforms:
   - linux
@@ -25,15 +25,17 @@ description:
   en:
     shortDescription: >-
       CERNBox is the CERN cloud storage. Used by the CERN community world-wide,
-      it supports storage systems such as [EOS](https://eos.web.cern.ch), CephFS,
-      and local filesystems.
-      Its main engine is [Reva](https://reva.link), an interoperability platform
-      that connects web, mobile and desktop sync clients to the storage systems.
-    longDescription: >
-      CERNBox includes multiple components and interfaces, among which Reva is
-      the backend, architected as a set of microservices written in Go.
-      Reva connects high-level clients (web, desktop and mobile) to the storage
-      below them ([EOS](https://eos.web.cern.ch), CephFS and local file systems).
+      it supports multiple storage systems. Its main engine is Reva, which connects
+      web, apps, mobile and desktop sync clients to the storage.
+    longDescription: |
+      With 8'000 daily active users and over 5 billion files, CERNBox is one of
+      the most used platforms at CERN for our daily work.
+
+      CERNBox includes multiple components and interfaces, among which [Reva](https://reva.link)
+      is the backend engine, architected as a set of microservices written in Go.
+      Reva connects high-level clients (web, apps, desktop and mobile) to the
+      underlying storage systems, including [EOS](https://eos.web.cern.ch), CephFS
+      and local file systems.
 
       Reva exports well-known protocols, such as WebDAV and the Graph API, so
       that existing clients can use it right away. It also exports a gRPC API,
