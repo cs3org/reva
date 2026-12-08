@@ -40,6 +40,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// The default of recycle_dir.
+const recycleDir = ".recycle"
+
 // newRecycleTestFS also returns today's folder in the recycle bin of the space "proj".
 func newRecycleTestFS(t *testing.T, spaceDepth int) (*cephmountfs, context.Context, string) {
 	t.Helper()
@@ -324,6 +327,49 @@ func TestRecycleBinIsInTheSpaceByDefault(t *testing.T) {
 	today := time.Now().UTC().Format(recycleKeyDay)
 	require.NoError(t, fs.RestoreRecycleItem(ctx, "/c/proj", today, "/x.txt", nil, false))
 	assert.Equal(t, "deleted", readTestFile(t, filepath.Join(fs.chrootDir, "c", "proj", "x.txt")))
+}
+
+func TestRecycleDirNamesTheBin(t *testing.T) {
+	tempDir, cleanup := GetTestDir(t, "recycle-dir")
+	t.Cleanup(cleanup)
+	ctx := appctx.ContextSetUser(ContextWithTestLogger(t), GetCurrentTestUser(t))
+	fs := CreateCephMountFSForTesting(t, ctx, map[string]any{
+		"testing_allow_local_mode": true,
+		"enable_recycle":           true,
+		"space_depth":              1,
+		"recycle_dir":              ".trash",
+	}, "/volumes/_nogroup/test", tempDir)
+	writeTestFile(t, filepath.Join(fs.chrootDir, "proj", "x.txt"), "deleted")
+	writeTestFile(t, filepath.Join(fs.chrootDir, "proj", recycleDir, "kept.txt"), "kept")
+	require.NoError(t, fs.Delete(ctx, &provider.Reference{Path: "/proj/x.txt"}))
+
+	day := filepath.Join(fs.chrootDir, "proj", ".trash", time.Now().UTC().Format(recycleDayDirs))
+	assert.Equal(t, "deleted", readTestFile(t, filepath.Join(day, "x.txt")))
+
+	space, err := fs.ListFolder(ctx, &provider.Reference{Path: "/proj"}, nil)
+	require.NoError(t, err)
+	require.Len(t, space, 1, "the bin is hidden")
+	assert.Equal(t, recycleDir, space[0].Name, "a folder with the default name is ordinary")
+	items, err := fs.ListRecycle(ctx, "/proj", "", "", nil, nil)
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	assert.Equal(t, "/proj/x.txt", items[0].Ref.Path)
+}
+
+func TestRecycleDirMustBeAFolderName(t *testing.T) {
+	tempDir, cleanup := GetTestDir(t, "recycle-dir-invalid")
+	t.Cleanup(cleanup)
+	t.Setenv("CEPHMOUNT_TEST_CHROOT_DIR", tempDir)
+
+	for _, name := range []string{"a/b", "/", ".", ".."} {
+		_, err := New(ContextWithTestLogger(t), map[string]any{
+			"testing_allow_local_mode": true,
+			"enable_recycle":           true,
+			"space_depth":              1,
+			"recycle_dir":              name,
+		})
+		assert.ErrorContains(t, err, "recycle_dir", name)
+	}
 }
 
 func TestRecycleLevelBelowTheSpaceOrAboveTheMountIsRejected(t *testing.T) {

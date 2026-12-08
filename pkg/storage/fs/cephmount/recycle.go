@@ -43,8 +43,6 @@ import (
 )
 
 const (
-	// The folder of the recycle bins, RecycleLevel folders above the space roots.
-	recycleDir = ".recycle"
 	// Everyone can move items in, but only root can list them.
 	recycleDirPerms = 0o753
 	// The day folders below the recycle bin of a space, in UTC.
@@ -59,7 +57,7 @@ const (
 func (fs *cephmountfs) recycleBin(spaceRoot string) string {
 	parts := strings.Split(spaceRoot, string(filepath.Separator))
 	depth := max(fs.conf.SpaceDepth-fs.conf.RecycleLevel, 0)
-	return filepath.Join(filepath.Join(parts[:depth]...), recycleDir, filepath.Join(parts[depth:]...))
+	return filepath.Join(filepath.Join(parts[:depth]...), fs.conf.RecycleDir, filepath.Join(parts[depth:]...))
 }
 
 // inRecycle reports whether a chroot-relative path is in a recycle bin, which is
@@ -67,7 +65,7 @@ func (fs *cephmountfs) recycleBin(spaceRoot string) string {
 func (fs *cephmountfs) inRecycle(chrootPath string) bool {
 	parts := strings.Split(chrootPath, string(filepath.Separator))
 	depth := max(fs.conf.SpaceDepth-fs.conf.RecycleLevel, 0)
-	return len(parts) > depth && parts[depth] == recycleDir
+	return len(parts) > depth && parts[depth] == fs.conf.RecycleDir
 }
 
 // moveToRecycle moves path to the recycle bin of its space, in YYYY/MM/DD/<path in the space>.

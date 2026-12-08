@@ -119,6 +119,9 @@ func New(ctx context.Context, m map[string]any) (storage.FS, error) {
 	if o.EnableRecycle && (o.RecycleLevel < 0 || o.RecycleLevel > max(o.SpaceDepth, 1)) {
 		return nil, errors.Errorf("cephmount: recycle_level must be between 0 and space_depth, got %d", o.RecycleLevel)
 	}
+	if o.EnableRecycle && (strings.Contains(o.RecycleDir, "/") || o.RecycleDir == "." || o.RecycleDir == "..") {
+		return nil, errors.Errorf("cephmount: recycle_dir must be a folder name, got %q", o.RecycleDir)
+	}
 
 	log := appctx.GetLogger(ctx)
 
