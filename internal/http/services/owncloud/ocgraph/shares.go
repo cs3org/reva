@@ -223,7 +223,6 @@ func (s *svc) createOCMShare(ctx context.Context, gw gateway.GatewayAPIClient, r
 			share.NewWebappAccessMethod(perm, share.DefaultWebappRequirements),
 		},
 	})
-
 	if err != nil {
 		return nil, err
 	}
@@ -617,37 +616,73 @@ func (s *svc) getSharedByMe(w http.ResponseWriter, r *http.Request) {
 		handleCustomError(ctx, errors.New("external accounts do not have permission to share"), http.StatusUnauthorized, w)
 	}
 
-	shares, err := gw.ListExistingShares(ctx, &collaboration.ListSharesRequest{
-		Filters: []*collaboration.Filter{
-			{
-				Type: collaboration.Filter_TYPE_CREATOR,
-				Term: &collaboration.Filter_Creator{
-					Creator: user.Id,
-				},
+	spaceID := r.URL.Query().Get("spaceId")
+
+	filters := []*collaboration.Filter{
+		{
+			Type: collaboration.Filter_TYPE_CREATOR,
+			Term: &collaboration.Filter_Creator{
+				Creator: user.Id,
 			},
 		},
+	}
+	linkFilters := []*link.ListPublicSharesRequest_Filter{
+		{
+			Type: link.ListPublicSharesRequest_Filter_TYPE_CREATOR,
+			Term: &link.ListPublicSharesRequest_Filter_Creator{
+				Creator: user.Id,
+			},
+		},
+	}
+
+	if spaceID != "" {
+		_, id, ok := strings.Cut(spaceID, "$")
+		if !ok {
+			handleBadRequest(ctx, errors.New("invalid spaceId: expected <storage_id>$<space_id>"), w)
+			return
+		}
+
+		filters = []*collaboration.Filter{
+			{
+				Type: collaboration.Filter_TYPE_SPACE_ID,
+				Term: &collaboration.Filter_SpaceId{SpaceId: id},
+			},
+		}
+		linkFilters = []*link.ListPublicSharesRequest_Filter{
+			{
+				Type: link.ListPublicSharesRequest_Filter_TYPE_SPACE_ID,
+				Term: &link.ListPublicSharesRequest_Filter_SpaceId{SpaceId: id},
+			},
+		}
+	}
+
+	shares, err := gw.ListExistingShares(ctx, &collaboration.ListSharesRequest{
+		Filters: filters,
 	})
 	if err != nil {
 		handleError(ctx, err, w)
+		return
+	}
+	if shares.Status.Code != rpc.Code_CODE_OK {
+		handleRpcStatus(ctx, shares.Status, "ocgraph: failed to perform ListExistingShares", w)
 		return
 	}
 
 	publicShares, err := gw.ListExistingPublicShares(ctx, &link.ListPublicSharesRequest{
-		Filters: []*link.ListPublicSharesRequest_Filter{
-			{
-				Type: link.ListPublicSharesRequest_Filter_TYPE_CREATOR,
-				Term: &link.ListPublicSharesRequest_Filter_Creator{
-					Creator: user.Id,
-				},
-			},
-		},
+		Filters: linkFilters,
 	})
 	if err != nil {
 		handleError(ctx, err, w)
 		return
 	}
+	if publicShares.Status.Code != rpc.Code_CODE_OK {
+		handleRpcStatus(ctx, publicShares.Status, "ocgraph: failed to perform ListExistingPublicShares", w)
+		return
+	}
+
 	var OCMShares *gateway.ListExistingOCMSharesResponse
-	if s.c.OCMEnabled && !utils.IsExternalUser(user) {
+	// spaceID needs to be checked since the OCM shares API do not have the space filter
+	if s.c.OCMEnabled && !utils.IsExternalUser(user) && spaceID == "" {
 		// include ocm shares in the response
 		OCMShares, err = gw.ListExistingOCMShares(ctx, &ocm.ListOCMSharesRequest{
 			Filters: []*ocm.ListOCMSharesRequest_Filter{

@@ -279,6 +279,7 @@ func (s *svc) ListShares(ctx context.Context, req *collaboration.ListSharesReque
 
 	// Without a resource or an own creator filter, the query would return the shares of the whole instance.
 	var byResource, byMe, byOthers bool
+	var spaceIDs []string
 	for _, f := range req.GetFilters() {
 		switch f.GetType() {
 		case collaboration.Filter_TYPE_RESOURCE_ID:
@@ -289,12 +290,21 @@ func (s *svc) ListShares(ctx context.Context, req *collaboration.ListSharesReque
 			} else {
 				byOthers = true
 			}
+		case collaboration.Filter_TYPE_SPACE_ID:
+			spaceIDs = append(spaceIDs, f.GetSpaceId())
 		}
 	}
 	if !byResource && (!byMe || byOthers) {
-		return &collaboration.ListSharesResponse{
-			Status: status.NewInvalidArg(ctx, "a resource filter or a creator filter for the user is required"),
-		}, nil
+		if len(spaceIDs) == 0 {
+			return &collaboration.ListSharesResponse{
+				Status: status.NewInvalidArg(ctx, "a resource filter, a creator filter for the user or a space filter is required"),
+			}, nil
+		}
+		for _, id := range spaceIDs {
+			if st := s.checkSpaceManager(ctx, user, id); st != nil {
+				return &collaboration.ListSharesResponse{Status: st}, nil
+			}
+		}
 	}
 
 	c, err := service.UserShareProvider(ctx)
@@ -324,6 +334,12 @@ func (s *svc) ListExistingShares(ctx context.Context, req *collaboration.ListSha
 		err := errors.Wrap(err, "gateway: error calling ListExistingShares")
 		return &gateway.ListExistingSharesResponse{
 			Status: status.NewInternal(ctx, err, "error listing shares"),
+		}, nil
+	}
+
+	if shares.Status.Code != rpc.Code_CODE_OK {
+		return &gateway.ListExistingSharesResponse{
+			Status: shares.Status,
 		}, nil
 	}
 
