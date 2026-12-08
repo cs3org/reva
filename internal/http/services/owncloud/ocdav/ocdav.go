@@ -44,6 +44,7 @@ import (
 	"github.com/cs3org/reva/v3/pkg/rhttp/global"
 	"github.com/cs3org/reva/v3/pkg/rhttp/ratelimit"
 	"github.com/cs3org/reva/v3/pkg/rhttp/router"
+	"github.com/cs3org/reva/v3/pkg/rversion"
 	"github.com/cs3org/reva/v3/pkg/service"
 	"github.com/cs3org/reva/v3/pkg/sharedconf"
 	"github.com/cs3org/reva/v3/pkg/utils/cfg"
@@ -129,6 +130,10 @@ type Config struct {
 	PublicLinkDownload           *ConfigPublicLinkDownload `mapstructure:"publiclink_download"`
 	DisabledOpenInAppPaths       []string                  `mapstructure:"disabled_open_in_app_paths"`
 	MyOfficeFilesAllowedProjects []string                  `mapstructure:"my_office_files_projects"`
+	// Version and VersionString are the server version in status.php, for example "35.0.3.0" and "35.0.3".
+	// Clients compare them to the Nextcloud and ownCloud server versions. The default is the reva build version.
+	Version       string `mapstructure:"version"`
+	VersionString string `mapstructure:"version_string"`
 	// RateLimit guards the unauthenticated routes (see Unprotected) except
 	// OCM WebDAV: public links, whose password is checked on every request,
 	// legacy links and status. Browsers and sync clients hit them during
@@ -154,6 +159,14 @@ func (c *Config) ApplyDefaults() {
 
 	if len(c.MyOfficeFilesAllowedProjects) == 0 {
 		c.MyOfficeFilesAllowedProjects = []string{"cernbox"}
+	}
+
+	major, minor, micro := rversion.Semver()
+	if c.VersionString == "" {
+		c.VersionString = fmt.Sprintf("%d.%d.%d", major, minor, micro)
+	}
+	if c.Version == "" {
+		c.Version = fmt.Sprintf("%d.%d.%d.0", major, minor, micro)
 	}
 
 	c.RateLimit.ApplyDefaultsWith(defaultUnauthRateLimit, defaultUnauthRateLimitBurst)

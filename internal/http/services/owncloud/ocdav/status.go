@@ -32,8 +32,8 @@ func (s *svc) doStatus(w http.ResponseWriter, r *http.Request) {
 		Installed:      true,
 		Maintenance:    false,
 		NeedsDBUpgrade: false,
-		Version:        "16.0.0.0", // TODO(jfd) make build/config determined
-		VersionString:  "16.0.0",
+		Version:        s.c.Version,
+		VersionString:  s.c.VersionString,
 		Edition:        "community",
 		ProductName:    "reva",
 		Product:        "reva",
