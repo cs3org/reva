@@ -32,80 +32,84 @@ import (
 // With a retention of 92 days, the cutoff is 27 August 2026.
 var now = time.Date(2026, 11, 27, 10, 0, 0, 0, time.UTC)
 
-// newTree creates <tmp>/project with the bins of the letters a and b. Every
-// symlink in them points to a tree that looks like old day folders, so that the
-// job removes it if it follows the symlink.
+// newTree creates <tmp>/project/a with the spaces sp and lnk, each with its bin
+// in the space (recycle_level 0). Every symlink in them points to a tree that
+// looks like old day folders, so that the job removes it if it follows the
+// symlink.
 func newTree(t *testing.T) (tmp, bin string) {
 	tmp = t.TempDir()
 	outside := filepath.Join(tmp, "outside")
-	bin = filepath.Join(tmp, "project", "a", ".recycle")
+	bin = filepath.Join(tmp, "project", "a", "sp", ".recycle")
 	for _, dir := range []string{
 		filepath.Join(outside, "2020", "01", "01"),
-		filepath.Join(bin, "sp", "2025", "12", "31", "dir"),
-		filepath.Join(bin, "sp", "2026", "07", "01"),
-		filepath.Join(bin, "sp", "2026", "08", "26", "dir"),
-		filepath.Join(bin, "sp", "2026", "08", "27"),
-		filepath.Join(bin, "sp", "2026", "11", "27"),
-		filepath.Join(bin, "sp", "other", "2020", "01", "01"),
-		filepath.Join(tmp, "project", "b"),
+		filepath.Join(bin, "2025", "12", "31", "dir"),
+		filepath.Join(bin, "2026", "07", "01"),
+		filepath.Join(bin, "2026", "08", "26", "dir"),
+		filepath.Join(bin, "2026", "08", "27"),
+		filepath.Join(bin, "2026", "11", "27"),
+		filepath.Join(bin, "other", "2020", "01", "01"),
+		filepath.Join(tmp, "project", "a", "lnk"),
 	} {
 		require.NoError(t, os.MkdirAll(dir, 0o755))
 	}
 	for _, file := range []string{
 		filepath.Join(outside, "2020", "01", "01", "keep"),
-		filepath.Join(bin, "sp", "2025", "12", "31", "dir", "file"),
-		filepath.Join(bin, "sp", "2026", "08", "26", "dir", "file"),
-		filepath.Join(bin, "sp", "2026", "08", "27", "file"),
+		filepath.Join(bin, "2025", "12", "31", "dir", "file"),
+		filepath.Join(bin, "2026", "08", "26", "dir", "file"),
+		filepath.Join(bin, "2026", "08", "27", "file"),
 	} {
 		require.NoError(t, os.WriteFile(file, nil, 0o644))
 	}
 	for link, target := range map[string]string{
-		filepath.Join(bin, "link"):                          outside,
-		filepath.Join(bin, "sp", "2026", "06"):              filepath.Join(outside, "2020"),
-		filepath.Join(bin, "sp", "2026", "08", "01"):        filepath.Join(outside, "2020", "01", "01"),
-		filepath.Join(bin, "sp", "2026", "08", "26", "lnk"): outside,
-		filepath.Join(tmp, "project", "b", ".recycle"):      tmp,
+		filepath.Join(bin, "2019"):                            filepath.Join(outside, "2020"),
+		filepath.Join(bin, "2026", "06"):                      filepath.Join(outside, "2020"),
+		filepath.Join(bin, "2026", "08", "01"):                filepath.Join(outside, "2020", "01", "01"),
+		filepath.Join(bin, "2026", "08", "26", "lnk"):         outside,
+		filepath.Join(tmp, "project", "a", "lnk", ".recycle"): outside,
 	} {
 		require.NoError(t, os.Symlink(target, link))
 	}
 	return tmp, bin
 }
 
-func purge(tmp string, dryRun bool) error {
-	s := &svc{conf: &config{
-		Bins:          []string{filepath.Join(tmp, "project", "*", ".recycle")},
-		RetentionDays: 92,
-		DryRun:        dryRun,
-	}}
+func purge(tmp string, uid int, dryRun bool) error {
+	s := &svc{
+		conf: &config{
+			Bins:          []string{filepath.Join(tmp, "project", "*", "*", ".recycle")},
+			RetentionDays: 92,
+			DryRun:        dryRun,
+		},
+		uid: uid,
+	}
 	return s.purge(context.Background(), now)
 }
 
 func TestPurge(t *testing.T) {
 	tmp, bin := newTree(t)
 
-	err := purge(tmp, false)
-	// the bin of b is a symlink
+	err := purge(tmp, os.Geteuid(), false)
+	// the bin of lnk is a symlink
 	require.ErrorContains(t, err, "is not a folder")
 
 	for _, removed := range []string{
-		filepath.Join(bin, "sp", "2025"),
-		filepath.Join(bin, "sp", "2026", "07"),
-		filepath.Join(bin, "sp", "2026", "08", "26"),
+		filepath.Join(bin, "2025"),
+		filepath.Join(bin, "2026", "07"),
+		filepath.Join(bin, "2026", "08", "26"),
 	} {
 		assert.NoDirExists(t, removed)
 	}
 	for _, kept := range []string{
-		filepath.Join(bin, "sp", "2026", "08", "27"),
-		filepath.Join(bin, "sp", "2026", "11", "27"),
-		filepath.Join(bin, "sp", "other", "2020", "01", "01"),
+		filepath.Join(bin, "2026", "08", "27"),
+		filepath.Join(bin, "2026", "11", "27"),
+		filepath.Join(bin, "other", "2020", "01", "01"),
 	} {
 		assert.DirExists(t, kept)
 	}
 	for _, kept := range []string{
 		filepath.Join(tmp, "outside", "2020", "01", "01", "keep"),
-		filepath.Join(bin, "link"),
-		filepath.Join(bin, "sp", "2026", "06"),
-		filepath.Join(bin, "sp", "2026", "08", "01"),
+		filepath.Join(bin, "2019"),
+		filepath.Join(bin, "2026", "06"),
+		filepath.Join(bin, "2026", "08", "01"),
 	} {
 		assert.FileExists(t, kept)
 	}
@@ -114,9 +118,19 @@ func TestPurge(t *testing.T) {
 func TestPurgeDryRun(t *testing.T) {
 	tmp, bin := newTree(t)
 
-	require.ErrorContains(t, purge(tmp, true), "is not a folder")
+	require.ErrorContains(t, purge(tmp, os.Geteuid(), true), "is not a folder")
 
-	assert.DirExists(t, filepath.Join(bin, "sp", "2025", "12", "31"))
-	assert.DirExists(t, filepath.Join(bin, "sp", "2026", "07", "01"))
-	assert.DirExists(t, filepath.Join(bin, "sp", "2026", "08", "26"))
+	assert.DirExists(t, filepath.Join(bin, "2025", "12", "31"))
+	assert.DirExists(t, filepath.Join(bin, "2026", "07", "01"))
+	assert.DirExists(t, filepath.Join(bin, "2026", "08", "26"))
+}
+
+// A user can have a folder with the name of the bin in a space.
+func TestPurgeBinOfOtherUser(t *testing.T) {
+	tmp, bin := newTree(t)
+
+	require.ErrorContains(t, purge(tmp, os.Geteuid()+1, false), "is not owned by uid")
+
+	assert.DirExists(t, filepath.Join(bin, "2025", "12", "31"))
+	assert.DirExists(t, filepath.Join(bin, "2026", "08", "26"))
 }

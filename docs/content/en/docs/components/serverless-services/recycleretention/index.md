@@ -16,27 +16,27 @@
           {
             "key": "bins",
             "type": "[]string",
-            "description": "Bins are glob patterns of the recycle bins, for example\n/mnt/doylegen01/project/*/.recycle.",
-            "source": "internal/serverless/services/recycleretention/recycleretention.go#L60"
+            "description": "Bins are glob patterns of the recycle bins of the spaces, the folders that\nhold YYYY/MM/DD. With the cephmount recycle_level 0 the bin is in the space,\nfor example /mnt/doylegen01/project/*/*/.recycle, and with 1 it is\n/mnt/doylegen01/project/*/.recycle/*.",
+            "source": "internal/serverless/services/recycleretention/recycleretention.go#L64"
           },
           {
             "key": "retention_days",
             "type": "int",
             "description": "RetentionDays is how many days a deleted item is kept at least. There is\nno default, because the job removes data.",
-            "source": "internal/serverless/services/recycleretention/recycleretention.go#L63"
+            "source": "internal/serverless/services/recycleretention/recycleretention.go#L67"
           },
           {
             "key": "schedule",
             "type": "string",
             "default": "\"@daily\"",
             "description": "Schedule is how often the job runs, for example @daily or @every 12h.",
-            "source": "internal/serverless/services/recycleretention/recycleretention.go#L65"
+            "source": "internal/serverless/services/recycleretention/recycleretention.go#L69"
           },
           {
             "key": "dry_run",
             "type": "bool",
             "description": "DryRun only logs the day folders that the job would remove.",
-            "source": "internal/serverless/services/recycleretention/recycleretention.go#L67"
+            "source": "internal/serverless/services/recycleretention/recycleretention.go#L71"
           }
         ]
       }
@@ -56,12 +56,12 @@
   "title": "recycleretention"
 }
 
-Package recycleretention removes the old items from the CephFS recycle bins of the cephmount driver and the Samba VFS module recycleplus. Both move a deleted item to \<bin>/\<space>/YYYY/MM/DD/\<path>, with the date in UTC. Nothing else removes the items, thus this service removes the day folders that are older than the retention period.
+Package recycleretention removes the old items from the CephFS recycle bins of the cephmount driver and the Samba VFS module recycleplus. Both move a deleted item to \<bin>/YYYY/MM/DD/\<path>, where \<bin> is the recycle bin of its space, with the date in UTC. Users can purge items, but nothing removes the old ones, thus this service removes the day folders that are older than the retention period.
 
 The service registers a periodic job in the jobs service of the same process. The job runs on each node that has the service, so enable it on one node only:
 
 	[serverless.services.jobs]
 
 	[serverless.services.recycleretention]
-	bins = ["/mnt/doylegen01/project/*/.recycle"]
+	bins = ["/mnt/doylegen01/project/*/*/.recycle"]
 	retention_days = 92
