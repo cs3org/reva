@@ -71,7 +71,8 @@ type PublicLinkStore interface {
 // each is decoded from its own configuration section, so one can be scheduled,
 // dry-run and logged without touching the others.
 type Config struct {
-	// Schedule is the interval the job runs on, e.g. "@daily".
+	// Schedule is when the job runs: an interval such as "@daily", or a cron
+	// expression such as "5 0 * * *".
 	Schedule string `mapstructure:"schedule"`
 	// DryRun, when set, makes the job log and report what it would do without
 	// touching the share database.
