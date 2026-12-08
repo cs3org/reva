@@ -114,6 +114,15 @@ func (e Conflict) Error() string { return "error: conflict: " + string(e) }
 // IsConflict implements the IsConflict interface.
 func (e Conflict) IsConflict() {}
 
+// PreconditionFailed is the error to use when the request is valid, but the system is not in a state to process it
+// (e.g. a user with a verified identity that has no account yet).
+type PreconditionFailed string
+
+func (e PreconditionFailed) Error() string { return "error: precondition failed: " + string(e) }
+
+// IsPreconditionFailed implements the IsPreconditionFailed interface.
+func (e PreconditionFailed) IsPreconditionFailed() {}
+
 // ChecksumMismatch is the error to use when the sent hash does not match the calculated hash.
 type ChecksumMismatch string
 
@@ -218,6 +227,12 @@ type IsInsufficientStorage interface {
 // to specify that the request conflicts with the current state of the server.
 type IsConflict interface {
 	IsConflict()
+}
+
+// IsPreconditionFailed is the interface to implement
+// to specify that the system is not in a state to process the request.
+type IsPreconditionFailed interface {
+	IsPreconditionFailed()
 }
 
 // ShareParentConflict is returned when creating a share is redundant or inconsistent
