@@ -18,9 +18,10 @@
 
 // Package recycleretention removes the old items from the CephFS recycle bins
 // of the cephmount driver and the Samba VFS module recycleplus. Both move a
-// deleted item to <bin>/<space>/YYYY/MM/DD/<path>, with the date in UTC. Nothing
-// else removes the items, thus this service removes the day folders that are
-// older than the retention period.
+// deleted item to <bin>/YYYY/MM/DD/<path>, where <bin> is the recycle bin of its
+// space, with the date in UTC. Users can purge items, but nothing removes the
+// old ones, thus this service removes the day folders that are older than the
+// retention period.
 //
 // The service registers a periodic job in the jobs service of the same process.
 // The job runs on each node that has the service, so enable it on one node only:
@@ -28,7 +29,7 @@
 //	[serverless.services.jobs]
 //
 //	[serverless.services.recycleretention]
-//	bins = ["/mnt/doylegen01/project/*/.recycle"]
+//	bins = ["/mnt/doylegen01/project/*/*/.recycle"]
 //	retention_days = 92
 package recycleretention
 
@@ -40,6 +41,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/cs3org/reva/v3/pkg/appctx"
@@ -55,8 +57,10 @@ func init() {
 }
 
 type config struct {
-	// Bins are glob patterns of the recycle bins, for example
-	// /mnt/doylegen01/project/*/.recycle.
+	// Bins are glob patterns of the recycle bins of the spaces, the folders that
+	// hold YYYY/MM/DD. With the cephmount recycle_level 0 the bin is in the space,
+	// for example /mnt/doylegen01/project/*/*/.recycle, and with 1 it is
+	// /mnt/doylegen01/project/*/.recycle/*.
 	Bins []string `mapstructure:"bins" validate:"required,min=1"`
 	// RetentionDays is how many days a deleted item is kept at least. There is
 	// no default, because the job removes data.
@@ -75,6 +79,8 @@ func (c *config) ApplyDefaults() {
 
 type svc struct {
 	conf *config
+	// uid must own each bin. It is the uid of revad, root in production.
+	uid int
 }
 
 // New returns a new recycleretention service.
@@ -89,7 +95,7 @@ func New(ctx context.Context, m map[string]any) (rserverless.Service, error) {
 		}
 	}
 
-	s := &svc{conf: &c}
+	s := &svc{conf: &c, uid: os.Geteuid()}
 	if err := rjobs.RegisterPeriodic(rjobs.Periodic{
 		Name:     jobName,
 		Schedule: c.Schedule,
@@ -150,6 +156,11 @@ func (s *svc) purgeBin(ctx context.Context, bin string, cutoff time.Time) error 
 	if !info.IsDir() {
 		return fmt.Errorf("recycleretention: %s is not a folder", bin)
 	}
+	// With recycle_level 0 the bin is in the space, where a user can have a folder
+	// with the same name. Reva and the Samba module also use only a bin of root.
+	if info.Sys().(*syscall.Stat_t).Uid != uint32(s.uid) {
+		return fmt.Errorf("recycleretention: %s is not owned by uid %d", bin, s.uid)
+	}
 	root, err := os.OpenRoot(bin)
 	if err != nil {
 		return err
@@ -170,12 +181,9 @@ func (s *svc) purgeBin(ctx context.Context, bin string, cutoff time.Time) error 
 			return err
 		}
 
-		_, date, _ := strings.Cut(name, "/")
 		switch strings.Count(name, "/") {
-		case 0: // the bin of a space
-			return nil
-		case 1:
-			year, err := time.Parse("2006", date)
+		case 0:
+			year, err := time.Parse("2006", name)
 			if err != nil {
 				return fs.SkipDir
 			}
@@ -183,8 +191,8 @@ func (s *svc) purgeBin(ctx context.Context, bin string, cutoff time.Time) error 
 				years = append(years, name)
 			}
 			return nil
-		case 2:
-			month, err := time.Parse("2006/01", date)
+		case 1:
+			month, err := time.Parse("2006/01", name)
 			if err != nil {
 				return fs.SkipDir
 			}
@@ -195,7 +203,7 @@ func (s *svc) purgeBin(ctx context.Context, bin string, cutoff time.Time) error 
 		}
 
 		// The content of a day folder is never read.
-		day, err := time.Parse("2006/01/02", date)
+		day, err := time.Parse("2006/01/02", name)
 		if err != nil || !day.Before(cutoff) {
 			return fs.SkipDir
 		}
