@@ -170,6 +170,10 @@ func (s *service) Authenticate(ctx context.Context, req *provider.AuthenticateRe
 		return &provider.AuthenticateResponse{
 			Status: status.NewConflict(ctx, v, err.Error()),
 		}, nil
+	case errtypes.PreconditionFailed:
+		return &provider.AuthenticateResponse{
+			Status: status.NewFailedPrecondition(ctx, v, err.Error()),
+		}, nil
 	default:
 		err = errors.Wrap(err, "authsvc: error in Authenticate")
 		return &provider.AuthenticateResponse{

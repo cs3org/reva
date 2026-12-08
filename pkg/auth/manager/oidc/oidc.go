@@ -287,6 +287,11 @@ func (am *mgr) Authenticate(ctx context.Context, _, clientSecret string) (*user.
 		if userRes.Status.Code == rpc.Code_CODE_ABORTED {
 			return nil, nil, errtypes.Conflict(userRes.Status.Message)
 		}
+		if userRes.Status.Code == rpc.Code_CODE_NOT_FOUND {
+			// The token is verified, so the person is real, but reva has no usable account
+			// for them yet (e.g. no gid). This is not an authentication failure.
+			return nil, nil, errtypes.PreconditionFailed(fmt.Sprintf("user '%s' is unknown to reva", sub))
+		}
 		return nil, nil, status.NewErrorFromCode(userRes.Status.Code, "oidc")
 	}
 
