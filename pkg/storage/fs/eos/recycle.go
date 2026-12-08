@@ -44,8 +44,14 @@ func (fs *Eosfs) PurgeRecycleItem(ctx context.Context, basePath, key, relativePa
 	if err != nil {
 		return err
 	}
+	if !md.PermissionSet.PurgeRecycle {
+		return errtypes.PermissionDenied("eosfs: user doesn't have permissions to purge the recycle bin")
+	}
 
 	recycleid, _, err := fs.getRecycleIdAndAuth(ctx, u, md)
+	if err != nil {
+		return err
+	}
 	sysAuth := getSystemAuth()
 
 	return fs.c.PurgeDeletedEntries(ctx, recycleid, sysAuth, []string{key})
