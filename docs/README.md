@@ -52,4 +52,4 @@ HUGO_PARAMS_OPENAPI=http://localhost:19001/openapi.json hugo server
 
 ## Deployment
 
-Netlify builds the site on every change to `docs/` (see `netlify.toml`).
+GitHub Pages publishes the site on every release tag (see `.github/workflows/website.yaml`). To publish without a release, run the workflow by hand.
