@@ -52,7 +52,29 @@ func (fs *Eosfs) PurgeRecycleItem(ctx context.Context, basePath, key, relativePa
 }
 
 func (fs *Eosfs) EmptyRecycle(ctx context.Context, basePath string) error {
-	return errtypes.NotSupported("eosfs: EmptyRecycle: operation not supported")
+	u, err := utils.GetUser(ctx)
+	if err != nil {
+		return errors.Wrap(err, "eosfs: no user in ctx")
+	}
+
+	md, err := fs.GetMD(ctx, &provider.Reference{Path: basePath}, nil)
+	if err != nil {
+		return err
+	}
+	if !md.PermissionSet.PurgeRecycle {
+		return errtypes.PermissionDenied("eosfs: user doesn't have permissions to purge the recycle bin")
+	}
+
+	recycleid, auth, err := fs.getRecycleIdAndAuth(ctx, u, md)
+	if err != nil {
+		return err
+	}
+	// Only root, admins and sudoers can purge. EOS finds a uid bin from the uid of
+	// the caller, thus root can only purge a bin with a recycle id.
+	if recycleid != "" {
+		auth = getSystemAuth()
+	}
+	return fs.c.PurgeDeletedEntries(ctx, recycleid, auth, nil)
 }
 
 func (fs *Eosfs) ListRecycle(ctx context.Context, basePath, key, relativePath string, from, to *types.Timestamp) ([]*provider.RecycleItem, error) {

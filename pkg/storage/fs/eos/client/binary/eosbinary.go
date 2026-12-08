@@ -857,9 +857,18 @@ func (c *Client) PurgeDeletedEntries(ctx context.Context, recycleid string, auth
 		return errtypes.NotSupported("EOS Binary Client does not support purging deleted entries based on recycle id")
 	}
 	if len(entries) == 0 {
-		args := []string{"recycle", "purge"}
-		_, _, err := c.executeEOS(ctx, args, auth)
-		return err
+		// EOS purges a full bin only by date. The bin keeps less than a year of
+		// deletes, thus this year and the year before hold all of it.
+		year := time.Now().Year()
+		for _, y := range []int{year, year - 1} {
+			args := []string{"recycle", "purge", strconv.Itoa(y)}
+			_, _, err := c.executeEOS(ctx, args, auth)
+			// A year with no deletes has no folder in the bin.
+			if _, ok := err.(errtypes.IsNotFound); err != nil && !ok {
+				return err
+			}
+		}
+		return nil
 	}
 	for _, entry := range entries {
 		args := []string{"recycle", "purge", entry}

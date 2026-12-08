@@ -3,6 +3,7 @@ package eosgrpc
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -145,10 +146,6 @@ func (c *Client) PurgeDeletedEntries(ctx context.Context, recycleid string, auth
 	log := appctx.GetLogger(ctx)
 	log.Info().Str("func", "PurgeDeletedEntries").Str("recycleid", recycleid).Any("entries", entries).Str("uid,gid", auth.Role.UID+","+auth.Role.GID).Msg("")
 
-	if len(entries) == 0 {
-		return fmt.Errorf("EOS over gRPC does not support purging a full recycle bin")
-	}
-
 	// Initialize the common fields of the NSReq
 	rq, err := c.initNSRequest(ctx, auth, "")
 	if err != nil {
@@ -160,16 +157,23 @@ func (c *Client) PurgeDeletedEntries(ctx context.Context, recycleid string, auth
 		recycleType = erpc.RecycleProto_RID
 	}
 
+	purges := []*erpc.RecycleProto_PurgeProto{}
 	for _, entry := range entries {
+		purges = append(purges, &erpc.RecycleProto_PurgeProto{Type: recycleType, RecycleId: recycleid, Key: entry})
+	}
+	if len(entries) == 0 {
+		// EOS purges a full bin only by date. The bin keeps less than a year of
+		// deletes, thus this year and the year before hold all of it.
+		year := time.Now().Year()
+		for _, y := range []int{year, year - 1} {
+			purges = append(purges, &erpc.RecycleProto_PurgeProto{Type: recycleType, RecycleId: recycleid, Date: strconv.Itoa(y)})
+		}
+	}
+
+	for _, purge := range purges {
 		rq.Command = &erpc.NSRequest_Recycle{
 			Recycle: &erpc.RecycleProto{
-				Subcmd: &erpc.RecycleProto_Purge{
-					Purge: &erpc.RecycleProto_PurgeProto{
-						Type:      recycleType,
-						RecycleId: recycleid,
-						Key:       entry,
-					},
-				},
+				Subcmd: &erpc.RecycleProto_Purge{Purge: purge},
 			},
 		}
 
@@ -177,7 +181,7 @@ func (c *Client) PurgeDeletedEntries(ctx context.Context, recycleid string, auth
 		resp, err := c.cl.Exec(appctx.ContextGetClean(ctx), rq)
 		e := c.getRespError(resp, err)
 		if e != nil {
-			log.Error().Str("func", "PurgeDeletedEntries").Str("key", entry).Str("err", e.Error()).Msg("")
+			log.Error().Str("func", "PurgeDeletedEntries").Str("key", purge.Key).Str("date", purge.Date).Str("err", e.Error()).Msg("")
 			return e
 		}
 
@@ -185,8 +189,17 @@ func (c *Client) PurgeDeletedEntries(ctx context.Context, recycleid string, auth
 			return errtypes.InternalError(fmt.Sprintf("nil response for uid: '%s' ", auth.Role.UID))
 		}
 
-		log.Info().Str("func", "PurgeDeletedEntries").Str("key", entry).Any("err", resp.GetError()).Msg("grpc response")
+		// EOS gives the result of a recycle command in the recycle response, not in the error.
+		// A year with no deletes has no folder in the bin.
+		code := resp.GetRecycle().GetCode()
+		if code == int64(syscall.ENOENT) && purge.Date != "" {
+			continue
+		}
+		if code != 0 {
+			return errtypes.InternalError(fmt.Sprintf("eosclient: cannot purge %s%s: %s (code: %d)", purge.Key, purge.Date, resp.GetRecycle().GetMsg(), code))
+		}
 
+		log.Info().Str("func", "PurgeDeletedEntries").Str("key", purge.Key).Str("date", purge.Date).Any("err", resp.GetError()).Msg("grpc response")
 	}
 	return nil
 
