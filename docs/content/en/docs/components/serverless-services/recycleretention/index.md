@@ -16,7 +16,7 @@
           {
             "key": "bins",
             "type": "[]string",
-            "description": "Bins are glob patterns of the recycle bins of the spaces, the folders that\nhold YYYY/MM/DD. With the cephmount recycle_level 0 the bin is in the space,\nfor example /mnt/doylegen01/project/*/*/.recycle, and with 1 it is\n/mnt/doylegen01/project/*/.recycle/*.",
+            "description": "Bins are glob patterns of the recycle bins of the spaces, the folders that\nhold YYYY/MM/DD. For the spaces /mnt/cephfs/\u003cparent\u003e/\u003cspace\u003e, the pattern\nis /mnt/cephfs/*/*/.recycle with the cephmount recycle_level 0, and\n/mnt/cephfs/*/.recycle/* with 1.",
             "source": "internal/serverless/services/recycleretention/recycleretention.go#L64"
           },
           {
@@ -28,15 +28,15 @@
           {
             "key": "schedule",
             "type": "string",
-            "default": "\"@daily\"",
-            "description": "Schedule is how often the job runs, for example @daily or @every 12h.",
-            "source": "internal/serverless/services/recycleretention/recycleretention.go#L69"
+            "default": "\"0 4 * * *\"",
+            "description": "Schedule is when the job runs: a cron expression in the local time of the\nhost, or an interval such as @every 12h. The default is 04:00, when few\nusers delete or restore items.",
+            "source": "internal/serverless/services/recycleretention/recycleretention.go#L71"
           },
           {
             "key": "dry_run",
             "type": "bool",
             "description": "DryRun only logs the day folders that the job would remove.",
-            "source": "internal/serverless/services/recycleretention/recycleretention.go#L71"
+            "source": "internal/serverless/services/recycleretention/recycleretention.go#L73"
           }
         ]
       }
@@ -63,5 +63,5 @@ The service registers a periodic job in the jobs service of the same process. Th
 	[serverless.services.jobs]
 
 	[serverless.services.recycleretention]
-	bins = ["/mnt/doylegen01/project/*/*/.recycle"]
+	bins = ["/mnt/cephfs/*/*/.recycle"]
 	retention_days = 92
