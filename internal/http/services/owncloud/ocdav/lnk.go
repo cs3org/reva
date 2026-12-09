@@ -87,15 +87,17 @@ func parseShellLink(data []byte) (*shellLink, error) {
 		if off+12 > len(data) {
 			return nil, errInvalidLnk
 		}
-		size := int(binary.LittleEndian.Uint32(data[off:]))
+		// compared as uint32 against the remaining bytes, so that a huge
+		// size can neither overflow off nor point past the end of data
+		size := binary.LittleEndian.Uint32(data[off:])
 		infoFlags := binary.LittleEndian.Uint32(data[off+8:])
-		if size < 12 {
+		if size < 12 || size > uint32(len(data)-off) {
 			return nil, errInvalidLnk
 		}
 		if infoFlags&(lnkInfoVolumeIDAndLocalBasePath|lnkInfoCommonNetworkRelativeLinkAndPathSuffix) != 0 {
 			sl.HasAbsoluteTarget = true
 		}
-		off += size
+		off += int(size)
 	}
 
 	// StringData: NAME_STRING, RELATIVE_PATH, WORKING_DIR, COMMAND_LINE_ARGUMENTS

@@ -64,6 +64,23 @@ func buildLnk(flags, attrs uint32, idList []byte, linkInfoFlags uint32, name, re
 	return b.Bytes()
 }
 
+// TestParseShellLinkOversizedLinkInfo makes sure a LinkInfoSize larger than
+// the data (up to the largest uint32, which would wrap an int offset on a
+// 32-bit platform) is rejected rather than indexing out of bounds.
+func TestParseShellLinkOversizedLinkInfo(t *testing.T) {
+	for _, size := range []uint32{33, 1 << 20, 1<<31 - 1, 1<<32 - 1} {
+		data := buildLnk(lnkHasLinkInfo|lnkHasRelativePath, 0, nil, lnkInfoVolumeIDAndLocalBasePath, "", `.\a`)
+		binary.LittleEndian.PutUint32(data[lnkHeaderSize:], size)
+		if size == 33 {
+			// still within the data, but past the end of the fixed 32 bytes
+			data = data[:lnkHeaderSize+32]
+		}
+		if _, err := parseShellLink(data); err == nil {
+			t.Errorf("LinkInfoSize %d must be rejected", size)
+		}
+	}
+}
+
 func TestParseShellLink(t *testing.T) {
 	tests := []struct {
 		name      string
