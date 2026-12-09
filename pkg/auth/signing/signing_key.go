@@ -3,6 +3,8 @@ package signing
 import (
 	"crypto/sha512"
 	"encoding/hex"
+	"regexp"
+	"strings"
 
 	user "github.com/cs3org/go-cs3apis/cs3/identity/user/v1beta1"
 
@@ -28,4 +30,14 @@ func Sign(rawURL string, signingKey []byte) string {
 	// fo golangs pbkdf2.Key we need to use 32 because it will be encoded into 64 hexits later
 	hash := pbkdf2.Key([]byte(rawURL), signingKey, 10000, 32, sha512.New)
 	return hex.EncodeToString(hash)
+}
+
+var percentHex = regexp.MustCompile(`%[0-9a-fA-F]{2}`)
+
+// UpperPercentHex uppercases the hex digits of every percent-encoded octet
+// (e.g. %3d -> %3D), leaving everything else untouched. A signed URL is
+// verified over its path in this canonical form, so a signer must emit and
+// sign the same.
+func UpperPercentHex(s string) string {
+	return percentHex.ReplaceAllStringFunc(s, strings.ToUpper)
 }

@@ -310,6 +310,9 @@ func (s *svc) signRedirectHref(ctx context.Context, r *http.Request, href string
 		"&OC-Expires=" + linkRedirectExpirySeconds +
 		"&OC-Verb=" + url.QueryEscape(r.Method)
 
+	// The verifier signs the path with uppercase percent-encoding hex, while
+	// encodePath emits lowercase (%c3%a9): sign and emit the canonical form.
+	hrefURL.RawPath = signing.UpperPercentHex(hrefURL.EscapedPath())
 	signingKey := signing.DeriveSigningKey(u, s.c.SigningKeySecret, date)
 	toSign := "https://" + r.Host + hrefURL.EscapedPath() + "?" + query
 	sig := signing.Sign(toSign, signingKey)

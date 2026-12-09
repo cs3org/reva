@@ -348,6 +348,31 @@ func TestSignRedirectHref(t *testing.T) {
 		}
 	})
 
+	t.Run("uppercases percent-encoding hex", func(t *testing.T) {
+		// encodePath emits lowercase hex, the signed_url verifier signs uppercase
+		s := &svc{c: &Config{SigningKeySecret: secret}}
+		req := httptest.NewRequest(http.MethodGet, "https://cbox.example/x", nil)
+		req.Host = "cbox.example"
+
+		href := s.signRedirectHref(ctx, req, "/remote.php/dav/spaces/x/%c3%a9t%c3%a9%2b")
+		hrefURL, err := url.Parse(href)
+		if err != nil {
+			t.Fatalf("invalid href %q: %v", href, err)
+		}
+		const wantPath = "/remote.php/dav/spaces/x/%C3%A9t%C3%A9%2B"
+		if got := hrefURL.EscapedPath(); got != wantPath {
+			t.Errorf("path = %q, want %q", got, wantPath)
+		}
+		q := hrefURL.Query()
+		signingKey := signing.DeriveSigningKey(u, secret, q.Get("OC-Date"))
+		toSign := "https://cbox.example" + wantPath + "?OC-Credential=" +
+			url.QueryEscape(u.Username) + "&OC-Date=" + url.QueryEscape(q.Get("OC-Date")) +
+			"&OC-Expires=" + linkRedirectExpirySeconds + "&OC-Verb=" + http.MethodGet
+		if want := signing.Sign(toSign, signingKey); q.Get("OC-Signature") != want {
+			t.Errorf("OC-Signature = %q, want %q", q.Get("OC-Signature"), want)
+		}
+	})
+
 	t.Run("signs and verifies", func(t *testing.T) {
 		s := &svc{c: &Config{SigningKeySecret: secret}}
 		req := httptest.NewRequest(http.MethodGet, "https://cbox.example/remote.php/dav/x", nil)
