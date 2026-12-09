@@ -239,7 +239,7 @@ func (r *Runner) Start() {
 			continue
 		}
 		sched, _ := ParseSchedule(p.Schedule) // validated at registration
-		next := time.Now().Add(sched.Interval())
+		next := sched.Next(time.Now())
 		if p.RunOnStart {
 			next = time.Now()
 		}
@@ -696,7 +696,7 @@ func (r *Runner) runLocalTicker(ctx context.Context, p Periodic) {
 	}
 
 	for {
-		wait := sched.Interval() + jitter(p.Jitter)
+		wait := time.Until(sched.Next(time.Now())) + jitter(p.Jitter)
 		select {
 		case <-ctx.Done():
 			return

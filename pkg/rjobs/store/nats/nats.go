@@ -28,6 +28,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"sync"
 	"time"
@@ -98,16 +99,20 @@ type store struct {
 	mu       sync.Mutex
 	inflight map[rjobs.RunID]*nats.Msg
 
-	// scheduled is the set of periodic job names this process has registered.
+	// scheduled holds the schedule of each periodic job this process has
+	// registered.
 	schedMu   sync.Mutex
-	scheduled map[string]struct{}
+	scheduled map[string]rjobs.Schedule
 }
 
 // scheduleState is what we keep per leader-scoped periodic job in the KV
 // bucket, so the next-fire survives restarts and can be advanced atomically.
 type scheduleState struct {
 	Interval time.Duration `json:"interval"`
-	Next     time.Time     `json:"next"`
+	// Spec is the schedule as configured. It is empty if an older version
+	// wrote the entry.
+	Spec string    `json:"spec,omitempty"`
+	Next time.Time `json:"next"`
 	// RunningSince, when set, marks that a run of this job is in flight, so the
 	// scheduler does not enqueue another while it is still going. It is cleared
 	// when the run finishes, and ignored once older than runningHold so a
@@ -155,7 +160,7 @@ func New(ctx context.Context, opts Options) (rjobs.Store, error) {
 		log:       log,
 		subs:      make(map[string]*nats.Subscription),
 		inflight:  make(map[rjobs.RunID]*nats.Msg),
-		scheduled: make(map[string]struct{}),
+		scheduled: make(map[string]rjobs.Schedule),
 	}
 
 	if err := s.setup(opts.AckWait, opts.Jobs); err != nil {
@@ -449,25 +454,38 @@ func (s *store) RegisterScheduled(ctx context.Context, job string, schedule rjob
 	// Record the name so DueScheduled reads only the jobs this process owns,
 	// instead of scanning the whole bucket.
 	s.schedMu.Lock()
-	s.scheduled[job] = struct{}{}
+	s.scheduled[job] = schedule
 	s.schedMu.Unlock()
+
+	// Older versions only use Interval to find the next run, and they loop
+	// forever if it is 0. Thus, for a cron schedule, we store the time between
+	// two runs, so that these versions keep working during an upgrade.
+	interval := schedule.Interval()
+	if interval == 0 {
+		first := schedule.Next(next)
+		interval = schedule.Next(first).Sub(first)
+	}
 
 	entry, err := s.kv.Get(job)
 	switch {
 	case err == nil:
 		// An entry exists. Keep it as-is on a restart so the cadence is not
-		// reset, UNLESS the configured interval changed or the caller forces
-		// the next-fire: then adopt the new interval and the given next-fire so
+		// reset, UNLESS the configured schedule changed or the caller forces
+		// the next-fire: then adopt the new schedule and the given next-fire so
 		// a schedule change in config, or a job asking to run at every start,
 		// takes effect.
 		var cur scheduleState
 		if uerr := json.Unmarshal(entry.Value(), &cur); uerr != nil {
 			return errors.Wrap(uerr, "rjobs: reading schedule state failed")
 		}
-		if cur.Interval == schedule.Interval() && !force {
+		// An entry without a spec comes from an older version and has only an
+		// interval, so keep its cadence if the interval is the same.
+		same := cur.Spec == schedule.String() ||
+			(cur.Spec == "" && schedule.Interval() > 0 && cur.Interval == schedule.Interval())
+		if same && !force {
 			return nil
 		}
-		st := scheduleState{Interval: schedule.Interval(), Next: next}
+		st := scheduleState{Interval: interval, Spec: schedule.String(), Next: next}
 		data, merr := json.Marshal(st)
 		if merr != nil {
 			return errors.Wrap(merr, "rjobs: marshalling schedule state failed")
@@ -483,7 +501,7 @@ func (s *store) RegisterScheduled(ctx context.Context, job string, schedule rjob
 		return errors.Wrap(err, "rjobs: reading schedule state failed")
 	}
 
-	st := scheduleState{Interval: schedule.Interval(), Next: next}
+	st := scheduleState{Interval: interval, Spec: schedule.String(), Next: next}
 	data, err := json.Marshal(st)
 	if err != nil {
 		return errors.Wrap(err, "rjobs: marshalling schedule state failed")
@@ -500,14 +518,11 @@ func (s *store) RegisterScheduled(ctx context.Context, job string, schedule rjob
 
 func (s *store) DueScheduled(ctx context.Context, now time.Time) ([]rjobs.ScheduledRun, error) {
 	s.schedMu.Lock()
-	jobs := make([]string, 0, len(s.scheduled))
-	for job := range s.scheduled {
-		jobs = append(jobs, job)
-	}
+	schedules := maps.Clone(s.scheduled)
 	s.schedMu.Unlock()
 
 	var due []rjobs.ScheduledRun
-	for _, job := range jobs {
+	for job, sched := range schedules {
 		entry, err := s.kv.Get(job)
 		if err != nil {
 			if errors.Is(err, nats.ErrKeyNotFound) {
@@ -534,9 +549,22 @@ func (s *store) DueScheduled(ctx context.Context, now time.Time) ([]rjobs.Schedu
 		// Advance to the next fire after now. The Update is conditioned on the
 		// revision we just read, so if another scheduler advances it first our
 		// update fails and we skip the job: it fires exactly once.
-		next := st.Next.Add(st.Interval)
+		// Advance with the persisted schedule: another replica can have
+		// registered a different one, and its cadence must win.
+		if st.Spec != sched.String() {
+			if st.Spec == "" {
+				sched, err = rjobs.ParseSchedule("@every " + st.Interval.String())
+			} else {
+				sched, err = rjobs.ParseSchedule(st.Spec)
+			}
+			if err != nil {
+				s.log.Error().Err(err).Str("job", job).Msg("rjobs: skipping undecodable schedule state")
+				continue
+			}
+		}
+		next := sched.Next(st.Next)
 		for !next.After(now) {
-			next = next.Add(st.Interval)
+			next = sched.Next(next)
 		}
 		st.Next = next
 		data, err := json.Marshal(st)
