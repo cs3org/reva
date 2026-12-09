@@ -29,7 +29,7 @@
 //	[serverless.services.jobs]
 //
 //	[serverless.services.recycleretention]
-//	bins = ["/mnt/doylegen01/project/*/*/.recycle"]
+//	bins = ["/mnt/cephfs/*/*/.recycle"]
 //	retention_days = 92
 package recycleretention
 
@@ -58,14 +58,16 @@ func init() {
 
 type config struct {
 	// Bins are glob patterns of the recycle bins of the spaces, the folders that
-	// hold YYYY/MM/DD. With the cephmount recycle_level 0 the bin is in the space,
-	// for example /mnt/doylegen01/project/*/*/.recycle, and with 1 it is
-	// /mnt/doylegen01/project/*/.recycle/*.
+	// hold YYYY/MM/DD. For the spaces /mnt/cephfs/<parent>/<space>, the pattern
+	// is /mnt/cephfs/*/*/.recycle with the cephmount recycle_level 0, and
+	// /mnt/cephfs/*/.recycle/* with 1.
 	Bins []string `mapstructure:"bins" validate:"required,min=1"`
 	// RetentionDays is how many days a deleted item is kept at least. There is
 	// no default, because the job removes data.
 	RetentionDays int `mapstructure:"retention_days" validate:"required,gt=0"`
-	// Schedule is how often the job runs, for example @daily or @every 12h.
+	// Schedule is when the job runs: a cron expression in the local time of the
+	// host, or an interval such as @every 12h. The default is 04:00, when few
+	// users delete or restore items.
 	Schedule string `mapstructure:"schedule"`
 	// DryRun only logs the day folders that the job would remove.
 	DryRun bool `mapstructure:"dry_run"`
@@ -73,7 +75,7 @@ type config struct {
 
 func (c *config) ApplyDefaults() {
 	if c.Schedule == "" {
-		c.Schedule = "@daily"
+		c.Schedule = "0 4 * * *"
 	}
 }
 
@@ -100,9 +102,6 @@ func New(ctx context.Context, m map[string]any) (rserverless.Service, error) {
 		Name:     jobName,
 		Schedule: c.Schedule,
 		Scope:    rjobs.ScopeAllNodes,
-		// The ticker starts again with the process: without a run at start, a
-		// daily job never runs if revad restarts more often.
-		RunOnStart: true,
 		Run: func(ctx context.Context) error {
 			return s.purge(ctx, time.Now())
 		},
