@@ -20,12 +20,21 @@ package ocdav
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"testing"
+	"time"
 
 	userv1beta1 "github.com/cs3org/go-cs3apis/cs3/identity/user/v1beta1"
+	rpc "github.com/cs3org/go-cs3apis/cs3/rpc/v1beta1"
 	provider "github.com/cs3org/go-cs3apis/cs3/storage/provider/v1beta1"
+	mockgateway "github.com/cs3org/go-cs3apis/mocks/github.com/cs3org/go-cs3apis/cs3/gateway/v1beta1"
 	"github.com/cs3org/reva/v3/pkg/appctx"
+	"github.com/cs3org/reva/v3/pkg/auth/signing"
 	"github.com/cs3org/reva/v3/pkg/spaces"
+	"github.com/stretchr/testify/mock"
+	"google.golang.org/grpc"
 )
 
 func TestResolveLinkTarget(t *testing.T) {
@@ -202,4 +211,183 @@ func TestResolveLinksPublicAbsolute(t *testing.T) {
 	if li := links[md.Path]; li == nil || li.TargetPath != "" || li.TargetHref != "" {
 		t.Errorf("absolute targets must stay opaque in public links, got %+v", li)
 	}
+}
+
+// TestResolveLinkHref covers the redirect used by a direct GET or HEAD on a
+// link, as opposed to the PROPFIND property exposed by resolveLinks/
+// mdToPropResponse: it must land on the same href a PROPFIND-aware client
+// would have navigated to.
+func TestResolveLinkHref(t *testing.T) {
+	const root = "/eos/user/e/einstein"
+	s := &svc{c: &Config{EnableLinkTargets: true}}
+	ctx := context.WithValue(context.Background(), ctxKeyDavBaseURI, "/remote.php/dav")
+	spaceID := spaces.EncodeSpaceID(root)
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+
+	t.Run("in-space absolute target", func(t *testing.T) {
+		md := &provider.ResourceInfo{
+			Path:   root + "/a/abs-in-space",
+			Id:     &provider.ResourceId{SpaceId: spaceID, OpaqueId: "abs-in-space"},
+			Type:   provider.ResourceType_RESOURCE_TYPE_SYMLINK,
+			Target: root + "/b",
+		}
+		gatewayClient := mockgateway.NewMockGatewayAPIClient(t)
+		gatewayClient.EXPECT().Stat(mock.Anything, mock.Anything).RunAndReturn(
+			func(_ context.Context, req *provider.StatRequest, _ ...grpc.CallOption) (*provider.StatResponse, error) {
+				if req.Ref.GetPath() != root+"/b" {
+					t.Errorf("unexpected stat path %q", req.Ref.GetPath())
+				}
+				return &provider.StatResponse{
+					Status: &rpc.Status{Code: rpc.Code_CODE_OK},
+					Info: &provider.ResourceInfo{
+						Path: root + "/b",
+						Id:   &provider.ResourceId{StorageId: "eoshome-e", SpaceId: spaceID, OpaqueId: "2"},
+						Type: provider.ResourceType_RESOURCE_TYPE_CONTAINER,
+					},
+				}, nil
+			})
+		stampGateway(gatewayClient)
+
+		href, ok := s.resolveLinkHref(ctx, req, md)
+		want := "/remote.php/dav/spaces/" + spaces.EncodeStorageSpaceID("eoshome-e", spaceID) + "/b/"
+		if !ok || href != want {
+			t.Errorf("got (%q, %v), want (%q, true)", href, ok, want)
+		}
+	})
+
+	t.Run("relative target within root", func(t *testing.T) {
+		md := &provider.ResourceInfo{
+			Path:   root + "/a/rel",
+			Id:     &provider.ResourceId{SpaceId: spaceID, OpaqueId: "rel"},
+			Type:   provider.ResourceType_RESOURCE_TYPE_SYMLINK,
+			Target: "../b/my file.txt",
+		}
+		gatewayClient := mockgateway.NewMockGatewayAPIClient(t)
+		gatewayClient.EXPECT().Stat(mock.Anything, mock.Anything).RunAndReturn(
+			func(_ context.Context, req *provider.StatRequest, _ ...grpc.CallOption) (*provider.StatResponse, error) {
+				return &provider.StatResponse{
+					Status: &rpc.Status{Code: rpc.Code_CODE_OK},
+					Info: &provider.ResourceInfo{
+						Path: req.Ref.GetPath(),
+						Id:   &provider.ResourceId{StorageId: "eoshome-e", SpaceId: spaceID, OpaqueId: "3"},
+						Type: provider.ResourceType_RESOURCE_TYPE_FILE,
+					},
+				}, nil
+			})
+		stampGateway(gatewayClient)
+
+		href, ok := s.resolveLinkHref(ctx, req, md)
+		want := "/remote.php/dav/spaces/" + spaces.EncodeStorageSpaceID("eoshome-e", spaceID) + "/b/my%20file.txt"
+		if !ok || href != want {
+			t.Errorf("got (%q, %v), want (%q, true)", href, ok, want)
+		}
+	})
+
+	t.Run("not a link", func(t *testing.T) {
+		md := &provider.ResourceInfo{
+			Path: root + "/a/f",
+			Id:   &provider.ResourceId{SpaceId: spaceID},
+			Type: provider.ResourceType_RESOURCE_TYPE_FILE,
+		}
+		if _, ok := s.resolveLinkHref(ctx, req, md); ok {
+			t.Errorf("a plain file must not resolve to a link href")
+		}
+	})
+
+	t.Run("opaque link", func(t *testing.T) {
+		md := &provider.ResourceInfo{
+			Path:   root + "/a/out",
+			Id:     &provider.ResourceId{SpaceId: spaceID, OpaqueId: "out"},
+			Type:   provider.ResourceType_RESOURCE_TYPE_SYMLINK,
+			Target: "../../x",
+		}
+		if _, ok := s.resolveLinkHref(ctx, req, md); ok {
+			t.Errorf("a link escaping its root must stay opaque")
+		}
+	})
+
+	t.Run("disabled", func(t *testing.T) {
+		disabled := &svc{c: &Config{}}
+		md := &provider.ResourceInfo{
+			Path:   root + "/a/abs-in-space",
+			Id:     &provider.ResourceId{SpaceId: spaceID, OpaqueId: "abs-in-space"},
+			Type:   provider.ResourceType_RESOURCE_TYPE_SYMLINK,
+			Target: root + "/b",
+		}
+		if _, ok := disabled.resolveLinkHref(ctx, req, md); ok {
+			t.Errorf("a disabled config must not resolve any link href")
+		}
+	})
+}
+
+// TestSignRedirectHref covers the credential a direct GET or HEAD redirect to
+// a link's target carries, when the service is configured with a signing
+// key secret: the request a client's browser issues natively when it
+// follows the redirect does not carry whatever credential authenticated the
+// request that triggered it (e.g. a signed URL, bound to that request's own
+// URL), so the target href must carry its own.
+func TestSignRedirectHref(t *testing.T) {
+	const secret = "01234567890123456789012345678901"
+	u := &userv1beta1.User{Username: "einstein"}
+	ctx := appctx.ContextSetUser(context.Background(), u)
+	const bareHref = "/remote.php/dav/spaces/x/Corner%20cases/"
+
+	t.Run("not configured", func(t *testing.T) {
+		s := &svc{c: &Config{}}
+		req := httptest.NewRequest(http.MethodGet, "https://example.org/x", nil)
+		if href := s.signRedirectHref(ctx, req, bareHref); href != bareHref {
+			t.Errorf("an unconfigured secret must leave href untouched, got %q", href)
+		}
+	})
+
+	t.Run("no user in context", func(t *testing.T) {
+		s := &svc{c: &Config{SigningKeySecret: secret}}
+		req := httptest.NewRequest(http.MethodGet, "https://example.org/x", nil)
+		if href := s.signRedirectHref(context.Background(), req, bareHref); href != bareHref {
+			t.Errorf("without a user in context href must stay untouched, got %q", href)
+		}
+	})
+
+	t.Run("signs and verifies", func(t *testing.T) {
+		s := &svc{c: &Config{SigningKeySecret: secret}}
+		req := httptest.NewRequest(http.MethodGet, "https://cbox.example/remote.php/dav/x", nil)
+		req.Host = "cbox.example"
+
+		href := s.signRedirectHref(ctx, req, bareHref)
+
+		hrefURL, err := url.Parse(href)
+		if err != nil {
+			t.Fatalf("invalid href %q: %v", href, err)
+		}
+		if got := hrefURL.EscapedPath(); got != "/remote.php/dav/spaces/x/Corner%20cases/" {
+			t.Errorf("signing must not alter the path, got %q", got)
+		}
+		q := hrefURL.Query()
+		if got := q.Get("OC-Credential"); got != u.Username {
+			t.Errorf("OC-Credential = %q, want %q", got, u.Username)
+		}
+		if got := q.Get("OC-Verb"); got != http.MethodGet {
+			t.Errorf("OC-Verb = %q, want %q", got, http.MethodGet)
+		}
+		date := q.Get("OC-Date")
+		if _, err := time.Parse(time.RFC3339, date); err != nil {
+			t.Errorf("OC-Date = %q is not RFC3339: %v", date, err)
+		}
+		if got := q.Get("OC-Expires"); got != linkRedirectExpirySeconds {
+			t.Errorf("OC-Expires = %q, want %q", got, linkRedirectExpirySeconds)
+		}
+
+		// Recompute the signature with the same primitives the signed_url
+		// authentication strategy verifies incoming requests with (see
+		// SignedURLAuthenticator.signatureIsValid), to confirm the minted
+		// href is actually acceptable, not just shaped like one.
+		signingKey := signing.DeriveSigningKey(u, secret, date)
+		toSign := "https://" + req.Host + hrefURL.EscapedPath() + "?OC-Credential=" +
+			url.QueryEscape(u.Username) + "&OC-Date=" + url.QueryEscape(date) +
+			"&OC-Expires=" + linkRedirectExpirySeconds + "&OC-Verb=" + http.MethodGet
+		want := signing.Sign(toSign, signingKey)
+		if got := q.Get("OC-Signature"); got != want {
+			t.Errorf("OC-Signature = %q, want %q", got, want)
+		}
+	})
 }

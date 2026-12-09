@@ -21,15 +21,18 @@ package ocdav
 import (
 	"context"
 	"io"
+	"net/http"
 	"net/url"
 	"path"
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	rpc "github.com/cs3org/go-cs3apis/cs3/rpc/v1beta1"
 	provider "github.com/cs3org/go-cs3apis/cs3/storage/provider/v1beta1"
 	"github.com/cs3org/reva/v3/pkg/appctx"
+	"github.com/cs3org/reva/v3/pkg/auth/signing"
 	"github.com/cs3org/reva/v3/pkg/service"
 	"github.com/cs3org/reva/v3/pkg/spaces"
 	"github.com/cs3org/reva/v3/pkg/storage/utils/downloader"
@@ -55,8 +58,12 @@ import (
 // plain, opaque file, and its target is not disclosed. Absolute targets are
 // never resolved within public links.
 //
-// The target is never followed server side: clients are expected to navigate
-// to the target href, where the usual permission checks apply.
+// A PROPFIND-aware client is expected to navigate to the target href itself,
+// where the usual permission checks apply. A direct GET or HEAD on the link
+// (e.g. a browser address bar, or a client that does not look at the
+// properties) is instead redirected there by handleGet/handleHead, as long
+// as the target is navigable; an opaque link is downloaded or rejected like
+// any other resource of its reported type.
 
 const (
 	_propLinkType   = "link-type"
@@ -68,6 +75,12 @@ const (
 	// maximum number of .lnk files read or link targets stat'ed in parallel
 	// for a single PROPFIND
 	linkResolveConcurrency = 8
+
+	// linkRedirectExpirySeconds is how long the signed URL minted for a link
+	// redirect (see signRedirectHref) stays valid. It only needs to survive
+	// the single, immediate hop the client's HTTP stack makes to follow the
+	// redirect, so it is kept short.
+	linkRedirectExpirySeconds = "60"
 )
 
 type linkInfo struct {
@@ -243,6 +256,66 @@ func (s *svc) resolveLinks(ctx context.Context, mds []*provider.ResourceInfo) ma
 	}
 	wg.Wait()
 	return links
+}
+
+// resolveLinkHref returns the href of the navigable target of md, for a
+// direct GET or HEAD request on the link itself (as opposed to PROPFIND,
+// where the target is only exposed as a property for the client to follow).
+// It returns ok=false when md is not a link, or its target is opaque.
+func (s *svc) resolveLinkHref(ctx context.Context, r *http.Request, md *provider.ResourceInfo) (href string, ok bool) {
+	links := s.resolveLinks(ctx, []*provider.ResourceInfo{md})
+	li, ok := links[md.Path]
+	if !ok {
+		return "", false
+	}
+	switch {
+	case li.TargetHref != "":
+		href, ok = li.TargetHref, true
+	case li.TargetPath != "":
+		href, ok = s.statLinkTarget(ctx, li.TargetPath)
+	default:
+		ok = false
+	}
+	if !ok {
+		return "", false
+	}
+	return s.signRedirectHref(ctx, r, href), true
+}
+
+// signRedirectHref appends signed-url query parameters to href, when the
+// service is configured with a signing key secret. A direct GET or HEAD on a
+// link may itself be authenticated through a short-lived signed URL rather
+// than a bearer token or cookie (see the signed_url authentication
+// strategy); that credential is bound to the link's own URL and is not
+// carried over to a plain Location header, so the request a client's
+// browser issues natively when it follows the redirect (as opposed to the
+// request that triggered it) would otherwise be unauthenticated. Signing the
+// target the same way lets that request authenticate too.
+func (s *svc) signRedirectHref(ctx context.Context, r *http.Request, href string) string {
+	if s.c.SigningKeySecret == "" {
+		return href
+	}
+	u, ok := appctx.ContextGetUser(ctx)
+	if !ok {
+		return href
+	}
+	hrefURL, err := url.Parse(href)
+	if err != nil {
+		return href
+	}
+
+	date := time.Now().UTC().Format(time.RFC3339)
+	query := "OC-Credential=" + url.QueryEscape(u.Username) +
+		"&OC-Date=" + url.QueryEscape(date) +
+		"&OC-Expires=" + linkRedirectExpirySeconds +
+		"&OC-Verb=" + url.QueryEscape(r.Method)
+
+	signingKey := signing.DeriveSigningKey(u, s.c.SigningKeySecret, date)
+	toSign := "https://" + r.Host + hrefURL.EscapedPath() + "?" + query
+	sig := signing.Sign(toSign, signingKey)
+
+	hrefURL.RawQuery = query + "&OC-Signature=" + sig
+	return hrefURL.String()
 }
 
 // statLinkTarget stats the absolute target of a symlink on behalf of the

@@ -145,6 +145,13 @@ type Config struct {
 	MaxShortcutSize int64 `mapstructure:"max_shortcut_size"`
 	// ShortcutCacheSize is the number of parsed .lnk files kept in memory. Default 10000.
 	ShortcutCacheSize int `mapstructure:"shortcut_cache_size"`
+	// SigningKeySecret, when set, must match the secret configured for the
+	// signed_url authentication strategy (see
+	// http.middlewares.auth.signed_url_strategies.signed_url). It lets a
+	// direct GET/HEAD redirect to a link's target (see links.go) carry its own
+	// signed-url credential, so the request a client's browser issues
+	// natively when it follows the redirect can still authenticate.
+	SigningKeySecret string `mapstructure:"signing_key_secret"`
 }
 
 // Default rate limit of the unauthenticated routes.

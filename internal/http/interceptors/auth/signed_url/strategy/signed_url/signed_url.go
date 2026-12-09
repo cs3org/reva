@@ -19,8 +19,6 @@
 package basic
 
 import (
-	"crypto/sha512"
-	"encoding/hex"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -33,7 +31,6 @@ import (
 	rpcv1beta1 "github.com/cs3org/go-cs3apis/cs3/rpc/v1beta1"
 	"github.com/mitchellh/mapstructure"
 	"github.com/pkg/errors"
-	"golang.org/x/crypto/pbkdf2"
 
 	"github.com/cs3org/reva/v3/internal/http/interceptors/auth/signed_url/registry"
 	"github.com/cs3org/reva/v3/pkg/appctx"
@@ -293,13 +290,7 @@ func parameterNameIsSigned(name string) bool {
 }
 
 func (m SignedURLAuthenticator) createSignature(url string, signingKey []byte) string {
-	// the oc10 signature check: $hash = \hash_pbkdf2("sha512", $url, $signingKey, 10000, 64, false);
-	// - sets the length of the output string to 64
-	// - sets raw output to false ->  if raw_output is FALSE length corresponds to twice the byte-length of the derived key (as every byte of the key is returned as two hexits).
-	// TODO change to length 128 in oc10?
-	// fo golangs pbkdf2.Key we need to use 32 because it will be encoded into 64 hexits later
-	hash := pbkdf2.Key([]byte(url), signingKey, 10000, 32, sha512.New)
-	return hex.EncodeToString(hash)
+	return signing.Sign(url, signingKey)
 }
 
 // Authenticate implements the authenticator interface to authenticate requests via signed URL auth.
