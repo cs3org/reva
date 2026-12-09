@@ -320,6 +320,82 @@ func TestResolveLinkHref(t *testing.T) {
 	})
 }
 
+func TestPublicHref(t *testing.T) {
+	ctx := context.WithValue(context.Background(), ctxPublicLink, "tok")
+	ctx = context.WithValue(ctx, ctxKeyBaseURI, "/remote.php/dav/public-files")
+	file := provider.ResourceType_RESOURCE_TYPE_FILE
+	dir := provider.ResourceType_RESOURCE_TYPE_CONTAINER
+
+	tests := []struct {
+		name string
+		path string
+		typ  provider.ResourceType
+		want string
+		ok   bool
+	}{
+		{"file", "/public/tok/a/my file.txt", file, "/remote.php/dav/public-files/tok/a/my%20file.txt", true},
+		{"folder", "/public/tok/a", dir, "/remote.php/dav/public-files/tok/a/", true},
+		{"root of the link", "/public/tok", dir, "/remote.php/dav/public-files/tok/", true},
+		{"other token", "/public/other/a", file, "", false},
+		{"unrelated prefix", "/public/token2/a", file, "", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, ok := publicHref(ctx, &provider.ResourceInfo{Path: tt.path, Type: tt.typ})
+			if ok != tt.ok || got != tt.want {
+				t.Errorf("got (%q, %v), want (%q, %v)", got, ok, tt.want, tt.ok)
+			}
+		})
+	}
+	if _, ok := publicHref(context.Background(), &provider.ResourceInfo{Path: "/public/tok/a"}); ok {
+		t.Errorf("a request that is not a public link must not give a public href")
+	}
+}
+
+// TestResolveLinkHrefPublic covers a link within a public link whose target
+// is stat'ed under /public/<token> but, as the public storage provider
+// reports it, carries the space id of the owner.
+func TestResolveLinkHrefPublic(t *testing.T) {
+	const root = "/eos/user/e/einstein"
+	s := &svc{c: &Config{EnableLinkTargets: true, SigningKeySecret: "01234567890123456789012345678901"}}
+	ctx := context.WithValue(context.Background(), ctxPublicLink, "tok")
+	ctx = context.WithValue(ctx, ctxKeyBaseURI, "/remote.php/dav/public-files")
+	ctx = context.WithValue(ctx, ctxKeyDavBaseURI, "/remote.php/dav")
+	ctx = appctx.ContextSetUser(ctx, &userv1beta1.User{Username: "public"})
+	spaceID := spaces.EncodeSpaceID(root)
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+
+	md := &provider.ResourceInfo{
+		Path:   "/public/tok/a/l",
+		Id:     &provider.ResourceId{StorageId: "public", SpaceId: spaceID, OpaqueId: "l"},
+		Type:   provider.ResourceType_RESOURCE_TYPE_SYMLINK,
+		Target: "../x",
+	}
+	gatewayClient := mockgateway.NewMockGatewayAPIClient(t)
+	gatewayClient.EXPECT().Stat(mock.Anything, mock.Anything).RunAndReturn(
+		func(_ context.Context, req *provider.StatRequest, _ ...grpc.CallOption) (*provider.StatResponse, error) {
+			if req.Ref.GetPath() != "/public/tok/x" {
+				t.Errorf("unexpected stat path %q", req.Ref.GetPath())
+			}
+			return &provider.StatResponse{
+				Status: &rpc.Status{Code: rpc.Code_CODE_OK},
+				Info: &provider.ResourceInfo{
+					Path: "/public/tok/x",
+					Id:   &provider.ResourceId{StorageId: "public", SpaceId: spaceID, OpaqueId: "x"},
+					Type: provider.ResourceType_RESOURCE_TYPE_CONTAINER,
+				},
+			}, nil
+		})
+	stampGateway(gatewayClient)
+
+	href, ok := s.resolveLinkHref(ctx, req, md)
+	// public-files is not behind the signed_url authentication: no signature
+	const want = "/remote.php/dav/public-files/tok/x/"
+	if !ok || href != want {
+		t.Errorf("got (%q, %v), want (%q, true)", href, ok, want)
+	}
+}
+
 // TestSignRedirectHref covers the credential a direct GET or HEAD redirect to
 // a link's target carries, when the service is configured with a signing
 // key secret: the request a client's browser issues natively when it

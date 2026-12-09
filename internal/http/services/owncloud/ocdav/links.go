@@ -272,14 +272,49 @@ func (s *svc) resolveLinkHref(ctx context.Context, r *http.Request, md *provider
 	case li.TargetHref != "":
 		href, ok = li.TargetHref, true
 	case li.TargetPath != "":
-		href, ok = s.statLinkTarget(ctx, li.TargetPath)
+		var info *provider.ResourceInfo
+		if info, ok = s.statTarget(ctx, li.TargetPath); ok {
+			if isPublicLinkRequest(ctx) {
+				href, ok = publicHref(ctx, info)
+			} else {
+				href, ok = spaceHref(davBaseURI(ctx), info)
+			}
+		}
 	default:
 		ok = false
 	}
 	if !ok {
 		return "", false
 	}
+	if isPublicLinkRequest(ctx) {
+		// public-files is not behind the signed_url authentication, and the
+		// href already carries the token that scopes the request
+		return href, true
+	}
 	return s.signRedirectHref(ctx, r, href), true
+}
+
+// publicHref returns the href of info, a resource within a public link, in the
+// public-files endpoint serving the current request. The public storage
+// provider reports the path of the resource under /public/<token> but keeps
+// the space id of its owner, so spaceHref does not apply.
+func publicHref(ctx context.Context, info *provider.ResourceInfo) (string, bool) {
+	token, _ := ctx.Value(ctxPublicLink).(string)
+	base, _ := ctx.Value(ctxKeyBaseURI).(string)
+	prefix := "/public/" + token
+	if token == "" || base == "" || !isWithin(path.Clean(info.Path), prefix) {
+		return "", false
+	}
+	href := encodePath(path.Join(base, token, strings.TrimPrefix(path.Clean(info.Path), prefix)))
+	if info.Type == provider.ResourceType_RESOURCE_TYPE_CONTAINER {
+		href += "/"
+	}
+	return href, true
+}
+
+func davBaseURI(ctx context.Context) string {
+	davBase, _ := ctx.Value(ctxKeyDavBaseURI).(string)
+	return davBase
 }
 
 // signRedirectHref appends signed-url query parameters to href, when the
@@ -324,24 +359,33 @@ func (s *svc) signRedirectHref(ctx context.Context, r *http.Request, href string
 // statLinkTarget stats the absolute target of a symlink on behalf of the
 // current user, and returns its href in the spaces endpoint if it exists.
 func (s *svc) statLinkTarget(ctx context.Context, target string) (string, bool) {
-	log := appctx.GetLogger(ctx)
-	davBase, _ := ctx.Value(ctxKeyDavBaseURI).(string)
+	davBase := davBaseURI(ctx)
 	if davBase == "" {
 		// e.g. the legacy /webdav endpoint, which does not expose spaces
 		return "", false
 	}
+	info, ok := s.statTarget(ctx, target)
+	if !ok {
+		return "", false
+	}
+	return spaceHref(davBase, info)
+}
+
+// statTarget stats target on behalf of the current user.
+func (s *svc) statTarget(ctx context.Context, target string) (*provider.ResourceInfo, bool) {
+	log := appctx.GetLogger(ctx)
 	client, err := service.Gateway(ctx)
 	if err != nil {
 		log.Error().Err(err).Msg("ocdav: error getting gateway client to stat link target")
-		return "", false
+		return nil, false
 	}
 	res, err := client.Stat(ctx, &provider.StatRequest{Ref: &provider.Reference{Path: target}})
 	if err != nil || res.Status.Code != rpc.Code_CODE_OK {
 		// no storage for this path, not found or not accessible: the link stays opaque
 		log.Debug().Err(err).Str("target", target).Interface("status", res.GetStatus()).Msg("ocdav: link target not resolved")
-		return "", false
+		return nil, false
 	}
-	return spaceHref(davBase, res.Info)
+	return res.Info, true
 }
 
 // readShellLink returns the parsed content of a .lnk file, or nil if it can
