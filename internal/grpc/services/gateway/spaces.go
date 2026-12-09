@@ -131,7 +131,7 @@ func (s *svc) fetchSpace(ctx context.Context, spaceID string) (*provider.Storage
 func (s *svc) checkSpaceManager(ctx context.Context, user *userpb.User, spaceID string) *rpc.Status {
 	root, err := spaces.DecodeSpaceID(spaceID)
 	if err != nil {
-		return status.NewInvalidArg(ctx, "gateway: invalid spaceID")
+		return status.NewNotFound(ctx, "gateway: invalid spaceID")
 	}
 
 	if path.Clean(root) == path.Clean(s.getHome(ctx)) {

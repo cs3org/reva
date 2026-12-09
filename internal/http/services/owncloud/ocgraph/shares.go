@@ -638,7 +638,7 @@ func (s *svc) getSharedByMe(w http.ResponseWriter, r *http.Request) {
 	if spaceID != "" {
 		_, id, ok := strings.Cut(spaceID, "$")
 		if !ok {
-			handleBadRequest(ctx, errors.New("invalid spaceId: expected <storage_id>$<space_id>"), w)
+			handleCustomError(ctx, errors.New("invalid spaceId: expected <storage_id>$<space_id>"), http.StatusNotFound, w)
 			return
 		}
 

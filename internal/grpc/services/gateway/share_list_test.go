@@ -100,12 +100,19 @@ func TestListSharesOnlyReturnsManageableShares(t *testing.T) {
 			"no filter":     nil,
 			"other creator": {creator(other)},
 			"me and other":  {creator(me.Id), creator(other)},
-			"space only":    {revashare.SpaceIDFilter("space")},
 		} {
 			res, err := gw.ListShares(ctx, &collaboration.ListSharesRequest{Filters: filters})
 			require.NoError(t, err, name)
 			assert.Equal(t, rpc.Code_CODE_INVALID_ARGUMENT, res.Status.Code, name)
 		}
+	})
+
+	t.Run("a listing by an invalid space id is not found", func(t *testing.T) {
+		res, err := gw.ListShares(ctx, &collaboration.ListSharesRequest{Filters: []*collaboration.Filter{
+			revashare.SpaceIDFilter("space"),
+		}})
+		require.NoError(t, err)
+		assert.Equal(t, rpc.Code_CODE_NOT_FOUND, res.Status.Code)
 	})
 
 	t.Run("only owned shares and shares on manageable resources are returned", func(t *testing.T) {
