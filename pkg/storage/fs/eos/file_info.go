@@ -173,6 +173,11 @@ func reconcileDereferencedSymlink(requested string, fi *eosclient.FileInfo) *eos
 	}
 	reconciled := *fi
 	reconciled.IsDir = false
+	// permissionSet evaluates the mode bits of the parent folder for anything
+	// that is not a directory, but fixupACLsAndAttrs has not filled those in
+	// for a directory record. Keep authorizing against the resolved
+	// directory's own mode, as before the reconciliation.
+	reconciled.ParentMode, reconciled.ParentUID, reconciled.ParentGID = fi.Mode, fi.UID, fi.GID
 	reconciled.LinkTarget = fi.File
 	reconciled.File = requested
 	return &reconciled

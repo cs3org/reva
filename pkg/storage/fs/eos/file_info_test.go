@@ -89,3 +89,23 @@ func TestReconcileDereferencedSymlink(t *testing.T) {
 		})
 	}
 }
+
+// TestReconcileDereferencedSymlinkPermissions makes sure the reported symlink
+// is still authorized against the resolved directory's mode bits, which
+// permissionSet reads from the Parent* fields for anything but a directory.
+func TestReconcileDereferencedSymlinkPermissions(t *testing.T) {
+	fi := &eosclient.FileInfo{
+		IsDir: true,
+		File:  "/eos/user/l/lopresti/Corner cases",
+		Mode:  0o755,
+		UID:   1000,
+		GID:   2000,
+	}
+	got := reconcileDereferencedSymlink("/eos/user/l/lopresti/symlink", fi)
+	if got.ParentMode != 0o755 || got.ParentUID != 1000 || got.ParentGID != 2000 {
+		t.Errorf("Parent mode/uid/gid = %o/%d/%d, want 755/1000/2000", got.ParentMode, got.ParentUID, got.ParentGID)
+	}
+	if fi.ParentMode != 0 || fi.IsDir != true {
+		t.Errorf("the input must not be modified, got %+v", fi)
+	}
+}
