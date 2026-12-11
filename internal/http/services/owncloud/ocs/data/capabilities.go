@@ -137,7 +137,7 @@ type CapabilitiesFiles struct {
 	Undelete          ocsBool                      `json:"undelete"           xml:"undelete"`
 	Versioning        ocsBool                      `json:"versioning"         xml:"versioning"`
 	Favorites         ocsBool                      `json:"favorites"          xml:"favorites"`
-	PermanentDeletion ocsBool                      `json:"permanent_deletion" xml:"permanent_deletion"`
+	PermanentDeletion ocsBool                      `json:"permanent_deletion" mapstructure:"permanent_deletion" xml:"permanent_deletion"`
 	BlacklistedFiles  []string                     `json:"blacklisted_files"  mapstructure:"blacklisted_files" xml:"blacklisted_files>element"`
 	TusSupport        *CapabilitiesFilesTusSupport `json:"tus_support"        mapstructure:"tus_support"       xml:"tus_support"`
 	Thumbnail         *CapabilitiesFilesThumbnail  `json:"thumbnail"          mapstructure:"thumbnail"         xml:"thumbnail"`
