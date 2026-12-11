@@ -26,6 +26,7 @@ import (
 	provider "github.com/cs3org/go-cs3apis/cs3/storage/provider/v1beta1"
 	"github.com/pkg/errors"
 	"gorm.io/driver/mysql"
+	"gorm.io/driver/postgres"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 
@@ -37,6 +38,7 @@ import (
 	"github.com/cs3org/reva/v3/pkg/sharedconf"
 	"github.com/cs3org/reva/v3/pkg/spaces"
 	"github.com/cs3org/reva/v3/pkg/utils/cfg"
+	"github.com/cs3org/reva/v3/pkg/utils/dbutil"
 )
 
 func init() {
@@ -83,6 +85,9 @@ func New(m map[string]any) (labels.Manager, error) {
 	switch c.Engine {
 	case "sqlite":
 		db, err = gorm.Open(sqlite.Open(c.DBName), &gorm.Config{})
+	case "postgres":
+		dsn := dbutil.PostgresDSN(c.DBHost, c.DBPort, c.DBUsername, c.DBPassword, c.DBName)
+		db, err = gorm.Open(postgres.Open(dsn), &gorm.Config{})
 	case "mysql":
 		dsn := fmt.Sprintf("%s:%s@tcp(%s:%d)/%s?parseTime=true", c.DBUsername, c.DBPassword, c.DBHost, c.DBPort, c.DBName)
 		db, err = gorm.Open(mysql.Open(dsn), &gorm.Config{})
@@ -92,6 +97,9 @@ func New(m map[string]any) (labels.Manager, error) {
 	}
 	if err != nil {
 		return nil, errors.Wrap(err, "Failed to connect to labels database using engine "+c.Engine)
+	}
+	if err := dbutil.ConfigurePool(db, c.DBName); err != nil {
+		return nil, errors.Wrap(err, "failed to configure DB connection pool")
 	}
 
 	// Migrate schemas
