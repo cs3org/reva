@@ -231,7 +231,7 @@ func TestResultSetsAreClosed(t *testing.T) {
 		if err := fs.addToMetadataDB(ctx, res, "key", "value"); err != nil {
 			t.Fatal(err)
 		}
-		if err := fs.addToACLDB(ctx, res, "einstein", "owner"); err != nil {
+		if err := fs.addToACLDB(ctx, fs.wrap(ctx, res), "user:primary:einstein@idp", "owner"); err != nil {
 			t.Fatal(err)
 		}
 
@@ -248,6 +248,16 @@ func TestResultSetsAreClosed(t *testing.T) {
 		if _, err := fs.ListGrants(ctx, &provider.Reference{Path: res}); err != nil {
 			t.Fatal(err)
 		}
+	}
+
+	// A NULL role makes the Scan in ListGrants fail, which is the early return
+	// that abandons the result set; only the deferred Close releases it.
+	nullACL := "/null-acl"
+	if _, err := db.Exec("INSERT INTO user_interaction (resource, grantee, role) VALUES (?, ?, NULL)", fs.wrap(ctx, nullACL), "user:primary:marie@idp"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fs.ListGrants(ctx, &provider.Reference{Path: nullACL}); err == nil {
+		t.Fatal("expected a scan error for the NULL role")
 	}
 
 	// Full iteration closes the rows implicitly, so the case that actually
