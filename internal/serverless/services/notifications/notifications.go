@@ -38,9 +38,10 @@ import (
 	"github.com/cs3org/reva/v3/pkg/rserverless"
 	"github.com/cs3org/reva/v3/pkg/sharedconf"
 	"github.com/cs3org/reva/v3/pkg/utils/cfg"
+	"github.com/cs3org/reva/v3/pkg/utils/dbutil"
+	"github.com/glebarez/sqlite"
 	"github.com/rs/zerolog"
 	"gorm.io/driver/mysql"
-	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 )
 
@@ -217,7 +218,7 @@ func openDB(c revadcfg.Database) (*gorm.DB, error) {
 	gormCfg := &gorm.Config{}
 	switch c.Engine {
 	case "sqlite":
-		return gorm.Open(sqlite.Open(c.DBName), gormCfg)
+		return gorm.Open(sqlite.Open(dbutil.SQLiteDSN(c.DBName)), gormCfg)
 	default:
 		dsn := fmt.Sprintf("%s:%s@tcp(%s:%d)/%s?parseTime=true", c.DBUsername, c.DBPassword, c.DBHost, c.DBPort, c.DBName)
 		return gorm.Open(mysql.Open(dsn), gormCfg)
