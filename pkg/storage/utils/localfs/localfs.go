@@ -848,9 +848,7 @@ func (fs *localfs) GetHome(ctx context.Context) (string, error) {
 		err = errors.Wrap(err, "local: wrap: no user in ctx and home is enabled")
 		return "", err
 	}
-	relativeHome := templates.WithUser(u, fs.conf.UserLayout)
-
-	return relativeHome, nil
+	return templates.WithUser(u, fs.conf.UserLayout), nil
 }
 
 func (fs *localfs) CreateHome(ctx context.Context) error {
