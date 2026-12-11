@@ -20,7 +20,9 @@ package gateway
 
 import (
 	"context"
+	"path"
 
+	userpb "github.com/cs3org/go-cs3apis/cs3/identity/user/v1beta1"
 	rpc "github.com/cs3org/go-cs3apis/cs3/rpc/v1beta1"
 	provider "github.com/cs3org/go-cs3apis/cs3/storage/provider/v1beta1"
 	"github.com/pkg/errors"
@@ -124,6 +126,30 @@ func (s *svc) fetchSpace(ctx context.Context, spaceID string) (*provider.Storage
 	space := res.StorageSpaces[0]
 	_ = s.spaceInfoCache.SetWithExpire(spaceID, space, s.spaceInfoCacheTTL)
 	return space, nil
+}
+
+func (s *svc) checkSpaceManager(ctx context.Context, user *userpb.User, spaceID string) *rpc.Status {
+	root, err := spaces.DecodeSpaceID(spaceID)
+	if err != nil {
+		return status.NewNotFound(ctx, "gateway: invalid spaceID")
+	}
+
+	if path.Clean(root) == path.Clean(s.getHome(ctx)) {
+		return nil
+	}
+
+	space, err := s.fetchSpace(ctx, spaceID)
+	if err != nil {
+		return status.NewStatusFromErrType(ctx, "gateway: error fetching space", err)
+	}
+
+	perms := &provider.ResourcePermissions{}
+	spaces.MergeRolesWithPermissions(perms, space.GetRoles(), user)
+	if perms.UpdateGrant || perms.RemoveGrant || space.GetOwner().GetId().GetOpaqueId() == user.GetId().GetOpaqueId() {
+		return nil
+	}
+
+	return status.NewPermissionDenied(ctx, nil, "gateway: user does not manage the space")
 }
 
 func (s *svc) UpdateStorageSpace(ctx context.Context, req *provider.UpdateStorageSpaceRequest) (*provider.UpdateStorageSpaceResponse, error) {

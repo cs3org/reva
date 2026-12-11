@@ -29,13 +29,18 @@ import (
 
 	gateway "github.com/cs3org/go-cs3apis/cs3/gateway/v1beta1"
 	userpb "github.com/cs3org/go-cs3apis/cs3/identity/user/v1beta1"
+	rpc "github.com/cs3org/go-cs3apis/cs3/rpc/v1beta1"
 	collaboration "github.com/cs3org/go-cs3apis/cs3/sharing/collaboration/v1beta1"
 	link "github.com/cs3org/go-cs3apis/cs3/sharing/link/v1beta1"
+	ocm "github.com/cs3org/go-cs3apis/cs3/sharing/ocm/v1beta1"
 	provider "github.com/cs3org/go-cs3apis/cs3/storage/provider/v1beta1"
 	types "github.com/cs3org/go-cs3apis/cs3/types/v1beta1"
 
 	"github.com/cs3org/reva/v3/pkg/appctx"
 	"github.com/cs3org/reva/v3/pkg/permissions"
+	revashare "github.com/cs3org/reva/v3/pkg/share"
+	"google.golang.org/grpc"
+	"google.golang.org/protobuf/proto"
 )
 
 type labeledItemsBody struct {
@@ -177,4 +182,91 @@ func TestSharedByMeReportsLabels(t *testing.T) {
 			t.Errorf("item %s: labels = %v, want %v", item.Name, *item.Labels, want[item.Name])
 		}
 	}
+}
+
+type filtersGateway struct {
+	labelsGateway
+	shareStatus, linkStatus     *rpc.Status
+	shareFilters                []*collaboration.Filter
+	linkFilters                 []*link.ListPublicSharesRequest_Filter
+	shareCalls, linkCalls, ocms int
+}
+
+func (g *filtersGateway) ListExistingShares(_ context.Context, req *collaboration.ListSharesRequest, _ ...grpc.CallOption) (*gateway.ListExistingSharesResponse, error) {
+	g.shareCalls++
+	g.shareFilters = req.Filters
+	if g.shareStatus != nil {
+		return &gateway.ListExistingSharesResponse{Status: g.shareStatus}, nil
+	}
+	return &gateway.ListExistingSharesResponse{Status: &rpc.Status{Code: rpc.Code_CODE_OK}}, nil
+}
+
+func (g *filtersGateway) ListExistingPublicShares(_ context.Context, req *link.ListPublicSharesRequest, _ ...grpc.CallOption) (*gateway.ListExistingPublicSharesResponse, error) {
+	g.linkCalls++
+	g.linkFilters = req.Filters
+	if g.linkStatus != nil {
+		return &gateway.ListExistingPublicSharesResponse{Status: g.linkStatus}, nil
+	}
+	return &gateway.ListExistingPublicSharesResponse{Status: &rpc.Status{Code: rpc.Code_CODE_OK}}, nil
+}
+
+func (g *filtersGateway) ListExistingOCMShares(_ context.Context, _ *ocm.ListOCMSharesRequest, _ ...grpc.CallOption) (*gateway.ListExistingOCMSharesResponse, error) {
+	g.ocms++
+	return &gateway.ListExistingOCMSharesResponse{Status: &rpc.Status{Code: rpc.Code_CODE_OK}}, nil
+}
+
+func TestSharedByMeFiltersBySpace(t *testing.T) {
+	me := &userpb.User{Id: &userpb.UserId{OpaqueId: "me"}}
+	ctx := appctx.ContextSetUser(context.Background(), me)
+	s := &svc{c: &config{OCMEnabled: true}}
+
+	get := func(query string, g *filtersGateway) *httptest.ResponseRecorder {
+		g.user = me
+		stampGateway(g)
+		req := httptest.NewRequest(http.MethodGet, "/me/drive/sharedByMe"+query, nil).WithContext(ctx)
+		rec := httptest.NewRecorder()
+		s.getSharedByMe(rec, req)
+		return rec
+	}
+	shareFiltersEqual := func(got, want []*collaboration.Filter) bool {
+		return slices.EqualFunc(got, want, func(a, b *collaboration.Filter) bool { return proto.Equal(a, b) })
+	}
+	linkFiltersEqual := func(got, want []*link.ListPublicSharesRequest_Filter) bool {
+		return slices.EqualFunc(got, want, func(a, b *link.ListPublicSharesRequest_Filter) bool { return proto.Equal(a, b) })
+	}
+
+	t.Run("with a space, the shares and links of the space are listed", func(t *testing.T) {
+		g := &filtersGateway{}
+		if rec := get("?spaceId=eosproject$space-a", g); rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, body %s", rec.Code, rec.Body.String())
+		}
+
+		if want := []*collaboration.Filter{revashare.SpaceIDFilter("space-a")}; !shareFiltersEqual(g.shareFilters, want) {
+			t.Errorf("share filters = %v, want %v", g.shareFilters, want)
+		}
+		wantLinks := []*link.ListPublicSharesRequest_Filter{{
+			Type: link.ListPublicSharesRequest_Filter_TYPE_SPACE_ID,
+			Term: &link.ListPublicSharesRequest_Filter_SpaceId{SpaceId: "space-a"},
+		}}
+		if !linkFiltersEqual(g.linkFilters, wantLinks) {
+			t.Errorf("link filters = %v, want %v", g.linkFilters, wantLinks)
+		}
+	})
+
+	t.Run("a rejected listing is reported with its HTTP status", func(t *testing.T) {
+		denied := &rpc.Status{Code: rpc.Code_CODE_PERMISSION_DENIED}
+		for _, tc := range []struct {
+			name string
+			g    *filtersGateway
+			want int
+		}{
+			{"shares", &filtersGateway{shareStatus: denied}, http.StatusForbidden},
+			{"links", &filtersGateway{linkStatus: denied}, http.StatusForbidden},
+			{"space not found", &filtersGateway{shareStatus: &rpc.Status{Code: rpc.Code_CODE_NOT_FOUND}}, http.StatusNotFound},
+		} {
+			if rec := get("?spaceId=eosproject$space-a", tc.g); rec.Code != tc.want {
+				t.Errorf("%s: status = %d, want %d", tc.name, rec.Code, tc.want)
+			}
+		}
+	})
 }
