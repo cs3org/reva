@@ -37,6 +37,7 @@ import (
 	"github.com/cs3org/reva/v3/pkg/sharedconf"
 	"github.com/cs3org/reva/v3/pkg/spaces"
 	"github.com/cs3org/reva/v3/pkg/utils/cfg"
+	"github.com/cs3org/reva/v3/pkg/utils/dbutil"
 )
 
 func init() {
@@ -82,7 +83,7 @@ func New(m map[string]any) (labels.Manager, error) {
 	var err error
 	switch c.Engine {
 	case "sqlite":
-		db, err = gorm.Open(sqlite.Open(c.DBName), &gorm.Config{})
+		db, err = gorm.Open(sqlite.Open(dbutil.SQLiteDSN(c.DBName)), &gorm.Config{})
 	case "mysql":
 		dsn := fmt.Sprintf("%s:%s@tcp(%s:%d)/%s?parseTime=true", c.DBUsername, c.DBPassword, c.DBHost, c.DBPort, c.DBName)
 		db, err = gorm.Open(mysql.Open(dsn), &gorm.Config{})

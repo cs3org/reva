@@ -9,6 +9,7 @@ import (
 	shareregistry "github.com/cs3org/reva/v3/pkg/share/manager/registry"
 	model "github.com/cs3org/reva/v3/pkg/share/manager/sql/model"
 	"github.com/cs3org/reva/v3/pkg/sharedconf"
+	"github.com/cs3org/reva/v3/pkg/utils/dbutil"
 	"github.com/glebarez/sqlite"
 	"gorm.io/driver/mysql"
 	"gorm.io/gorm"
@@ -48,7 +49,7 @@ func getDb(c Config) (*gorm.DB, error) {
 	}
 	switch c.Engine {
 	case "sqlite":
-		return gorm.Open(sqlite.Open(c.DBName), gormCfg)
+		return gorm.Open(sqlite.Open(dbutil.SQLiteDSN(c.DBName)), gormCfg)
 	case "mysql":
 		dsn := fmt.Sprintf("%s:%s@tcp(%s:%d)/%s?parseTime=true", c.DBUsername, c.DBPassword, c.DBHost, c.DBPort, c.DBName)
 		return gorm.Open(mysql.Open(dsn), gormCfg)
