@@ -19,6 +19,8 @@
 package dbutil
 
 import (
+	"net/url"
+	"strings"
 	"time"
 
 	"gorm.io/gorm"
@@ -36,11 +38,36 @@ const (
 	ConnMaxIdleTime = 5 * time.Minute
 )
 
+// InMemorySQLite reports whether a SQLite DSN names a database that lives only
+// in memory. Such a database is dropped as soon as its last connection closes,
+// so the pool must keep one connection open and must not expire it.
+func InMemorySQLite(dsn string) bool {
+	if dsn == "" {
+		return false
+	}
+	name := dsn
+	if i := strings.IndexByte(name, '?'); i >= 0 {
+		if q, err := url.ParseQuery(name[i+1:]); err == nil && q.Get("mode") == "memory" {
+			return true
+		}
+		name = name[:i]
+	}
+	return name == ":memory:" || strings.HasPrefix(name, "file::memory:")
+}
+
 // ConfigurePool applies bounded connection pool settings to a gorm handle.
-func ConfigurePool(db *gorm.DB) error {
+// dbName is the configured database name. An in-memory SQLite database keeps a
+// single connection and no expiry: closing the last connection would drop the
+// schema, and a second connection would open a second, empty database.
+func ConfigurePool(db *gorm.DB, dbName string) error {
 	sqlDB, err := db.DB()
 	if err != nil {
 		return err
+	}
+	if InMemorySQLite(dbName) {
+		sqlDB.SetMaxOpenConns(1)
+		sqlDB.SetMaxIdleConns(1)
+		return nil
 	}
 	sqlDB.SetMaxOpenConns(MaxOpenConns)
 	sqlDB.SetMaxIdleConns(MaxIdleConns)

@@ -58,7 +58,7 @@ func getDb(c Config) (*gorm.DB, error) {
 	case "sqlite":
 		db, err = gorm.Open(sqlite.Open(c.DBName), gormCfg)
 	case "postgres":
-		dsn := fmt.Sprintf("host=%s port=%d user=%s password=%s dbname=%s sslmode=disable", c.DBHost, c.DBPort, c.DBUsername, c.DBPassword, c.DBName)
+		dsn := dbutil.PostgresDSN(c.DBHost, c.DBPort, c.DBUsername, c.DBPassword, c.DBName)
 		db, err = gorm.Open(postgres.Open(dsn), gormCfg)
 	case "mysql":
 		dsn := fmt.Sprintf("%s:%s@tcp(%s:%d)/%s?parseTime=true", c.DBUsername, c.DBPassword, c.DBHost, c.DBPort, c.DBName)
@@ -70,7 +70,7 @@ func getDb(c Config) (*gorm.DB, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := dbutil.ConfigurePool(db); err != nil {
+	if err := dbutil.ConfigurePool(db, c.DBName); err != nil {
 		return nil, errors.Wrap(err, "failed to configure DB connection pool")
 	}
 	return db, nil

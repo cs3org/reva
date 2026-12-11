@@ -129,7 +129,7 @@ func New(ctx context.Context, m map[string]any) (projects.Catalogue, error) {
 	case "sqlite":
 		db, err = gorm.Open(sqlite.Open(c.DBName), &gorm.Config{})
 	case "postgres":
-		dsn := fmt.Sprintf("host=%s port=%d user=%s password=%s dbname=%s sslmode=disable", c.DBHost, c.DBPort, c.DBUsername, c.DBPassword, c.DBName)
+		dsn := dbutil.PostgresDSN(c.DBHost, c.DBPort, c.DBUsername, c.DBPassword, c.DBName)
 		db, err = gorm.Open(postgres.Open(dsn), &gorm.Config{})
 	case "mysql":
 		dsn := fmt.Sprintf("%s:%s@tcp(%s:%d)/%s?parseTime=true", c.DBUsername, c.DBPassword, c.DBHost, c.DBPort, c.DBName)
@@ -141,7 +141,7 @@ func New(ctx context.Context, m map[string]any) (projects.Catalogue, error) {
 	if err != nil {
 		return nil, errors.Wrap(err, "Failed to connect to Projects database using engine "+c.Engine)
 	}
-	if err := dbutil.ConfigurePool(db); err != nil {
+	if err := dbutil.ConfigurePool(db, c.DBName); err != nil {
 		return nil, errors.Wrap(err, "failed to configure DB connection pool")
 	}
 

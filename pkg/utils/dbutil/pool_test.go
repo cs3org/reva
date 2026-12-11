@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"gorm.io/driver/postgres"
+	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 )
 
@@ -21,7 +22,7 @@ func TestConfigurePoolBoundsConnections(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
-	if err := ConfigurePool(db); err != nil {
+	if err := ConfigurePool(db, ""); err != nil {
 		t.Fatalf("ConfigurePool: %v", err)
 	}
 	sqlDB, err := db.DB()
@@ -57,5 +58,39 @@ func TestConfigurePoolBoundsConnections(t *testing.T) {
 	}
 	if open := sqlDB.Stats().OpenConnections; open > MaxOpenConns {
 		t.Errorf("OpenConnections = %d, want <= %d", open, MaxOpenConns)
+	}
+}
+
+// TestConfigurePoolKeepsInMemorySQLite pins the in-memory special case: a single
+// connection, kept alive, so the schema is not dropped when the pool recycles.
+func TestConfigurePoolKeepsInMemorySQLite(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	if err := ConfigurePool(db, ":memory:"); err != nil {
+		t.Fatalf("ConfigurePool: %v", err)
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatalf("db.DB(): %v", err)
+	}
+	if got := sqlDB.Stats().MaxOpenConnections; got != 1 {
+		t.Errorf("MaxOpenConnections = %d, want 1", got)
+	}
+	if err := db.Exec("CREATE TABLE t (id INTEGER)").Error; err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	for i := 0; i < 5; i++ {
+		if err := db.Exec("INSERT INTO t (id) VALUES (?)", i).Error; err != nil {
+			t.Fatalf("insert %d: %v", i, err)
+		}
+	}
+	var n int64
+	if err := db.Raw("SELECT count(*) FROM t").Scan(&n).Error; err != nil {
+		t.Fatalf("count: %v", err)
+	}
+	if n != 5 {
+		t.Errorf("count = %d, want 5", n)
 	}
 }
