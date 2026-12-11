@@ -16,32 +16,32 @@
           {
             "key": "schedule",
             "type": "string",
-            "description": "Schedule is the interval the job runs on, e.g. \"@daily\".",
-            "source": "pkg/reconciliation/reconciliation.go#L75"
+            "description": "Schedule is when the job runs: an interval such as \"@daily\", or a cron\nexpression such as \"5 0 * * *\".",
+            "source": "pkg/reconciliation/reconciliation.go#L76"
           },
           {
             "key": "dry_run",
             "type": "bool",
             "description": "DryRun, when set, makes the job log and report what it would do without\ntouching the share database.",
-            "source": "pkg/reconciliation/reconciliation.go#L78"
+            "source": "pkg/reconciliation/reconciliation.go#L79"
           },
           {
             "key": "run_on_start",
             "type": "bool",
             "description": "RunOnStart fires the job once as soon as the runner starts, instead of\nwaiting a full interval for the first run.",
-            "source": "pkg/reconciliation/reconciliation.go#L81"
+            "source": "pkg/reconciliation/reconciliation.go#L82"
           },
           {
             "key": "log_file",
             "type": "string",
             "description": "LogFile is the path the job writes its own log to. It takes \"stdout\" or\n\"stderr\" to write to the standard streams instead.",
-            "source": "pkg/reconciliation/reconciliation.go#L84"
+            "source": "pkg/reconciliation/reconciliation.go#L85"
           },
           {
             "key": "spaces_per_batch",
             "type": "int",
             "description": "SpacesPerBatch is how many spaces one listing covers, trading memory for\nround trips. The bound is in spaces, not in shares, so one space holding\na great many shares is still read whole. Unset means no batching: every\nspace in one listing.",
-            "source": "pkg/reconciliation/reconciliation.go#L89"
+            "source": "pkg/reconciliation/reconciliation.go#L90"
           }
         ]
       }

@@ -5,8 +5,8 @@ url: "https://github.com/cs3org/reva"
 landingURL: "https://cernbox.web.cern.ch"
 logo: docs/static/logo.svg
 # softwareVersion and releaseDate are updated automatically
-softwareVersion: "3.16.0"
-releaseDate: "2026-11-30"
+softwareVersion: "3.17.0"
+releaseDate: "2026-12-11"
 
 platforms:
   - linux

@@ -18,64 +18,64 @@
             "type": "string",
             "default": "\"/\"",
             "description": "The path where the file system would be mounted.",
-            "source": "internal/grpc/services/storageprovider/storageprovider.go#L70"
+            "source": "internal/grpc/services/storageprovider/storageprovider.go#L71"
           },
           {
             "key": "mount_id",
             "type": "string",
             "default": "\"00000000-0000-0000-0000-000000000000\"",
             "description": "The ID of the mounted file system.",
-            "source": "internal/grpc/services/storageprovider/storageprovider.go#L71"
+            "source": "internal/grpc/services/storageprovider/storageprovider.go#L72"
           },
           {
             "key": "driver",
             "type": "string",
             "default": "\"localhome\"",
             "description": "The storage driver to be used.",
-            "source": "internal/grpc/services/storageprovider/storageprovider.go#L72"
+            "source": "internal/grpc/services/storageprovider/storageprovider.go#L73"
           },
           {
             "key": "drivers",
             "type": "map[string]map[string]any",
-            "source": "internal/grpc/services/storageprovider/storageprovider.go#L73"
+            "source": "internal/grpc/services/storageprovider/storageprovider.go#L74"
           },
           {
             "key": "expose_data_server",
             "type": "bool",
             "default": "false",
             "description": "if true the client will be able to upload/download directly to it",
-            "source": "internal/grpc/services/storageprovider/storageprovider.go#L74"
+            "source": "internal/grpc/services/storageprovider/storageprovider.go#L75"
           },
           {
             "key": "available_checksums",
             "type": "map[string]uint32",
             "default": "map[string]uint32{…}",
             "description": "List of available checksums.",
-            "source": "internal/grpc/services/storageprovider/storageprovider.go#L75"
+            "source": "internal/grpc/services/storageprovider/storageprovider.go#L76"
           },
           {
             "key": "custom_mime_types_json",
             "type": "string",
             "description": "An optional mapping file with the list of supported custom file extensions and corresponding mime types.",
-            "source": "internal/grpc/services/storageprovider/storageprovider.go#L76"
+            "source": "internal/grpc/services/storageprovider/storageprovider.go#L77"
           },
           {
             "key": "gatewaysvc",
             "type": "string",
             "default": "shared gatewaysvc",
-            "source": "internal/grpc/services/storageprovider/storageprovider.go#L77"
+            "source": "internal/grpc/services/storageprovider/storageprovider.go#L78"
           },
           {
             "key": "provides_space_type",
             "type": "string",
             "description": "Defines which type of spaces this storage provider provides (e.g. home, project, ...).",
-            "source": "internal/grpc/services/storageprovider/storageprovider.go#L78"
+            "source": "internal/grpc/services/storageprovider/storageprovider.go#L79"
           },
           {
             "key": "space_depth",
             "type": "int",
             "description": "Defines at which level spaces start. E.g. if spaces are located under '/eos/{space}', this would be 2. Any number lower than the depth of the SP's mount_path means only one space is provided by this StorageProvider.",
-            "source": "internal/grpc/services/storageprovider/storageprovider.go#L79"
+            "source": "internal/grpc/services/storageprovider/storageprovider.go#L80"
           }
         ]
       }

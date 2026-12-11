@@ -17,6 +17,12 @@
             "key": "logs",
             "type": "struct{Namespace string}",
             "source": "pkg/logger/metrics.go#L45"
+          },
+          {
+            "key": "stats",
+            "type": "*struct{Namespace string}",
+            "description": "Stats is the stats collector's section, nil when it is not configured.",
+            "source": "pkg/logger/metrics.go#L50"
           }
         ]
       }

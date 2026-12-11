@@ -17,75 +17,88 @@
             "key": "files_namespace",
             "type": "string",
             "description": "FilesNamespace prefixes the namespace, optionally with user information.\nExample: if FilesNamespace is /users/{{substr 0 1 .Username}}/{{.Username}}\nand received path is /docs the internal path will be:\n/users/\u003cfirst char of username\u003e/\u003cusername\u003e/docs",
-            "source": "internal/http/services/owncloud/ocdav/ocdav.go#L111"
+            "source": "internal/http/services/owncloud/ocdav/ocdav.go#L112"
           },
           {
             "key": "webdav_namespace",
             "type": "string",
             "description": "WebdavNamespace prefixes the namespace, optionally with user information.\nExample: if WebdavNamespace is /users/{{substr 0 1 .Username}}/{{.Username}}\nand received path is /docs the internal path will be:\n/users/\u003cfirst char of username\u003e/\u003cusername\u003e/docs",
-            "source": "internal/http/services/owncloud/ocdav/ocdav.go#L116"
+            "source": "internal/http/services/owncloud/ocdav/ocdav.go#L117"
           },
           {
             "key": "ocm_namespace",
             "type": "string",
             "default": "\"/ocm\"",
-            "source": "internal/http/services/owncloud/ocdav/ocdav.go#L117"
+            "source": "internal/http/services/owncloud/ocdav/ocdav.go#L118"
           },
           {
             "key": "gatewaysvc",
             "type": "string",
             "default": "shared gatewaysvc",
-            "source": "internal/http/services/owncloud/ocdav/ocdav.go#L118"
+            "source": "internal/http/services/owncloud/ocdav/ocdav.go#L119"
           },
           {
             "key": "timeout",
             "type": "int64",
-            "source": "internal/http/services/owncloud/ocdav/ocdav.go#L119"
+            "source": "internal/http/services/owncloud/ocdav/ocdav.go#L120"
           },
           {
             "key": "insecure",
             "type": "bool",
             "default": "false",
             "description": "Whether to skip certificate checks when sending requests.",
-            "source": "internal/http/services/owncloud/ocdav/ocdav.go#L120"
+            "source": "internal/http/services/owncloud/ocdav/ocdav.go#L121"
           },
           {
             "key": "enable_http_tpc",
             "type": "bool",
             "description": "If true, HTTP COPY will expect the HTTP-TPC (third-party copy) headers",
-            "source": "internal/http/services/owncloud/ocdav/ocdav.go#L122"
+            "source": "internal/http/services/owncloud/ocdav/ocdav.go#L123"
           },
           {
             "key": "http_tpc_push_auth_header",
             "type": "string",
             "description": "The authentication scheme to use for the tpc push call when userinfo part is specified in the Destination header uri. Default value is 'bearer'.\nPossible values:\n\"bearer\"\t\t\t\tresults in header: Authorization: Bearer ...token...\n\"x-access-token\":\tresults in header: X-Access-Token: ...token...",
-            "source": "internal/http/services/owncloud/ocdav/ocdav.go#L127"
+            "source": "internal/http/services/owncloud/ocdav/ocdav.go#L128"
           },
           {
             "key": "public_url",
             "type": "string",
-            "source": "internal/http/services/owncloud/ocdav/ocdav.go#L128"
+            "source": "internal/http/services/owncloud/ocdav/ocdav.go#L129"
           },
           {
             "key": "publiclink_download",
             "type": "*ConfigPublicLinkDownload",
-            "source": "internal/http/services/owncloud/ocdav/ocdav.go#L129"
+            "source": "internal/http/services/owncloud/ocdav/ocdav.go#L130"
           },
           {
             "key": "disabled_open_in_app_paths",
             "type": "[]string",
-            "source": "internal/http/services/owncloud/ocdav/ocdav.go#L130"
+            "source": "internal/http/services/owncloud/ocdav/ocdav.go#L131"
           },
           {
             "key": "my_office_files_projects",
             "type": "[]string",
             "default": "[]string{…}",
-            "source": "internal/http/services/owncloud/ocdav/ocdav.go#L131"
+            "source": "internal/http/services/owncloud/ocdav/ocdav.go#L132"
+          },
+          {
+            "key": "version",
+            "type": "string",
+            "default": "fmt.Sprintf(\"%d.%d.%d.0\", major, minor, micro)",
+            "description": "Version and VersionString are the server version in status.php, for example \"35.0.3.0\" and \"35.0.3\".\nClients compare them to the Nextcloud and ownCloud server versions. The default is the reva build version.",
+            "source": "internal/http/services/owncloud/ocdav/ocdav.go#L135"
+          },
+          {
+            "key": "version_string",
+            "type": "string",
+            "default": "fmt.Sprintf(\"%d.%d.%d\", major, minor, micro)",
+            "source": "internal/http/services/owncloud/ocdav/ocdav.go#L136"
           },
           {
             "key": "",
             "type": "ratelimit.ServiceConfig",
-            "source": "internal/http/services/owncloud/ocdav/ocdav.go#L136",
+            "source": "internal/http/services/owncloud/ocdav/ocdav.go#L141",
             "embeds": "ratelimit.ServiceConfig"
           }
         ]
@@ -96,17 +109,17 @@
           {
             "key": "max_num_files",
             "type": "int64",
-            "source": "internal/http/services/owncloud/ocdav/ocdav.go#L100"
+            "source": "internal/http/services/owncloud/ocdav/ocdav.go#L101"
           },
           {
             "key": "max_size",
             "type": "int64",
-            "source": "internal/http/services/owncloud/ocdav/ocdav.go#L101"
+            "source": "internal/http/services/owncloud/ocdav/ocdav.go#L102"
           },
           {
             "key": "public_folder",
             "type": "string",
-            "source": "internal/http/services/owncloud/ocdav/ocdav.go#L102"
+            "source": "internal/http/services/owncloud/ocdav/ocdav.go#L103"
           }
         ]
       }

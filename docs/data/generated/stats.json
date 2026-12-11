@@ -4,13 +4,13 @@
     "grpc-interceptors": 11,
     "grpc-services": 25,
     "http-middlewares": 5,
-    "http-services": 22,
+    "http-services": 23,
     "libraries": 6,
     "serverless-services": 4
   },
-  "components": 151,
+  "components": 152,
   "families": 32,
-  "release_date": "2026-11-30",
-  "releases": 77,
-  "version": "3.16.0"
+  "release_date": "2026-12-11",
+  "releases": 78,
+  "version": "3.17.0"
 }

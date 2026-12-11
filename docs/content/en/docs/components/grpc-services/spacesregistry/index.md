@@ -16,45 +16,45 @@
           {
             "key": "driver",
             "type": "string",
-            "source": "internal/grpc/services/spacesregistry/spacesregistry.go#L71"
+            "source": "internal/grpc/services/spacesregistry/spacesregistry.go#L68"
           },
           {
             "key": "drivers",
             "type": "map[string]map[string]any",
-            "source": "internal/grpc/services/spacesregistry/spacesregistry.go#L72"
+            "source": "internal/grpc/services/spacesregistry/spacesregistry.go#L69"
           },
           {
             "key": "user_space",
             "type": "string",
             "default": "\"/home\"",
-            "source": "internal/grpc/services/spacesregistry/spacesregistry.go#L73"
+            "source": "internal/grpc/services/spacesregistry/spacesregistry.go#L70"
           },
           {
             "key": "public_spaces",
             "type": "map[string]map[string]string",
             "description": "Provide a list of public spaces, where we map\nname:\n - path: \u003cpath\u003e\n - description: \u003cdescription\u003e",
-            "source": "internal/grpc/services/spacesregistry/spacesregistry.go#L78"
+            "source": "internal/grpc/services/spacesregistry/spacesregistry.go#L75"
           },
           {
             "key": "resource_info_caches",
             "type": "map[string]map[string]any",
-            "source": "internal/grpc/services/spacesregistry/spacesregistry.go#L79"
+            "source": "internal/grpc/services/spacesregistry/spacesregistry.go#L76"
           },
           {
             "key": "resource_info_cache_type",
             "type": "string",
-            "source": "internal/grpc/services/spacesregistry/spacesregistry.go#L80"
+            "source": "internal/grpc/services/spacesregistry/spacesregistry.go#L77"
           },
           {
             "key": "resource_info_cache_ttl",
             "type": "int",
-            "source": "internal/grpc/services/spacesregistry/spacesregistry.go#L81"
+            "source": "internal/grpc/services/spacesregistry/spacesregistry.go#L78"
           },
           {
             "key": "space_resolution_timeout",
             "type": "int",
             "description": "Timeout to resolve a space with stat: if it does not respond within the given time (defaults to 3 secs), it is skipped",
-            "source": "internal/grpc/services/spacesregistry/spacesregistry.go#L82"
+            "source": "internal/grpc/services/spacesregistry/spacesregistry.go#L79"
           }
         ]
       }

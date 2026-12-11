@@ -53,6 +53,10 @@
         "url": "/docs/components/http-services/loginflow/"
       },
       {
+        "title": "mcp",
+        "url": "/docs/components/http-services/mcp/"
+      },
+      {
         "title": "ocm",
         "url": "/docs/components/http-services/ocm/"
       },

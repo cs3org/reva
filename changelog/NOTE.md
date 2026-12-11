@@ -1,115 +1,124 @@
-Changelog for reva 3.16.0 (2026-11-30)
+Changelog for reva 3.17.0 (2026-12-11)
 =======================================
 
-The following sections list the changes in reva 3.16.0 relevant to
+The following sections list the changes in reva 3.17.0 relevant to
 reva users. The changes are ordered by importance.
 
 Summary
 -------
 
- * Fix #6073: Fixes for deep shares reconciliation job
- * Fix #6045: Do not schedule job on runner without store
- * Chg #6047: Parallelize shares call in propfind
- * Chg #6038: Don't fetch user groups when not needed
- * Enh #6046: Lookup owners via the gateway
- * Enh #5790: Deep reconciliation job
- * Enh #6055: Replace gcache with ttlcache
- * Enh #6054: Take owner / group modbits into account on EOS
- * Enh #6062: Read the fleet's log counts from the stats collector
- * Enh #6060: Report job progress per batch
- * Enh #6061: Set timeout in drives call
- * Enh #6063: Start the stats collector only when configured
- * Enh #6059: Rjobs: return periodic job status, return trigger id
+ * Fix #6081: Map CS3 status codes to the right HTTP status in the Graph service
+ * Fix #6090: Ignore casing when comparing ACLs in deep job
+ * Chg #6103: Use version set from build instead of hardcoded
+ * Chg #6084: Ignore blocked spaces in orphan job
+ * Enh #6104: Return 424 for missing account
+ * Enh #6089: One log messages family per service in the stats collector
+ * Enh #6091: MCP server for AI clients
+ * Enh #6011: Add shared OCM address parsing
+ * Enh #6012: Advertise OCM notification support
+ * Enh #6014: Validate OCM notification contracts
+ * Enh #6017: Receive OCM notifications
+ * Enh #6105: Add support for cron-style schedule to jobs
+ * Enh #6085: Skip fetching groups in machine auth
+ * Enh #6087: No longer impersonate owner for GetQuota
 
 Details
 -------
 
- * Bugfix #6073: Fixes for deep shares reconciliation job
+ * Bugfix #6081: Map CS3 status codes to the right HTTP status in the Graph service
 
-   - include stderr of eos-ns-inspect in the error when the dump fails - log "run aborted" with the
-   error when a run fails, instead of "run finished" - only count a space as done once it was
-   compared, so a failed space no longer shows 1/1 - report progress within a space (shares, dump,
-   compare, apply), with the counts in the details - files only need the ACLs of a share on the file
-   itself; the ACLs of the parent folder are allowed but not required - version folders in projects
-   don't need the role ACLs, and must not hold the mandatory ACLs of path rules (e.g. wwweos) -
-   rename ExpectedACLPath to VersionOf
+   The Graph service converted a CS3 status to HTTP by casting it to a gRPC code first. The two enums
+   do not share their values, so every status coming back from the gateway was answered with the
+   neighbouring code: a `NOT_FOUND` produced 409 instead of 404, a `PERMISSION_DENIED`
+   produced 429 instead of 403 and an `UNAVAILABLE` produced 401 instead of 503. Gateway statuses
+   are now mapped explicitly, including the CS3 codes that have a status of their own:
+   `INSUFFICIENT_STORAGE` (507), `LOCKED` (423) and `TOO_EARLY` (425).
 
-   https://github.com/cs3org/reva/pull/6073
+   https://github.com/cs3org/reva/pull/6081
 
- * Bugfix #6045: Do not schedule job on runner without store
+ * Bugfix #6090: Ignore casing when comparing ACLs in deep job
 
-   https://github.com/cs3org/reva/pull/6045
+   https://github.com/cs3org/reva/pull/6090
 
- * Change #6047: Parallelize shares call in propfind
+ * Change #6103: Use version set from build instead of hardcoded
 
-   https://github.com/cs3org/reva/pull/6047
+   https://github.com/cs3org/reva/pull/6103
 
- * Change #6038: Don't fetch user groups when not needed
+ * Change #6084: Ignore blocked spaces in orphan job
 
-   https://github.com/cs3org/reva/pull/6038
+   https://github.com/cs3org/reva/pull/6084
 
- * Enhancement #6046: Lookup owners via the gateway
+ * Enhancement #6104: Return 424 for missing account
 
-   Previously ceph had been looking up owners via `sssd` and this is very slow so now we do the same
-   thing for ceph and change the lookups to go via the gateway to speed things up where possible.
+   When the user did a successful sign-in via OIDC but we don't find the account in redis yet, we now
+   respond "424 Failed Dependency"
 
-   https://github.com/cs3org/reva/pull/6046
+   https://github.com/cs3org/reva/pull/6104/
 
- * Enhancement #5790: Deep reconciliation job
+ * Enhancement #6089: One log messages family per service in the stats collector
 
-   This PR adds a new type of job: the deep reconciliation job. This job searches through a whole
-   space (every file / folder), and makes adjustments to resources whose ACL does not match what is
-   stored in the share database, or configured as an acceptable entry.
+   The stats collector exports the fleet's log counts as
+   `<namespace>_log_messages_total{service, host, level}` instead of
+   `<namespace>_fleet_log_messages_total` (released in 3.16.0: dashboards and alerts on the
+   old name must follow the rename), and counts its own process too, even when its revad is not in the
+   registry. The per-process `<namespace>_log_messages_total{level}` of the logs collector
+   steps aside when the stats collector runs in the same namespace, so the two never clash.
 
-   https://github.com/cs3org/reva/pull/5790
+   https://github.com/cs3org/reva/pull/6089
 
- * Enhancement #6055: Replace gcache with ttlcache
+ * Enhancement #6091: MCP server for AI clients
 
-   Every idle revad uses about 400 MB, because gcache allocates the full map of a cache when it is
-   built. With a size of 1,000,000, one empty cache takes about 56 MB. This PR moves these caches to
-   ttlcache, which grows with the entries.
+   A new `mcp` HTTP service serves the user's files to AI clients over the Model Context Protocol.
+   It rate-limits tool calls per user and logs each call.
 
-   https://github.com/cs3org/reva/pull/6055
+   https://github.com/cs3org/reva/pull/6091
 
- * Enhancement #6054: Take owner / group modbits into account on EOS
+ * Enhancement #6011: Add shared OCM address parsing
 
-   https://github.com/cs3org/reva/pull/6054
+   Add shared parsers for OCM addresses and server hosts. Identifiers retain their opaque UTF-8
+   bytes, and server comparison preserves the complete host and optional port spelling after
+   lowercasing. Malformed input is rejected without network access.
 
- * Enhancement #6062: Read the fleet's log counts from the stats collector
+   https://github.com/cs3org/reva/pull/6011
 
-   Every service exposes a built-in `logcounts` invocation with its process's counts of log
-   messages at warn level or above. The prometheus `stats` collector reads it across the fleet
-   (every `log_counts_interval`, default 1m) and exports
-   `<namespace>_fleet_log_messages_total{service, host, level}`, named after each
-   process's config file, so the services need no `/metrics` endpoint of their own. The processes
-   of a host sharing a config file name are summed into one series, which stays monotonic when a
-   process misses a refresh or restarts. Zero or negative intervals are now rejected.
+ * Enhancement #6012: Advertise OCM notification support
 
-   https://github.com/cs3org/reva/pull/6062
+   Enabled OCM discovery now advertises the notifications capability.
 
- * Enhancement #6060: Report job progress per batch
+   https://github.com/cs3org/reva/pull/6012
 
-   https://github.com/cs3org/reva/pull/6060
+ * Enhancement #6014: Validate OCM notification contracts
 
- * Enhancement #6061: Set timeout in drives call
+   Validate notification envelopes and built-in payloads, preserve exact type identity, and
+   dispatch known events through handlers installed at startup.
 
-   We now time out when trying to resolve shares and public spaces. This should ensure that web can
-   at least show whatever is available in case of an outage, instead of hanging completely.
+   https://github.com/cs3org/reva/pull/6014
 
-   https://github.com/cs3org/reva/pull/6061
+ * Enhancement #6017: Receive OCM notifications
 
- * Enhancement #6063: Start the stats collector only when configured
+   Validate and authenticate incoming notifications, ignore valid unknown types, and return an
+   empty 201 on success. Reject malformed input with 400 and valid unsupported requests with 501
+   after authentication. Report handler failures without exposing handler errors or peer
+   response bodies.
 
-   The fleet stats collector of the prometheus service now starts only when
-   `[http.services.prometheus.stats]` is present. Any revad can then serve /metrics, e.g. for
-   reva_log_messages_total, without querying the fleet through the Admin API every few
-   minutes. Sites that relied on the implicit default must add an (even empty) stats section to
-   keep the stats metrics.
+   https://github.com/cs3org/reva/pull/6017
 
-   https://github.com/cs3org/reva/pull/6063
+ * Enhancement #6105: Add support for cron-style schedule to jobs
 
- * Enhancement #6059: Rjobs: return periodic job status, return trigger id
+   https://github.com/cs3org/reva/pull/6105
 
-   https://github.com/cs3org/reva/pull/6059
+ * Enhancement #6085: Skip fetching groups in machine auth
+
+   This makes an uncessary call to the auth service and can be removed.
+
+   https://github.com/cs3org/reva/pull/6085
+
+ * Enhancement #6087: No longer impersonate owner for GetQuota
+
+   As we no longer need to impersonate the owner in EOS to get the quota this is removed, and as a
+   result external users also need to be allowed to call GetQuota, and similiarly the services now
+   need the scope to be allowed to do GetQuota calls.
+
+   https://github.com/cs3org/reva/pull/6087
 
 
