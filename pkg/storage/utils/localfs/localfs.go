@@ -62,6 +62,10 @@ type Config struct {
 	Versions            string `mapstructure:"versions"`
 	Shadow              string `mapstructure:"shadow"`
 	References          string `mapstructure:"references"`
+	// LockStore selects where the locks of the tree live: memory (the default)
+	// keeps them in the process, redis shares them between revad instances.
+	LockStore  string                    `mapstructure:"lock_store"`
+	LockStores map[string]map[string]any `mapstructure:"lock_stores"`
 }
 
 func (c *Config) ApplyDefaults() {
@@ -97,6 +101,7 @@ type localfs struct {
 	conf         *Config
 	db           *sql.DB
 	chunkHandler *chunking.ChunkHandler
+	lockStore    LockStore
 }
 
 // NewLocalFS returns a storage.FS interface implementation that controls then
@@ -122,10 +127,16 @@ func NewLocalFS(c *Config) (storage.FS, error) {
 		return nil, errors.Wrap(err, "localfs: error initializing db")
 	}
 
+	lockStore, err := newLockStore(c)
+	if err != nil {
+		return nil, errors.Wrap(err, "localfs: error initializing the lock store")
+	}
+
 	return &localfs{
 		conf:         c,
 		db:           db,
 		chunkHandler: chunking.NewChunkHandler(c.Uploads),
+		lockStore:    lockStore,
 	}, nil
 }
 
@@ -133,6 +144,11 @@ func (fs *localfs) Shutdown(ctx context.Context) error {
 	err := fs.db.Close()
 	if err != nil {
 		return errors.Wrap(err, "localfs: error closing db connection")
+	}
+	if closer, ok := fs.lockStore.(io.Closer); ok {
+		if err := closer.Close(); err != nil {
+			return errors.Wrap(err, "localfs: error closing the lock store")
+		}
 	}
 	return nil
 }
@@ -816,26 +832,6 @@ func (fs *localfs) UnsetArbitraryMetadata(ctx context.Context, ref *provider.Ref
 	}
 
 	return fs.propagate(ctx, np)
-}
-
-// GetLock returns an existing lock on the given reference.
-func (fs *localfs) GetLock(ctx context.Context, ref *provider.Reference) (*provider.Lock, error) {
-	return nil, errtypes.NotSupported("unimplemented")
-}
-
-// SetLock puts a lock on the given reference.
-func (fs *localfs) SetLock(ctx context.Context, ref *provider.Reference, lock *provider.Lock) error {
-	return errtypes.NotSupported("unimplemented")
-}
-
-// RefreshLock refreshes an existing lock on the given reference.
-func (fs *localfs) RefreshLock(ctx context.Context, ref *provider.Reference, lock *provider.Lock, existingLockID string) error {
-	return errtypes.NotSupported("unimplemented")
-}
-
-// Unlock removes an existing lock from the given reference.
-func (fs *localfs) Unlock(ctx context.Context, ref *provider.Reference, lock *provider.Lock) error {
-	return errtypes.NotSupported("unimplemented")
 }
 
 func (fs *localfs) GetHome(ctx context.Context) (string, error) {
