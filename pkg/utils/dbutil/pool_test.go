@@ -2,6 +2,7 @@ package dbutil
 
 import (
 	"context"
+	"errors"
 	"os"
 	"testing"
 	"time"
@@ -44,6 +45,12 @@ func TestConfigurePoolBoundsConnections(t *testing.T) {
 		conn, err := sqlDB.Conn(cctx)
 		cancel()
 		if err != nil {
+			if i < MaxOpenConns {
+				t.Fatalf("acquisition %d failed before the pool was saturated: %v", i, err)
+			}
+			if !errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("acquisition %d failed with %v, want a deadline", i, err)
+			}
 			timeouts++
 			continue
 		}
