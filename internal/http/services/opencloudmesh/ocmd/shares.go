@@ -143,17 +143,14 @@ func (h *sharesHandler) matchesAutoAccept(domain string) bool {
 
 // isAcceptedUser reports whether remoteUser is already an accepted user of the
 // recipient, i.e. they know each other through a prior invitation flow.
-func (h *sharesHandler) isAcceptedUser(ctx context.Context, recipient *userpb.User, remoteUser *userpb.UserId) bool {
-	log := appctx.GetLogger(ctx)
+func (h *sharesHandler) isAcceptedUser(ctx context.Context, recipient *userpb.User, remoteUser *userpb.UserId) (bool, error) {
 	filter, err := utils.MarshalProtoV1ToJSON(recipient.Id)
 	if err != nil {
-		log.Error().Err(err).Msg("auto-accept: error marshalling recipient id")
-		return false
+		return false, errors.Wrap(err, "marshalling recipient id")
 	}
 	gatewayClient, err := service.Gateway(ctx)
 	if err != nil {
-		log.Error().Err(err).Msg("auto-accept: error getting gateway client")
-		return false
+		return false, errors.Wrap(err, "getting gateway client")
 	}
 	res, err := gatewayClient.GetAcceptedUser(ctx, &invitepb.GetAcceptedUserRequest{
 		RemoteUserId: remoteUser,
@@ -163,7 +160,18 @@ func (h *sharesHandler) isAcceptedUser(ctx context.Context, recipient *userpb.Us
 			},
 		},
 	})
-	return err == nil && res.Status.Code == rpc.Code_CODE_OK
+	if err != nil {
+		return false, err
+	}
+	acceptedStatus := res.GetStatus()
+	switch acceptedStatus.GetCode() {
+	case rpc.Code_CODE_OK:
+		return true, nil
+	case rpc.Code_CODE_NOT_FOUND:
+		return false, nil
+	default:
+		return false, fmt.Errorf("accepted user status %s: %s", acceptedStatus.GetCode(), acceptedStatus.GetMessage())
+	}
 }
 
 // CreateShare implements the OCM /shares call and stores an incoming share
@@ -235,8 +243,17 @@ func (h *sharesHandler) CreateShare(w http.ResponseWriter, r *http.Request) {
 		reqres.WriteError(w, r, reqres.APIErrorServerError, "error sending a grpc isProviderAllowed request", err)
 		return
 	}
-	if providerAllowedResp.Status.Code != rpc.Code_CODE_OK {
-		reqres.WriteError(w, r, reqres.APIErrorUnauthenticated, "provider not authorized", errors.New(providerAllowedResp.Status.Message))
+	providerStatus := providerAllowedResp.GetStatus()
+	switch providerStatus.GetCode() {
+	case rpc.Code_CODE_OK:
+	case rpc.Code_CODE_NOT_FOUND, rpc.Code_CODE_PERMISSION_DENIED, rpc.Code_CODE_INVALID_ARGUMENT:
+		// JSON reports an unlisted provider as not found. Mentix reports an IP mismatch as invalid.
+		reqres.WriteError(w, r, reqres.APIErrorUntrustedService, "provider not authorized",
+			errors.New(providerStatus.GetMessage()))
+		return
+	default:
+		reqres.WriteError(w, r, reqres.APIErrorServerError, "error verifying provider authorization",
+			fmt.Errorf("provider authorizer status %s: %s", providerStatus.GetCode(), providerStatus.GetMessage()))
 		return
 	}
 
@@ -263,10 +280,19 @@ func (h *sharesHandler) CreateShare(w http.ResponseWriter, r *http.Request) {
 	// flow).  Configuring a non-empty auto-accept whitelist (that may include `.*`)
 	// allows any sender whose provider is on the whitelist to be accepted.
 	// Shares matching neither are rejected outright.
-	wasAccepted := h.isAcceptedUser(ctx, userRes.User, sender)
-	if !h.matchesAutoAccept(sender.Idp) && !wasAccepted {
-		reqres.WriteError(w, r, reqres.APIErrorUnauthenticated, "sender provider not in the auto-accept whitelist", nil)
-		return
+	wasAccepted, acceptedUserErr := h.isAcceptedUser(ctx, userRes.User, sender)
+	if !h.matchesAutoAccept(sender.Idp) {
+		if acceptedUserErr != nil {
+			reqres.WriteError(w, r, reqres.APIErrorServerError, "error checking accepted user", acceptedUserErr)
+			return
+		}
+		if !wasAccepted {
+			reqres.WriteError(w, r, reqres.APIErrorUntrustedService, "sender provider not in the auto-accept whitelist", nil)
+			return
+		}
+	}
+	if acceptedUserErr != nil {
+		log.Warn().Err(acceptedUserErr).Msg("could not check accepted user for auto-accepted provider")
 	}
 
 	disco, err := h.ocmClient.Discover(ctx, sender.Idp)
