@@ -373,7 +373,11 @@ func (d *driver) CreateDir(ctx context.Context, ref *provider.Reference) error {
 
 func (d *driver) Delete(ctx context.Context, ref *provider.Reference) error {
 	return d.withExchangeRetry(ctx, ref, func(c *gowebdav.Client, rel string) error {
-		return c.RemoveAll(rel)
+		err := c.RemoveAll(rel)
+		if pe, ok := err.(*fs.PathError); ok && pe.Op == "Remove" && gowebdav.IsErrCode(pe, http.StatusForbidden) {
+			return errtypes.PermissionDenied("remote OCM delete denied")
+		}
+		return err
 	})
 }
 
@@ -562,6 +566,10 @@ func (d *driver) Upload(ctx context.Context, ref *provider.Reference, r io.ReadC
 		err = d.uploadOnFreshClient(endpoint, authHeader, rel, bytes.NewReader(buf))
 		if err == nil {
 			return nil
+		}
+		// WriteStream can also fail during parent creation, before the PUT.
+		if pe, ok := err.(*fs.PathError); ok && pe.Op == "WriteStream" && gowebdav.IsErrCode(pe, http.StatusForbidden) {
+			return errtypes.PermissionDenied("remote OCM upload denied")
 		}
 		if !isWebDAV401(err) {
 			return err
