@@ -31,11 +31,27 @@ import (
 
 func newTestFS(t *testing.T, layout string) *localfs {
 	t.Helper()
-	f, err := NewLocalFS(&Config{
+	return newTestFSOn(t, layout, "sqlite")
+}
+
+// newTestFSOn builds a tree on the given store engine, so the versions flow can
+// run against sqlite, postgres and mysql. The shared engines skip when their
+// test server is not configured.
+func newTestFSOn(t *testing.T, layout, engine string) *localfs {
+	t.Helper()
+	conf := &Config{
 		Root:           t.TempDir(),
 		DisableHome:    true,
 		VersionsLayout: layout,
-	})
+	}
+	switch engine {
+	case "postgres":
+		conf = postgresConfig(t)
+	case "mysql":
+		conf = mysqlConfig(t)
+	}
+	conf.VersionsLayout = layout
+	f, err := NewLocalFS(conf)
 	if err != nil {
 		t.Fatalf("NewLocalFS: %v", err)
 	}
@@ -226,5 +242,70 @@ func TestRestoreRevisionFromLegacyPath(t *testing.T) {
 func TestVersionsLayoutIsValidated(t *testing.T) {
 	if _, err := NewLocalFS(&Config{Root: t.TempDir(), VersionsLayout: "bogus"}); err == nil {
 		t.Fatal("want an error for an unknown versions_layout")
+	}
+}
+
+// TestVersionsByIDOnSharedStore runs the versions-by-id flow on the shared
+// stores, which the sqlite tests cannot cover: overwrite, move, purge.
+func TestVersionsByIDOnSharedStore(t *testing.T) {
+	for _, engine := range []string{"postgres", "mysql"} {
+		t.Run(engine, func(t *testing.T) {
+			fs := newTestFSOn(t, "id", engine)
+
+			writeDataFile(t, fs, "note.txt", "one")
+			archiveRevision(t, fs, "note.txt")
+			writeDataFile(t, fs, "note.txt", "two")
+			archiveRevision(t, fs, "note.txt")
+			writeDataFile(t, fs, "note.txt", "three")
+
+			before := listRevisions(t, fs, "/note.txt")
+			if len(before) != 2 {
+				t.Fatalf("want 2 revisions before the move, got %d", len(before))
+			}
+
+			if err := os.MkdirAll(path.Join(fs.conf.DataDirectory, "dir"), 0755); err != nil {
+				t.Fatal(err)
+			}
+			if err := fs.Move(context.Background(),
+				&provider.Reference{Path: "/note.txt"},
+				&provider.Reference{Path: "/dir/note.txt"}); err != nil {
+				t.Fatalf("Move: %v", err)
+			}
+
+			after := listRevisions(t, fs, "/dir/note.txt")
+			if len(after) != len(before) {
+				t.Fatalf("want %d revisions after the move, got %d", len(before), len(after))
+			}
+			for i := range before {
+				if before[i].Key != after[i].Key {
+					t.Fatalf("revision %d: want key %q, got %q", i, before[i].Key, after[i].Key)
+				}
+			}
+
+			id, ok, err := fs.getVersionID(context.Background(), path.Join(fs.conf.DataDirectory, "dir/note.txt"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !ok {
+				t.Fatal("no version id after the move")
+			}
+
+			if err := fs.Delete(context.Background(), &provider.Reference{Path: "/dir/note.txt"}); err != nil {
+				t.Fatalf("Delete: %v", err)
+			}
+			items, err := fs.ListRecycle(context.Background(), "", "", "", nil, nil)
+			if err != nil {
+				t.Fatalf("ListRecycle: %v", err)
+			}
+			if len(items) != 1 {
+				t.Fatalf("want 1 recycle item, got %d", len(items))
+			}
+			if err := fs.PurgeRecycleItem(context.Background(), "", items[0].Key, ""); err != nil {
+				t.Fatalf("PurgeRecycleItem: %v", err)
+			}
+			if _, err := os.Stat(fs.versionsDirForID(context.Background(), id)); !os.IsNotExist(err) {
+				t.Fatalf("versions dir for id %q still exists: %v", id, err)
+			}
+		})
 	}
 }
