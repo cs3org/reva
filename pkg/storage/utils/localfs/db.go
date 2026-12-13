@@ -27,6 +27,7 @@ import (
 	"strings"
 
 	_ "github.com/glebarez/go-sqlite"
+	_ "github.com/go-sql-driver/mysql"
 	"github.com/google/uuid"
 	"github.com/pkg/errors"
 
@@ -70,6 +71,20 @@ func openDB(c *Config) (dbDialect, *sql.DB, error) {
 			return dialectSQLite, nil, err
 		}
 		return dialectSQLite, db, nil
+	}
+	if engine == "mysql" {
+		db, err := initializeMySQLDB(sharedconf.GetDBInfo(config.Database{
+			Engine:     engine,
+			DBUsername: c.DBUsername,
+			DBPassword: c.DBPassword,
+			DBHost:     c.DBHost,
+			DBPort:     c.DBPort,
+			DBName:     c.DBName,
+		}))
+		if err != nil {
+			return dialectMySQL, nil, err
+		}
+		return dialectMySQL, db, nil
 	}
 	if engine != "postgres" {
 		return dialectSQLite, nil, fmt.Errorf("localfs: unsupported database engine: %s", engine)
@@ -147,6 +162,21 @@ func initializePostgresDB(info config.Database) (*sql.DB, error) {
 	return db, nil
 }
 
+func initializeMySQLDB(info config.Database) (*sql.DB, error) {
+	dsn := fmt.Sprintf("%s:%s@tcp(%s:%d)/%s?parseTime=true",
+		info.DBUsername, info.DBPassword, info.DBHost, info.DBPort, info.DBName)
+	db, err := sql.Open("mysql", dsn)
+	if err != nil {
+		return nil, errors.Wrap(err, "localfs: error opening mysql DB connection")
+	}
+	if err := migrate(db, dialectMySQL); err != nil {
+		db.Close()
+		return nil, err
+	}
+	setPoolLimits(db)
+	return db, nil
+}
+
 func migrate(db *sql.DB, dialect dbDialect) error {
 	for _, stmt := range schema(dialect) {
 		if _, err := db.Exec(stmt); err != nil {
@@ -173,7 +203,7 @@ func schema(dialect dbDialect) []string {
 	if dialect == dialectMySQL {
 		return []string{
 			"CREATE TABLE IF NOT EXISTS recycled_entries (`key` VARCHAR(255) PRIMARY KEY, path TEXT)",
-			"CREATE TABLE IF NOT EXISTS user_interaction (resource VARCHAR(255), grantee VARCHAR(255), role TEXT, favorite INT DEFAULT 0, PRIMARY KEY (resource, grantee))",
+			"CREATE TABLE IF NOT EXISTS user_interaction (resource VARCHAR(255), grantee VARCHAR(255), role VARCHAR(255) DEFAULT '', favorite INT DEFAULT 0, PRIMARY KEY (resource, grantee))",
 			"CREATE TABLE IF NOT EXISTS metadata (resource VARCHAR(255), `key` VARCHAR(255), `value` TEXT, PRIMARY KEY (resource, `key`))",
 			"CREATE TABLE IF NOT EXISTS share_references (resource VARCHAR(255) PRIMARY KEY, target TEXT)",
 			"CREATE TABLE IF NOT EXISTS version_ids (resource VARCHAR(255) PRIMARY KEY, id VARCHAR(255))",
@@ -238,7 +268,7 @@ func (fs *localfs) addToRecycledDB(ctx context.Context, key, fileName string) er
 
 func (fs *localfs) getRecycledEntry(ctx context.Context, key string) (string, error) {
 	var filePath string
-	err := fs.db.QueryRow(fs.q("SELECT path FROM recycled_entries WHERE key=?"), key).Scan(&filePath)
+	err := fs.db.QueryRow(fs.q("SELECT path FROM recycled_entries WHERE `key`=?"), key).Scan(&filePath)
 	if err != nil {
 		return "", err
 	}
@@ -246,7 +276,7 @@ func (fs *localfs) getRecycledEntry(ctx context.Context, key string) (string, er
 }
 
 func (fs *localfs) removeFromRecycledDB(ctx context.Context, key string) error {
-	stmt, err := fs.db.Prepare(fs.q("DELETE FROM recycled_entries WHERE key=?"))
+	stmt, err := fs.db.Prepare(fs.q("DELETE FROM recycled_entries WHERE `key`=?"))
 	if err != nil {
 		return errors.Wrap(err, "localfs: error preparing statement")
 	}
@@ -340,7 +370,10 @@ func aclIdentityArgs(grantee string) (int64, string) {
 }
 
 func (fs *localfs) addToACLDB(ctx context.Context, resource, grantee, role string) error {
-	stmt, err := fs.db.Prepare(fs.q("INSERT INTO user_interaction (resource, grantee, role) VALUES (?, ?, ?) ON CONFLICT(resource, grantee) DO UPDATE SET role=?"))
+	stmt, err := fs.db.Prepare(fs.q(fs.sql(
+		"INSERT INTO user_interaction (resource, grantee, role) VALUES (?, ?, ?) ON CONFLICT(resource, grantee) DO UPDATE SET role=?",
+		"INSERT INTO user_interaction (resource, grantee, role) VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE role=?",
+	)))
 	if err != nil {
 		return errors.Wrap(err, "localfs: error preparing statement")
 	}
@@ -374,7 +407,10 @@ func (fs *localfs) removeFromACLDB(ctx context.Context, resource, grantee string
 }
 
 func (fs *localfs) addToFavoritesDB(ctx context.Context, resource, grantee string) error {
-	stmt, err := fs.db.Prepare(fs.q("INSERT INTO user_interaction (resource, grantee, favorite) VALUES (?, ?, 1) ON CONFLICT(resource, grantee) DO UPDATE SET favorite=1"))
+	stmt, err := fs.db.Prepare(fs.q(fs.sql(
+		"INSERT INTO user_interaction (resource, grantee, favorite) VALUES (?, ?, 1) ON CONFLICT(resource, grantee) DO UPDATE SET favorite=1",
+		"INSERT INTO user_interaction (resource, grantee, favorite) VALUES (?, ?, 1) ON DUPLICATE KEY UPDATE favorite=1",
+	)))
 	if err != nil {
 		return errors.Wrap(err, "localfs: error preparing statement")
 	}
@@ -400,7 +436,10 @@ func (fs *localfs) removeFromFavoritesDB(ctx context.Context, resource, grantee 
 }
 
 func (fs *localfs) addToMetadataDB(ctx context.Context, resource, key, value string) error {
-	stmt, err := fs.db.Prepare(fs.q("INSERT INTO metadata (resource, `key`, `value`) VALUES (?, ?, ?) ON CONFLICT(resource, `key`) DO UPDATE SET `value`=?"))
+	stmt, err := fs.db.Prepare(fs.q(fs.sql(
+		"INSERT INTO metadata (resource, `key`, `value`) VALUES (?, ?, ?) ON CONFLICT(resource, `key`) DO UPDATE SET `value`=?",
+		"INSERT INTO metadata (resource, `key`, `value`) VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE `value`=?",
+	)))
 	if err != nil {
 		return errors.Wrap(err, "localfs: error preparing statement")
 	}
@@ -434,7 +473,10 @@ func (fs *localfs) getMetadata(ctx context.Context, resource string) (*sql.Rows,
 }
 
 func (fs *localfs) addToReferencesDB(ctx context.Context, resource, target string) error {
-	stmt, err := fs.db.Prepare(fs.q("INSERT INTO share_references (resource, target) VALUES (?, ?) ON CONFLICT(resource) DO UPDATE SET target=?"))
+	stmt, err := fs.db.Prepare(fs.q(fs.sql(
+		"INSERT INTO share_references (resource, target) VALUES (?, ?) ON CONFLICT(resource) DO UPDATE SET target=?",
+		"INSERT INTO share_references (resource, target) VALUES (?, ?) ON DUPLICATE KEY UPDATE target=?",
+	)))
 	if err != nil {
 		return errors.Wrap(err, "localfs: error preparing statement")
 	}

@@ -22,6 +22,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"path"
@@ -34,6 +35,7 @@ import (
 	provider "github.com/cs3org/go-cs3apis/cs3/storage/provider/v1beta1"
 	"github.com/cs3org/reva/v3/cmd/revad/pkg/config"
 	"github.com/cs3org/reva/v3/pkg/appctx"
+	"github.com/go-sql-driver/mysql"
 )
 
 // postgresConfig reads the test server from REVA_TEST_POSTGRES_DSN and gives the
@@ -233,6 +235,58 @@ func TestParsePostgresDSN(t *testing.T) {
 	}
 }
 
+// mysqlConfig reads the test server from REVA_TEST_MYSQL_DSN and gives the test
+// a database of its own, so it never touches the tables of that server.
+func mysqlConfig(t *testing.T) *Config {
+	t.Helper()
+
+	dsn := os.Getenv("REVA_TEST_MYSQL_DSN")
+	if dsn == "" {
+		t.Skip("set REVA_TEST_MYSQL_DSN to run the mysql store tests")
+	}
+	cfg, err := mysql.ParseDSN(dsn)
+	if err != nil {
+		t.Fatalf("parsing REVA_TEST_MYSQL_DSN: %v", err)
+	}
+	adminCfg := *cfg
+	adminCfg.DBName = ""
+	admin, err := sql.Open("mysql", adminCfg.FormatDSN())
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := fmt.Sprintf("reva_localfs_%d", time.Now().UnixNano())
+	if _, err := admin.Exec("CREATE DATABASE `" + name + "`"); err != nil {
+		admin.Close()
+		t.Fatalf("creating the database: %v", err)
+	}
+	t.Cleanup(func() {
+		if _, err := admin.Exec("DROP DATABASE `" + name + "`"); err != nil {
+			t.Errorf("dropping the database: %v", err)
+		}
+		admin.Close()
+	})
+
+	host, port := "127.0.0.1", 3306
+	if cfg.Addr != "" {
+		if h, p, err := net.SplitHostPort(cfg.Addr); err == nil {
+			host = h
+			if v, err := strconv.Atoi(p); err == nil {
+				port = v
+			}
+		}
+	}
+	return &Config{
+		Root:        t.TempDir(),
+		DisableHome: true,
+		DBEngine:    "mysql",
+		DBUsername:  cfg.User,
+		DBPassword:  cfg.Passwd,
+		DBHost:      host,
+		DBPort:      port,
+		DBName:      name,
+	}
+}
+
 // newTestStore returns a tree whose store runs on the engine, and skips the test
 // when the engine has no server to talk to.
 func newTestStore(t *testing.T, engine string) *localfs {
@@ -241,6 +295,9 @@ func newTestStore(t *testing.T, engine string) *localfs {
 	conf := &Config{Root: t.TempDir(), DisableHome: true, DBEngine: engine}
 	if engine == "postgres" {
 		conf = postgresConfig(t)
+	}
+	if engine == "mysql" {
+		conf = mysqlConfig(t)
 	}
 
 	dialect, db, err := openDB(conf)
@@ -262,6 +319,11 @@ func TestQ(t *testing.T) {
 	want := `INSERT INTO metadata (resource, "key", "value") VALUES ($1, $2, $3)`
 	if got := fs.q(query); got != want {
 		t.Errorf("got %q, want %q", got, want)
+	}
+
+	fs = &localfs{dialect: dialectMySQL}
+	if got := fs.q(query); got != query {
+		t.Errorf("mysql statement changed: %q", got)
 	}
 }
 
@@ -303,9 +365,10 @@ func TestPostgresDSN(t *testing.T) {
 }
 
 // TestStoreRoundTrip exercises the statements of the store, which have to run on
-// both engines: sqlite takes ?, postgres takes $1..$n and double quotes.
+// every engine: sqlite takes ?, postgres takes $1..$n and double quotes, mysql
+// takes ? and backquotes.
 func TestStoreRoundTrip(t *testing.T) {
-	for _, engine := range []string{"sqlite", "postgres"} {
+	for _, engine := range []string{"sqlite", "postgres", "mysql"} {
 		t.Run(engine, func(t *testing.T) {
 			fs := newTestStore(t, engine)
 			ctx := context.Background()
@@ -341,6 +404,14 @@ func TestStoreRoundTrip(t *testing.T) {
 				}
 				if err := fs.removeFromFavoritesDB(ctx, "/a", "u1"); err != nil {
 					t.Fatalf("removeFromFavoritesDB: %v", err)
+				}
+				// A favorite row has no ACL role; the column default must keep
+				// the scan in getACLs working.
+				if err := fs.addToFavoritesDB(ctx, "/fav", "u9"); err != nil {
+					t.Fatalf("addToFavoritesDB: %v", err)
+				}
+				if got := readACLs(t, fs, "/fav"); got["u9"] != "" {
+					t.Errorf("favorite row role = %q, want the empty default", got["u9"])
 				}
 				var favorite int
 				if err := fs.db.QueryRow(fs.q("SELECT favorite FROM user_interaction WHERE resource=? AND grantee=?"), "/a", "u1").Scan(&favorite); err != nil {
@@ -410,6 +481,36 @@ func TestStoreRoundTrip(t *testing.T) {
 				}
 				if got := readMetadata(t, fs, "/to"); got["k"] != "v" {
 					t.Errorf("got %v, want k=v", got)
+				}
+			})
+
+			t.Run("version_ids", func(t *testing.T) {
+				id, err := fs.ensureVersionID(ctx, "/v")
+				if err != nil {
+					t.Fatalf("ensureVersionID: %v", err)
+				}
+				got, ok, err := fs.getVersionID(ctx, "/v")
+				if err != nil || !ok {
+					t.Fatalf("getVersionID: %v ok=%v", err, ok)
+				}
+				if got != id {
+					t.Errorf("id = %q, want %q", got, id)
+				}
+				if again, err := fs.ensureVersionID(ctx, "/v"); err != nil || again != id {
+					t.Fatalf("second ensureVersionID = %q, %v; want %q", again, err, id)
+				}
+				if err := fs.moveVersionID(ctx, "/v", "/w"); err != nil {
+					t.Fatalf("moveVersionID: %v", err)
+				}
+				if _, ok, err := fs.getVersionID(ctx, "/v"); err != nil || ok {
+					t.Fatalf("old resource still has an id (err=%v, ok=%v)", err, ok)
+				}
+				moved, ok, err := fs.getVersionID(ctx, "/w")
+				if err != nil || !ok || moved != id {
+					t.Fatalf("moved id = %q ok=%v err=%v, want %q", moved, ok, err, id)
+				}
+				if err := fs.removeVersionID(ctx, "/w"); err != nil {
+					t.Fatalf("removeVersionID: %v", err)
 				}
 			})
 		})
