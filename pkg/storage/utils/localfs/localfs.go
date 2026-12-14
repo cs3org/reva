@@ -1540,32 +1540,29 @@ func (fs *localfs) RestoreRevision(ctx context.Context, ref *provider.Reference,
 func (fs *localfs) PurgeRecycleItem(ctx context.Context, basePath, key, relativePath string) error {
 	rp := fs.wrapRecycleBin(ctx, key)
 
-	if err := fs.removeVersionsOf(ctx, rp, key); err != nil {
+	paths, err := fs.recycledVersionPaths(ctx, rp, key)
+	if err != nil {
 		return err
 	}
-	if err := os.Remove(rp); err != nil {
+	if err := os.RemoveAll(rp); err != nil {
 		return errors.Wrap(err, "localfs: error deleting recycle item")
 	}
-	return nil
+	return fs.removeVersionsOfPaths(ctx, paths)
 }
 
-// removeVersionsOf removes the versions of a recycled item. It must run before
-// the item is removed: the version id is read from the database, which is
-// keyed by the original path, and the recycle entry still knows it.
-func (fs *localfs) removeVersionsOf(ctx context.Context, rp, key string) error {
+// recycledVersionPaths returns the original paths whose versions belong to a
+// recycled item. It must run before the item is removed, because the children
+// of a recycled directory are only visible in the trash.
+func (fs *localfs) recycledVersionPaths(ctx context.Context, rp, key string) ([]string, error) {
 	original, err := fs.getRecycledEntry(ctx, key)
 	if err != nil || original == "" {
-		return nil
+		return nil, nil
 	}
-	if err := fs.removeVersionsOfPath(ctx, original); err != nil {
-		return err
-	}
+	paths := []string{original}
 	if fs.conf.VersionsLayout != "id" {
-		return nil
+		return paths, nil
 	}
-	// A recycled directory carries the versions of its children, keyed by
-	// their original paths.
-	return filepath.Walk(rp, func(p string, fi os.FileInfo, err error) error {
+	err = filepath.Walk(rp, func(p string, fi os.FileInfo, err error) error {
 		if err != nil {
 			if os.IsNotExist(err) {
 				return nil
@@ -1579,11 +1576,27 @@ func (fs *localfs) removeVersionsOf(ctx context.Context, rp, key string) error {
 		if err != nil {
 			return err
 		}
-		return fs.removeVersionsOfPath(ctx, path.Join(original, filepath.ToSlash(rel)))
+		paths = append(paths, path.Join(original, filepath.ToSlash(rel)))
+		return nil
 	})
+	return paths, err
+}
+
+func (fs *localfs) removeVersionsOfPaths(ctx context.Context, paths []string) error {
+	for _, p := range paths {
+		if err := fs.removeVersionsOfPath(ctx, p); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (fs *localfs) removeVersionsOfPath(ctx context.Context, original string) error {
+	// A live file may have taken over the original path; its versions must
+	// stay with it.
+	if _, err := os.Stat(fs.wrap(ctx, original)); err == nil {
+		return nil
+	}
 	// The old path-based location.
 	if err := os.RemoveAll(fs.wrapVersions(ctx, original)); err != nil {
 		return errors.Wrap(err, "localfs: error removing versions of "+original)
@@ -1608,15 +1621,21 @@ func (fs *localfs) removeVersionsOfPath(ctx context.Context, original string) er
 func (fs *localfs) EmptyRecycle(ctx context.Context) error {
 	rp := fs.wrapRecycleBin(ctx, "/")
 
+	var paths []string
 	if entries, err := os.ReadDir(rp); err == nil {
 		for _, entry := range entries {
-			if err := fs.removeVersionsOf(ctx, path.Join(rp, entry.Name()), entry.Name()); err != nil {
+			entryPaths, err := fs.recycledVersionPaths(ctx, path.Join(rp, entry.Name()), entry.Name())
+			if err != nil {
 				return err
 			}
+			paths = append(paths, entryPaths...)
 		}
 	}
 	if err := os.RemoveAll(rp); err != nil {
 		return errors.Wrap(err, "localfs: error deleting recycle files")
+	}
+	if err := fs.removeVersionsOfPaths(ctx, paths); err != nil {
+		return err
 	}
 	if err := fs.createHomeInternal(ctx, rp); err != nil {
 		return errors.Wrap(err, "localfs: error deleting recycle files")
@@ -1699,18 +1718,6 @@ func (fs *localfs) RestoreRecycleItem(ctx context.Context, basePath, key, relati
 		localRestorePath = fs.wrap(ctx, filePath)
 	}
 
-	if fs.conf.VersionsLayout == "id" {
-		oldInternal := fs.wrap(ctx, filePath)
-		if fs.isShareFolder(ctx, filePath) {
-			oldInternal = fs.wrapReferences(ctx, filePath)
-		}
-		if oldInternal != localRestorePath {
-			if err := fs.moveVersionID(ctx, oldInternal, localRestorePath); err != nil {
-				return err
-			}
-		}
-	}
-
 	if _, err = os.Stat(localRestorePath); err == nil {
 		return errors.New("localfs: can't restore - file already exists at original path")
 	}
@@ -1725,6 +1732,19 @@ func (fs *localfs) RestoreRecycleItem(ctx context.Context, basePath, key, relati
 
 	if err := os.Rename(rp, localRestorePath); err != nil {
 		return errors.Wrap(err, "ocfs: could not restore item")
+	}
+
+	if fs.conf.VersionsLayout == "id" {
+		oldInternal := fs.wrap(ctx, filePath)
+		if fs.isShareFolder(ctx, filePath) {
+			oldInternal = fs.wrapReferences(ctx, filePath)
+		}
+		if oldInternal != localRestorePath {
+			if err := fs.moveVersionID(ctx, oldInternal, localRestorePath); err != nil {
+				_ = os.Rename(localRestorePath, rp)
+				return err
+			}
+		}
 	}
 
 	err = fs.removeFromRecycledDB(ctx, key)
