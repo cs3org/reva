@@ -40,7 +40,7 @@ func quoteDSNValue(v string) string {
 	if v == "" {
 		return "''"
 	}
-	if !strings.ContainsAny(v, " '\\") {
+	if !strings.ContainsAny(v, " '\\\t\n\r") {
 		return v
 	}
 	v = strings.ReplaceAll(v, `\`, `\\`)

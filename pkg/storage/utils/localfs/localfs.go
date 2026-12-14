@@ -701,22 +701,53 @@ func (fs *localfs) ListGrants(ctx context.Context, ref *provider.Reference) ([]*
 		if err != nil {
 			return nil, errors.Wrap(err, "localfs: error scanning db rows")
 		}
-		grantSplit := strings.Split(granteeID, ":")
-		grantee := &provider.Grantee{Type: grants.GetGranteeType(grantSplit[0])}
-		parts := strings.Split(grantSplit[2], "@")
-		if grantSplit[0] == acl.TypeUser {
-			grantee.Id = &provider.Grantee_UserId{UserId: &userpb.UserId{OpaqueId: parts[0], Idp: parts[1], Type: utils.UserTypeMap(grantSplit[1])}}
-		} else if grantSplit[0] == acl.TypeGroup {
-			grantee.Id = &provider.Grantee_GroupId{GroupId: &grouppb.GroupId{OpaqueId: parts[0], Idp: parts[1]}}
+		grantee, ok := parseGrantee(granteeID, role)
+		if !ok {
+			continue
 		}
-		permissions := grants.GetGrantPermissionSet(role)
-
 		grantList = append(grantList, &provider.Grant{
 			Grantee:     grantee,
-			Permissions: permissions,
+			Permissions: grants.GetGrantPermissionSet(role),
 		})
 	}
 	return grantList, nil
+}
+
+// parseGrantee decodes the grantee forms written by AddGrant. Favorites share
+// the user_interaction table but carry no role and are not grants.
+func parseGrantee(granteeID, role string) (*provider.Grantee, bool) {
+	if role == "" {
+		return nil, false
+	}
+	grantSplit := strings.SplitN(granteeID, ":", 3)
+	if len(grantSplit) != 3 {
+		return nil, false
+	}
+	parts := strings.SplitN(grantSplit[2], "@", 2)
+	if len(parts) != 2 {
+		return nil, false
+	}
+	switch grantSplit[0] {
+	case acl.TypeUser:
+		return &provider.Grantee{
+			Type: grants.GetGranteeType(grantSplit[0]),
+			Id: &provider.Grantee_UserId{UserId: &userpb.UserId{
+				OpaqueId: grantSplit[1],
+				Idp:      parts[1],
+				Type:     utils.UserTypeMap(parts[0]),
+			}},
+		}, true
+	case acl.TypeGroup:
+		return &provider.Grantee{
+			Type: grants.GetGranteeType(grantSplit[0]),
+			Id: &provider.Grantee_GroupId{GroupId: &grouppb.GroupId{
+				OpaqueId: parts[0],
+				Idp:      parts[1],
+			}},
+		}, true
+	default:
+		return nil, false
+	}
 }
 
 func (fs *localfs) RemoveGrant(ctx context.Context, ref *provider.Reference, g *provider.Grant) error {
@@ -732,9 +763,9 @@ func (fs *localfs) RemoveGrant(ctx context.Context, ref *provider.Reference, g *
 	}
 	var grantee string
 	if granteeType == acl.TypeUser {
-		grantee = fmt.Sprintf("%s:%s@%s", granteeType, g.Grantee.GetUserId().OpaqueId, g.Grantee.GetUserId().Idp)
+		grantee = fmt.Sprintf("%s:%s:%s@%s", granteeType, g.Grantee.GetUserId().OpaqueId, utils.UserTypeToString(g.Grantee.GetUserId().Type), g.Grantee.GetUserId().Idp)
 	} else if granteeType == acl.TypeGroup {
-		grantee = fmt.Sprintf("%s:%s@%s", granteeType, g.Grantee.GetGroupId().OpaqueId, g.Grantee.GetGroupId().Idp)
+		grantee = fmt.Sprintf("%s::%s@%s", granteeType, g.Grantee.GetGroupId().OpaqueId, g.Grantee.GetGroupId().Idp)
 	}
 
 	err = fs.removeFromACLDB(ctx, fn, grantee)
@@ -1106,6 +1137,10 @@ func (fs *localfs) Move(ctx context.Context, oldRef, newRef *provider.Reference)
 	oldName = fs.wrap(ctx, oldName)
 	newName = fs.wrap(ctx, newName)
 
+	if oldName == newName {
+		return nil
+	}
+
 	if err := os.Rename(oldName, newName); err != nil {
 		log.Error().Err(err).Msg("localfs: error moving " + oldName + " to " + newName)
 		return errors.Wrap(err, "localfs: error moving "+oldName+" to "+newName)
@@ -1144,6 +1179,10 @@ func (fs *localfs) moveReferences(ctx context.Context, oldName, newName string) 
 
 	oldName = fs.wrapReferences(ctx, oldName)
 	newName = fs.wrapReferences(ctx, newName)
+
+	if oldName == newName {
+		return nil
+	}
 
 	if err := os.Rename(oldName, newName); err != nil {
 		return errors.Wrap(err, "localfs: error moving "+oldName+" to "+newName)

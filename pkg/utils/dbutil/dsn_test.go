@@ -36,6 +36,8 @@ func TestPostgresDSNEscapesValues(t *testing.T) {
 		{"space", "localhost", "se cret", "reva"},
 		{"backslash", "localhost", `se\cret`, "reva"},
 		{"at sign", "localhost", "se@cret", "reva"},
+		{"tab", "localhost", "se\tcret", "reva"},
+		{"newline", "localhost", "se\ncret", "reva"},
 		{"dbname with space", "localhost", "secret", "re va"},
 		{"unix socket", "/var/run/postgresql", "secret", "reva"},
 	}

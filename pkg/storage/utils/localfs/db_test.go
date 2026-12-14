@@ -485,11 +485,17 @@ func TestStoreRoundTrip(t *testing.T) {
 				if err := fs.addToMetadataDB(ctx, "/from", "k", "v"); err != nil {
 					t.Fatalf("addToMetadataDB: %v", err)
 				}
+				if err := fs.addToMetadataDB(ctx, "/from/child", "k", "v"); err != nil {
+					t.Fatalf("addToMetadataDB child: %v", err)
+				}
 				if err := fs.copyMD("/from", "/to"); err != nil {
 					t.Fatalf("copyMD: %v", err)
 				}
 				if got := readMetadata(t, fs, "/to"); got["k"] != "v" {
 					t.Errorf("got %v, want k=v", got)
+				}
+				if got := readMetadata(t, fs, "/to/child"); got["k"] != "v" {
+					t.Errorf("child got %v, want k=v", got)
 				}
 			})
 
@@ -508,6 +514,10 @@ func TestStoreRoundTrip(t *testing.T) {
 				if again, err := fs.ensureVersionID(ctx, "/v"); err != nil || again != id {
 					t.Fatalf("second ensureVersionID = %q, %v; want %q", again, err, id)
 				}
+				childID, err := fs.ensureVersionID(ctx, "/v/child")
+				if err != nil {
+					t.Fatalf("ensureVersionID child: %v", err)
+				}
 				if err := fs.moveVersionID(ctx, "/v", "/w"); err != nil {
 					t.Fatalf("moveVersionID: %v", err)
 				}
@@ -517,6 +527,10 @@ func TestStoreRoundTrip(t *testing.T) {
 				moved, ok, err := fs.getVersionID(ctx, "/w")
 				if err != nil || !ok || moved != id {
 					t.Fatalf("moved id = %q ok=%v err=%v, want %q", moved, ok, err, id)
+				}
+				childMoved, ok, err := fs.getVersionID(ctx, "/w/child")
+				if err != nil || !ok || childMoved != childID {
+					t.Fatalf("child moved id = %q ok=%v err=%v, want %q", childMoved, ok, err, childID)
 				}
 				if err := fs.removeVersionID(ctx, "/w"); err != nil {
 					t.Fatalf("removeVersionID: %v", err)

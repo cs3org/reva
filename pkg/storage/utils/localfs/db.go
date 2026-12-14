@@ -342,11 +342,7 @@ func (fs *localfs) moveVersionID(ctx context.Context, oldResource, newResource s
 	if err := fs.removeVersionID(ctx, newResource); err != nil {
 		return err
 	}
-	_, err := fs.db.Exec(fs.q("UPDATE version_ids SET resource=? WHERE resource=?"), newResource, oldResource)
-	if err != nil {
-		return errors.Wrap(err, "localfs: error moving version id")
-	}
-	return nil
+	return fs.moveResourceRows("version_ids", oldResource, newResource)
 }
 
 // aclIdentity drops the idp from an ACL grantee key. localfs lays users out by
@@ -498,55 +494,48 @@ func (fs *localfs) getReferenceEntry(ctx context.Context, resource string) (stri
 	return target, nil
 }
 
-func (fs *localfs) copyMD(s string, t string) (err error) {
-	stmt, err := fs.db.Prepare(fs.q("UPDATE user_interaction SET resource=? WHERE resource=?"))
-	if err != nil {
-		return errors.Wrap(err, "localfs: error preparing statement")
+func (fs *localfs) copyMD(s string, t string) error {
+	for _, table := range []string{"user_interaction", "metadata", "share_references"} {
+		if err := fs.moveResourceRows(table, s, t); err != nil {
+			return err
+		}
 	}
-	defer stmt.Close()
-	_, err = stmt.Exec(t, s)
-	if err != nil {
-		return errors.Wrap(err, "localfs: error executing update statement")
+	if _, err := fs.db.Exec(fs.q("DELETE FROM version_ids WHERE resource=?"), t); err != nil {
+		return errors.Wrap(err, "localfs: error removing the destination version id")
 	}
+	return fs.moveResourceRows("version_ids", s, t)
+}
 
-	stmt, err = fs.db.Prepare(fs.q("UPDATE metadata SET resource=? WHERE resource=?"))
+// moveResourceRows repoints the resource column of table from oldPath to
+// newPath, including the descendants of a directory. The path boundary keeps
+// a sibling such as /d2 from matching /d.
+func (fs *localfs) moveResourceRows(table, oldPath, newPath string) error {
+	rows, err := fs.db.Query(fs.q("SELECT resource FROM "+table+" WHERE resource = ? OR resource LIKE ? ESCAPE '!'"), oldPath, escapeLike(oldPath)+"/%")
 	if err != nil {
-		return errors.Wrap(err, "localfs: error preparing statement")
+		return errors.Wrap(err, "localfs: error listing rows to move")
 	}
-	defer stmt.Close()
-	_, err = stmt.Exec(t, s)
-	if err != nil {
-		return errors.Wrap(err, "localfs: error executing update statement")
+	var paths []string
+	for rows.Next() {
+		var p string
+		if err := rows.Scan(&p); err != nil {
+			rows.Close()
+			return errors.Wrap(err, "localfs: error scanning rows to move")
+		}
+		paths = append(paths, p)
 	}
-
-	stmt, err = fs.db.Prepare(fs.q("UPDATE share_references SET resource=? WHERE resource=?"))
-	if err != nil {
-		return errors.Wrap(err, "localfs: error preparing statement")
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return errors.Wrap(err, "localfs: error reading rows to move")
 	}
-	defer stmt.Close()
-	_, err = stmt.Exec(t, s)
-	if err != nil {
-		return errors.Wrap(err, "localfs: error executing update statement")
-	}
-
-	stmt, err = fs.db.Prepare(fs.q("DELETE FROM version_ids WHERE resource=?"))
-	if err != nil {
-		return errors.Wrap(err, "localfs: error preparing statement")
-	}
-	_, err = stmt.Exec(t)
-	_ = stmt.Close()
-	if err != nil {
-		return errors.Wrap(err, "localfs: error executing delete statement")
-	}
-
-	stmt, err = fs.db.Prepare(fs.q("UPDATE version_ids SET resource=? WHERE resource=?"))
-	if err != nil {
-		return errors.Wrap(err, "localfs: error preparing statement")
-	}
-	_, err = stmt.Exec(t, s)
-	_ = stmt.Close()
-	if err != nil {
-		return errors.Wrap(err, "localfs: error executing delete statement")
+	rows.Close()
+	for _, p := range paths {
+		if _, err := fs.db.Exec(fs.q("UPDATE "+table+" SET resource=? WHERE resource=?"), newPath+strings.TrimPrefix(p, oldPath), p); err != nil {
+			return errors.Wrap(err, "localfs: error moving row")
+		}
 	}
 	return nil
+}
+
+func escapeLike(s string) string {
+	return strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(s)
 }
