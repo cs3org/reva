@@ -19,6 +19,7 @@
 package dbutil
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -44,6 +45,9 @@ func TestPostgresDSNEscapesValues(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			dsn := PostgresDSN(tt.host, 5432, "reva", tt.password, tt.dbname)
+			if strings.Contains(dsn, "sslmode=disable") {
+				t.Errorf("dsn must not force sslmode=disable: %q", dsn)
+			}
 			cfg, err := pgx.ParseConfig(dsn)
 			if err != nil {
 				t.Fatalf("parse %q: %v", dsn, err)

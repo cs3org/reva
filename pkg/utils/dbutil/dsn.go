@@ -29,7 +29,7 @@ import (
 // misparsed DSN. Keeping the keyword form also keeps a unix-socket host such as
 // /var/run/postgresql working.
 func PostgresDSN(host string, port int, user, password, dbname string) string {
-	return fmt.Sprintf("host=%s port=%d user=%s password=%s dbname=%s sslmode=disable",
+	return fmt.Sprintf("host=%s port=%d user=%s password=%s dbname=%s",
 		quoteDSNValue(host), port, quoteDSNValue(user), quoteDSNValue(password), quoteDSNValue(dbname))
 }
 
