@@ -26,7 +26,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -213,7 +212,6 @@ func (a *authorizer) IsProviderAllowed(ctx context.Context, pi *ocmprovider.Prov
 			fmt.Sprintf("mentix: provider %s is missing OCM endpoint", pi.GetDomain()))
 	}
 
-	providerAuthorized = false
 	var ipList []string
 	if hostIPs, ok := a.providerIPs.Load(ocmHost); ok {
 		ipList = hostIPs.([]string)
@@ -229,10 +227,7 @@ func (a *authorizer) IsProviderAllowed(ctx context.Context, pi *ocmprovider.Prov
 		a.providerIPs.Store(ocmHost, ipList)
 	}
 
-	if slices.Contains(ipList, pi.Services[0].Host) {
-		providerAuthorized = true
-	}
-	if !providerAuthorized {
+	if !provider.MatchesEndpointIP(ipList, pi.Services[0].Host) {
 		return errtypes.BadRequest(
 			fmt.Sprintf(
 				"Invalid requesting OCM endpoint IP %s of provider %s",

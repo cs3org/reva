@@ -24,7 +24,6 @@ import (
 	"net"
 	"net/url"
 	"os"
-	"slices"
 	"strings"
 	"sync"
 
@@ -156,7 +155,6 @@ func (a *authorizer) IsProviderAllowed(ctx context.Context, pi *ocmprovider.Prov
 		return errtypes.InternalError("json: ocm host not specified for mesh provider")
 	}
 
-	providerAuthorized = false
 	var ipList []string
 	if hostIPs, ok := a.providerIPs.Load(ocmHost); ok {
 		ipList = hostIPs.([]string)
@@ -171,10 +169,7 @@ func (a *authorizer) IsProviderAllowed(ctx context.Context, pi *ocmprovider.Prov
 		a.providerIPs.Store(ocmHost, ipList)
 	}
 
-	if slices.Contains(ipList, pi.Services[0].Host) {
-		providerAuthorized = true
-	}
-	if !providerAuthorized {
+	if !provider.MatchesEndpointIP(ipList, pi.Services[0].Host) {
 		return errtypes.NotFound("OCM Host")
 	}
 
