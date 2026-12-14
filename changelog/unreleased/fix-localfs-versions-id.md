@@ -10,3 +10,5 @@ the localfs database. The id follows the file through overwrites (which create
 a new inode), renames and moves, and `PurgeRecycleItem` removes the version
 directory and the id. The old path-based location is still read, so versions
 written before the switch stay visible.
+
+https://github.com/cs3org/reva/pull/6120
