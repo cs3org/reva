@@ -15,3 +15,5 @@ unit tests and only surfaced on a MySQL deployment.
 
 The columns are now VARCHAR(255), which holds the localfs opaque id and stays
 within the InnoDB index limit for the `u_share` and `u_label` unique indexes.
+
+https://github.com/cs3org/reva/pull/6001
