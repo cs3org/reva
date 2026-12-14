@@ -422,6 +422,15 @@ func TestStoreRoundTrip(t *testing.T) {
 				}
 			})
 
+			t.Run("null_role", func(t *testing.T) {
+				if _, err := fs.db.Exec(fs.q("INSERT INTO user_interaction (resource, grantee, role) VALUES (?, ?, NULL)"), "/nullrole", "u8"); err != nil {
+					t.Fatalf("inserting a null role: %v", err)
+				}
+				if got := readACLs(t, fs, "/nullrole"); got["u8"] != "" {
+					t.Errorf("null role = %q, want the empty default", got["u8"])
+				}
+			})
+
 			t.Run("metadata", func(t *testing.T) {
 				if err := fs.addToMetadataDB(ctx, "/a", "k", "v1"); err != nil {
 					t.Fatalf("addToMetadataDB: %v", err)

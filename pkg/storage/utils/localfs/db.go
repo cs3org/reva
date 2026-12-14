@@ -386,7 +386,8 @@ func (fs *localfs) addToACLDB(ctx context.Context, resource, grantee, role strin
 }
 
 func (fs *localfs) getACLs(ctx context.Context, resource string) (*sql.Rows, error) {
-	grants, err := fs.db.Query(fs.q("SELECT grantee, role FROM user_interaction WHERE resource=?"), resource)
+	// MySQL leaves role NULL on a favorite-only row; COALESCE keeps the scan working.
+	grants, err := fs.db.Query(fs.q("SELECT grantee, COALESCE(role, '') FROM user_interaction WHERE resource=?"), resource)
 	if err != nil {
 		return nil, err
 	}
