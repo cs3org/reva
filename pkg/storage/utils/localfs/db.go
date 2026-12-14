@@ -183,7 +183,26 @@ func migrate(db *sql.DB, dialect dbDialect) error {
 			return errors.Wrap(err, "localfs: error creating the tables")
 		}
 	}
+	if dialect == dialectMySQL {
+		for _, stmt := range mysqlMigrations() {
+			if _, err := db.Exec(stmt); err != nil {
+				return errors.Wrap(err, "localfs: error migrating the tables")
+			}
+		}
+	}
 	return nil
+}
+
+// mysqlMigrations widens the resource columns of a store created before the
+// keys became byte-exact VARBINARY columns.
+func mysqlMigrations() []string {
+	return []string{
+		"ALTER TABLE user_interaction MODIFY resource VARBINARY(1024) NOT NULL, MODIFY grantee VARBINARY(512) NOT NULL",
+		"ALTER TABLE metadata MODIFY resource VARBINARY(1024) NOT NULL, MODIFY `key` VARBINARY(255) NOT NULL",
+		"ALTER TABLE share_references MODIFY resource VARBINARY(1024) NOT NULL",
+		"ALTER TABLE version_ids MODIFY resource VARBINARY(1024) NOT NULL",
+		"ALTER TABLE resource_locks MODIFY resource VARBINARY(1024) NOT NULL, MODIFY lock_id VARBINARY(255) NOT NULL",
+	}
 }
 
 // schema returns the DDL of the store. PostgreSQL takes the same TEXT keys and
@@ -203,11 +222,11 @@ func schema(dialect dbDialect) []string {
 	if dialect == dialectMySQL {
 		return []string{
 			"CREATE TABLE IF NOT EXISTS recycled_entries (`key` VARCHAR(255) PRIMARY KEY, path TEXT)",
-			"CREATE TABLE IF NOT EXISTS user_interaction (resource VARCHAR(255), grantee VARCHAR(255), role VARCHAR(255) DEFAULT '', favorite INT DEFAULT 0, PRIMARY KEY (resource, grantee))",
-			"CREATE TABLE IF NOT EXISTS metadata (resource VARCHAR(255), `key` VARCHAR(255), `value` TEXT, PRIMARY KEY (resource, `key`))",
-			"CREATE TABLE IF NOT EXISTS share_references (resource VARCHAR(255) PRIMARY KEY, target TEXT)",
-			"CREATE TABLE IF NOT EXISTS version_ids (resource VARCHAR(255) PRIMARY KEY, id VARCHAR(255))",
-			"CREATE TABLE IF NOT EXISTS resource_locks (resource VARCHAR(255) NOT NULL, lock_id VARCHAR(255) NOT NULL, lock_json TEXT NOT NULL, expires_at BIGINT NOT NULL, PRIMARY KEY (resource, lock_id))",
+			"CREATE TABLE IF NOT EXISTS user_interaction (resource VARBINARY(1024), grantee VARBINARY(512), role VARCHAR(255) DEFAULT '', favorite INT DEFAULT 0, PRIMARY KEY (resource, grantee))",
+			"CREATE TABLE IF NOT EXISTS metadata (resource VARBINARY(1024), `key` VARBINARY(255), `value` TEXT, PRIMARY KEY (resource, `key`))",
+			"CREATE TABLE IF NOT EXISTS share_references (resource VARBINARY(1024) PRIMARY KEY, target TEXT)",
+			"CREATE TABLE IF NOT EXISTS version_ids (resource VARBINARY(1024) PRIMARY KEY, id VARCHAR(255))",
+			"CREATE TABLE IF NOT EXISTS resource_locks (resource VARBINARY(1024) NOT NULL, lock_id VARBINARY(255) NOT NULL, lock_json TEXT NOT NULL, expires_at BIGINT NOT NULL, PRIMARY KEY (resource, lock_id))",
 		}
 	}
 	return []string{
