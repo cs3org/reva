@@ -343,6 +343,43 @@ func (fs *localfs) versionsDirForID(ctx context.Context, id string) string {
 	return path.Join(fs.versionsLayoutDir(ctx), id)
 }
 
+// adoptLegacyVersions moves the path-based versions of resource into the
+// id-keyed directory, so a move keeps the history that predates the switch to
+// versions_layout = "id".
+func (fs *localfs) adoptLegacyVersions(ctx context.Context, resource, id string) error {
+	legacy := fs.wrapVersions(ctx, resource)
+	if _, err := os.Stat(legacy); err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	idDir := fs.versionsDirForID(ctx, id)
+	if err := os.MkdirAll(path.Dir(idDir), 0755); err != nil {
+		return err
+	}
+	if _, err := os.Stat(idDir); os.IsNotExist(err) {
+		return os.Rename(legacy, idDir)
+	}
+	entries, err := os.ReadDir(legacy)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		target := path.Join(idDir, e.Name())
+		if _, err := os.Stat(target); err == nil {
+			continue
+		}
+		if err := os.Rename(path.Join(legacy, e.Name()), target); err != nil {
+			return err
+		}
+	}
+	return os.RemoveAll(legacy)
+}
+
 // versionsDir returns the directory that receives the next revision of np.
 // With versions_layout=id it is keyed by a stable id stored in the database;
 // otherwise it mirrors the data tree, as before.
@@ -1139,6 +1176,12 @@ func (fs *localfs) Move(ctx context.Context, oldRef, newRef *provider.Reference)
 
 	if oldName == newName {
 		return nil
+	}
+
+	if fs.conf.VersionsLayout == "id" {
+		if _, err := fs.ensureVersionID(ctx, oldName); err != nil {
+			return err
+		}
 	}
 
 	if err := os.Rename(oldName, newName); err != nil {

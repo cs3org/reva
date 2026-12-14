@@ -327,6 +327,9 @@ func (fs *localfs) ensureVersionID(ctx context.Context, resource string) (string
 	if !ok {
 		return "", errors.New("localfs: version id disappeared after insert")
 	}
+	if err := fs.adoptLegacyVersions(ctx, resource, stored); err != nil {
+		return "", err
+	}
 	return stored, nil
 }
 
