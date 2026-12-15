@@ -48,6 +48,8 @@ func TestIsProviderAllowedEndpointIP(t *testing.T) {
 		{"empty", domain, "", false},
 		{"IPv4", domain, "192.0.2.1", true},
 		{"mapped", domain, "::ffff:192.0.2.1", true},
+		{"other IPv4", domain, "192.0.2.2", false},
+		{"other mapped", domain, "::ffff:192.0.2.2", false},
 		{"other provider", "other.example:8443", "192.0.2.1", false},
 		{"other port", "peer.example:8444", "192.0.2.1", false},
 	} {
