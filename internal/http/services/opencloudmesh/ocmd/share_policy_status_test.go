@@ -215,3 +215,64 @@ func TestCreateSharePolicyStatus(t *testing.T) {
 		})
 	}
 }
+
+func TestCreateShareSignature(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		wrongKey, altered bool
+		wantStatus        int
+		wantCreated       int
+	}{
+		{name: "valid", wantStatus: http.StatusCreated, wantCreated: 1},
+		{name: "wrong key", wrongKey: true, wantStatus: http.StatusUnauthorized},
+		{name: "altered body", altered: true, wantStatus: http.StatusUnauthorized},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			key := newSigningKey(t)
+			peer := signingServer(t, key)
+			t.Cleanup(peer.Close)
+			sender := peer.Listener.Addr().String()
+			gateway := &sharesMockGW{createResp: &ocmincoming.CreateOCMIncomingShareResponse{
+				Status: &rpc.Status{Code: rpc.Code_CODE_OK},
+			}}
+			stampGateway(gateway)
+			handler := initSharesHandler(t, &config{
+				AllowLoopbackFederation: true,
+				HTTPSigMode:             "strict",
+				Endpoint:                "https://receiver.example.test",
+			})
+
+			body := `{
+			  "shareWith": "recipient@receiver.example.test",
+			  "name": "document.txt",
+			  "providerId": "fixture-resource",
+			  "owner": "owner@` + sender + `",
+			  "sender": "owner@` + sender + `",
+			  "shareType": "user",
+			  "resourceType": "file",
+			  "protocol": {"webdav": {"sharedSecret": "fixture-placeholder", "permissions": ["read"],
+			                          "uri": "http://` + sender + `/ocm/file"}}
+			}`
+			sent := body
+			if tc.altered {
+				sent = strings.Replace(body, "document.txt", "other.txt", 1)
+			}
+			request := httptest.NewRequest(http.MethodPost, "https://receiver.example.test/ocm/shares", strings.NewReader(sent))
+			request.Header.Set("Content-Type", "application/json")
+			signer := key
+			if tc.wrongKey {
+				signer = newSigningKey(t)
+			}
+			if err := signer.Sign(request, []byte(body)); err != nil {
+				t.Fatal(err)
+			}
+			response := httptest.NewRecorder()
+			handler.CreateShare(response, request)
+
+			if response.Code != tc.wantStatus || gateway.createCalls != tc.wantCreated {
+				t.Errorf("status = %d, created = %d, want %d and %d",
+					response.Code, gateway.createCalls, tc.wantStatus, tc.wantCreated)
+			}
+		})
+	}
+}
