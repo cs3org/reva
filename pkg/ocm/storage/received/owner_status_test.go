@@ -7,14 +7,25 @@ import (
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/ReneKroon/ttlcache/v2"
+	gateway "github.com/cs3org/go-cs3apis/cs3/gateway/v1beta1"
+	rpc "github.com/cs3org/go-cs3apis/cs3/rpc/v1beta1"
 	ocmpb "github.com/cs3org/go-cs3apis/cs3/sharing/ocm/v1beta1"
 	provider "github.com/cs3org/go-cs3apis/cs3/storage/provider/v1beta1"
+	types "github.com/cs3org/go-cs3apis/cs3/types/v1beta1"
+	"github.com/cs3org/reva/v3/internal/grpc/services/storageprovider"
+	"github.com/cs3org/reva/v3/internal/http/services/owncloud/ocdav"
 	"github.com/cs3org/reva/v3/pkg/errtypes"
+	"github.com/cs3org/reva/v3/pkg/rhttp/datatx/manager/simple"
+	"github.com/cs3org/reva/v3/pkg/rhttp/router"
+	"github.com/cs3org/reva/v3/pkg/storage"
+	"github.com/cs3org/reva/v3/pkg/storage/fs/registry"
 	"github.com/studio-b12/gowebdav"
+	"google.golang.org/grpc"
 )
 
 type ownerDAVTransport func(*http.Request) (*http.Response, error)
@@ -97,6 +108,117 @@ func TestReceivedOwnerStatus(t *testing.T) {
 				if !ok || !gowebdav.IsErrCode(pe, tc.status) {
 					t.Fatalf("unexpected %s error: %T %v", tc.method, err, err)
 				}
+			}
+		})
+	}
+}
+
+// mountGateway sends deletes to a real storage provider and uploads to a real data handler.
+type mountGateway struct {
+	mockReceivedGateway
+	storage provider.ProviderAPIServer
+	upload  string
+}
+
+func (g *mountGateway) Stat(context.Context, *provider.StatRequest, ...grpc.CallOption) (*provider.StatResponse, error) {
+	return &provider.StatResponse{
+		Status: &rpc.Status{Code: rpc.Code_CODE_OK},
+		Info: &provider.ResourceInfo{
+			Id:    &provider.ResourceId{StorageId: "ocm", OpaqueId: "note"},
+			Type:  provider.ResourceType_RESOURCE_TYPE_FILE,
+			Mtime: &types.Timestamp{},
+		},
+	}, nil
+}
+
+func (g *mountGateway) Delete(ctx context.Context, req *provider.DeleteRequest, _ ...grpc.CallOption) (*provider.DeleteResponse, error) {
+	return g.storage.Delete(ctx, req)
+}
+
+func (g *mountGateway) InitiateFileUpload(context.Context, *provider.InitiateFileUploadRequest, ...grpc.CallOption) (*gateway.InitiateFileUploadResponse, error) {
+	return &gateway.InitiateFileUploadResponse{
+		Status:    &rpc.Status{Code: rpc.Code_CODE_OK},
+		Protocols: []*gateway.FileUploadProtocol{{Protocol: "simple", UploadEndpoint: g.upload}},
+	}, nil
+}
+
+func TestMountOwnerStatus(t *testing.T) {
+	const id = "received"
+	for _, tc := range []struct {
+		name, method string
+		owner, want  int
+	}{
+		{"PUT denied", http.MethodPut, http.StatusForbidden, http.StatusForbidden},
+		{"PUT succeeded", http.MethodPut, http.StatusNoContent, http.StatusNoContent},
+		{"PUT failed", http.MethodPut, http.StatusServiceUnavailable, http.StatusInternalServerError},
+		{"DELETE denied", http.MethodDelete, http.StatusForbidden, http.StatusForbidden},
+		{"DELETE succeeded", http.MethodDelete, http.StatusNoContent, http.StatusNoContent},
+		{"DELETE failed", http.MethodDelete, http.StatusServiceUnavailable, http.StatusInternalServerError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			var requests []string
+			cache := ttlcache.NewCache()
+			t.Cleanup(func() { _ = cache.Close() })
+			d := &driver{ccache: cache}
+			d.webdavTransport = ownerDAVTransport(func(r *http.Request) (*http.Response, error) {
+				if r.Body != nil {
+					defer r.Body.Close()
+				}
+				requests = append(requests, r.Method+" "+r.URL.Path)
+				w := httptest.NewRecorder()
+				w.WriteHeader(tc.owner)
+				return w.Result(), nil
+			})
+			client := d.newWebDAVClient("https://owner.example.test/share", nil)
+			if err := cache.Set(id, &cachedClient{client: client, mode: modeLegacy}); err != nil {
+				t.Fatal(err)
+			}
+
+			registry.Register("ocm-owner-status", func(context.Context, map[string]any) (storage.FS, error) {
+				return d, nil
+			})
+			t.Cleanup(func() { delete(registry.NewFuncs, "ocm-owner-status") })
+			mount, err := storageprovider.New(ctx, map[string]any{"driver": "ocm-owner-status", "mount_path": "/ocm"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			tx, err := simple.New(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			data, err := tx.Handler(d)
+			if err != nil {
+				t.Fatal(err)
+			}
+			upload := httptest.NewServer(data)
+			t.Cleanup(upload.Close)
+			stampGateway(&mountGateway{
+				mockReceivedGateway: mockReceivedGateway{
+					shares: []*ocmpb.ReceivedShare{testReceivedShare("owner.example.test", id, false)},
+				},
+				storage: mount.(provider.ProviderAPIServer),
+				upload:  upload.URL + "/" + id + "/note.txt",
+			})
+
+			dav, err := ocdav.New(ctx, map[string]any{"webdav_namespace": "/"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = dav.Close() })
+			rt := router.New()
+			dav.Routes(rt)
+			const body = "replacement"
+			r := httptest.NewRequest(tc.method, "/remote.php/webdav/ocm/"+id+"/note.txt", strings.NewReader(body))
+			r.Header.Set(ocdav.HeaderContentLength, strconv.Itoa(len(body)))
+			w := httptest.NewRecorder()
+			rt.ServeHTTP(w, r)
+
+			if w.Code != tc.want {
+				t.Errorf("owner check: %s answered %d, want %d", tc.method, w.Code, tc.want)
+			}
+			if len(requests) != 1 || !strings.HasPrefix(requests[0], tc.method+" ") || !strings.HasSuffix(requests[0], "/note.txt") {
+				t.Errorf("owner check: owner requests = %v, want one %s of the file", requests, tc.method)
 			}
 		})
 	}
