@@ -251,7 +251,8 @@ jobs:
             ${{ github.workspace }}/.ocm-dev-stock-root/cypress/screenshots
           if-no-files-found: ignore
 
-  # Summary: collect results from matrix actors (always runs, never blocks)
+  # Summary: collect results from matrix actors. A failed test does not block,
+  # but a combination without a test result fails this job.
   ocm-summary:
     name: Summary
     needs:
@@ -278,6 +279,7 @@ jobs:
           CURRENT_VERSION: ${{ needs.ocm-prepare.outputs.current_version }}
         shell: bash
         run: |
+          missing=""
           {
             echo "## OCM Test Suite Results"
             echo ""
@@ -292,6 +294,12 @@ jobs:
                 status=$(jq -r '.status' "$status_file")
               else
                 status="UNKNOWN"
+              fi
+
+              # The matrix jobs may fail without failing the workflow, so a failed
+              # image pull or binary download is only visible here.
+              if [[ "$status" != "pass" && "$status" != "fail" ]]; then
+                missing="${missing} ${combo}"
               fi
 
               case "$combo" in
@@ -313,10 +321,16 @@ jobs:
             done
 
             echo ""
-            echo "Note: This workflow is non-blocking. Failures are reported above but do not fail the overall workflow."
+            echo "Note: Test failures are reported above but do not fail the overall workflow. A combination without a test result does."
           } >> "$GITHUB_STEP_SUMMARY"
 
+          if [[ -n "$missing" ]]; then
+            echo "::error::No test result for:${missing}"
+            exit 1
+          fi
+
       - name: Delete status artifacts
+        if: always()
         uses: geekyeggo/delete-artifact@v5
         with:
           name: ocm-matrix-status-*
