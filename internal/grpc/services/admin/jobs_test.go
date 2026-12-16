@@ -83,3 +83,40 @@ func TestUsableRunnersSkipsRunnerWithoutStore(t *testing.T) {
 		t.Errorf("an all-nodes job cannot be triggered, got %v", nodes(got))
 	}
 }
+
+// The takeout runner sorts first but uses another stream, like on cbox-ocis-01.
+func TestUsableRunnersPrefersRunnerOfOnDemandJob(t *testing.T) {
+	runner := func(info invoke.Result) invoke.Invokable {
+		set := invoke.NewSet()
+		set.Add("inspect", "").Handle(invoke.Typed(func(context.Context, struct{}) (invoke.Result, error) { return info, nil }))
+		return set
+	}
+	ids := []string{"e:1/jobs", "f:1/jobs"}
+	invoke.RegisterInstance(ids[0], "jobs", nil, runner(invoke.Result{"store_wired": true, "jobs": []map[string]string{{"name": "takeout", "kind": "on-demand"}}}), nil)
+	invoke.RegisterInstance(ids[1], "jobs", nil, runner(invoke.Result{"store_wired": true, "jobs": []map[string]string{{"name": "reconciliation.deep", "kind": "on-demand"}}}), nil)
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := grpc.NewServer()
+	controlpb.RegisterControlServer(srv, control.NewServer())
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(srv.Stop)
+
+	endpoints := func() []client.Endpoint {
+		var eps []client.Endpoint
+		for _, id := range ids {
+			eps = append(eps, client.Endpoint{Node: id, Addr: ln.Addr().String(), Target: id, Service: "jobs"})
+		}
+		return eps
+	}
+	ctx := context.Background()
+
+	if got := usableRunners(ctx, endpoints(), registersOnDemand("reconciliation.deep"), hasStore); len(got) != 1 || got[0].Node != "f:1/jobs" {
+		t.Errorf("runners of the on-demand job: got %v", got)
+	}
+	if got := usableRunners(ctx, endpoints(), registersOnDemand("unknown"), hasStore); len(got) != 2 || got[0].Node != "e:1/jobs" {
+		t.Errorf("no runner registers the job, want all runners with a store: got %v", got)
+	}
+}

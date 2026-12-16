@@ -377,7 +377,8 @@ Two sources of truth, two access patterns:
   cancels broadcast cluster-wide. They are audited.
 
   The admin sends these calls only to a runner with a store. `trigger` and
-  `stop` also need a runner that registers the job.
+  `stop` also need a runner that registers the job. `enqueue` prefers a runner
+  that registers the job, because runners can use different streams.
 
   ```
   jobs runs [-job X] [-owner Y] [-state s,...] [-internal] [-n N]
