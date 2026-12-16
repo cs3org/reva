@@ -32,6 +32,26 @@ var formPage = template.Must(template.New("launcher").Parse(`<!DOCTYPE html>
 </html>
 `))
 
+var framePage = template.Must(template.New("launcher-frame").Parse(`<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Title}}</title>
+</head>
+<body>
+<iframe name="app" title="{{.Title}}" {{if not .Post}}src="{{.Action}}" {{end}}allow="clipboard-read {{.Origin}}; clipboard-write {{.Origin}}" allowfullscreen></iframe>
+{{if .Post}}<form id="launch" method="post" action="{{.Action}}" target="app">
+{{range .Fields}}<input type="hidden" name="{{.Name}}" value="{{.Value}}">
+{{end}}</form>
+{{end}}<script nonce="{{.Nonce}}">
+document.querySelector("iframe").style.cssText = "position: fixed; inset: 0; width: 100%; height: 100%; border: 0";
+{{if .Post}}document.getElementById("launch").submit();
+{{end}}</script>
+</body>
+</html>
+`))
+
 var errorPage = template.Must(template.New("launcher-error").Parse(`<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -108,8 +128,9 @@ func cspHostSource(host string) bool {
 }
 
 // SetHeaders applies the security headers shared by success and error
-// pages. An empty origin means no form may be submitted.
-func SetHeaders(w http.ResponseWriter, nonce, origin string) {
+// pages. An empty origin means no form may be submitted. Extra directives are
+// added to the Content-Security-Policy.
+func SetHeaders(w http.ResponseWriter, nonce, origin string, extra ...string) {
 	formAction := "'none'"
 	if origin != "" {
 		formAction = origin
@@ -119,6 +140,9 @@ func SetHeaders(w http.ResponseWriter, nonce, origin string) {
 		csp += "; script-src 'nonce-" + nonce + "'"
 	} else {
 		csp += "; script-src 'none'"
+	}
+	for _, directive := range extra {
+		csp += "; " + directive
 	}
 	h := w.Header()
 	h.Set("Content-Security-Policy", csp)
@@ -137,6 +161,25 @@ func WriteForm(w http.ResponseWriter, nonce, action, origin string, fields []Fie
 		Nonce  string
 		Fields []Field
 	}{action, nonce, fields})
+}
+
+// WriteFrame writes a page that keeps the app in a full-page frame, so the app
+// URL does not reach the address bar. With post the fields are posted into the
+// frame, otherwise the frame loads action with GET. The script sizes the frame,
+// so a style-src added by a proxy cannot break it. action and origin come from
+// FormTarget.
+func WriteFrame(w http.ResponseWriter, nonce, title, action, origin string, post bool, fields []Field) error {
+	SetHeaders(w, nonce, origin, "frame-src "+origin)
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	return framePage.Execute(w, struct {
+		Title  string
+		Action string
+		Origin string
+		Nonce  string
+		Post   bool
+		Fields []Field
+	}{title, action, origin, nonce, post, fields})
 }
 
 // WriteError writes a fixed message, so no remote or token-bearing text reaches the page.

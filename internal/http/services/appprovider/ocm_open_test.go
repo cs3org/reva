@@ -41,7 +41,7 @@ func (g *ocmOpenGateway) Authenticate(_ context.Context, req *gateway.Authentica
 func (g *ocmOpenGateway) GetOCMShare(_ context.Context, _ *ocm.GetOCMShareRequest, _ ...grpc.CallOption) (*ocm.GetOCMShareResponse, error) {
 	return &ocm.GetOCMShareResponse{
 		Status: &rpc.Status{Code: rpc.Code_CODE_OK},
-		Share: &ocm.Share{AccessMethods: []*ocm.AccessMethod{
+		Share: &ocm.Share{Name: "a<b>.odt", AccessMethods: []*ocm.AccessMethod{
 			{Term: &ocm.AccessMethod_WebappOptions{WebappOptions: &ocm.WebappAccessMethod{Permissions: g.perms}}},
 		}},
 	}, nil
@@ -104,10 +104,107 @@ func TestHandleOCMOpenLaunchesAppForShareRole(t *testing.T) {
 				!strings.Contains(body, `name="access_token" value="wopi-token"`) {
 				t.Fatalf("launch form missing: %s", body)
 			}
+			if strings.Contains(body, "<iframe") {
+				t.Fatalf("app framed without a frame target: %s", body)
+			}
 			if csp := rec.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "form-action https://collabora.example;") {
 				t.Fatalf("CSP = %q", csp)
 			}
 		})
+	}
+}
+
+func TestHandleOCMOpenKeepsAppInFrame(t *testing.T) {
+	const (
+		appURL = "https://collabora.example:9980/cool.html?&WOPISrc=https%3A%2F%2Fwopi.example%3A8443%2Fwopi%2Ffiles%2F1"
+		inHTML = "https://collabora.example:9980/cool.html?&amp;WOPISrc=https%3A%2F%2Fwopi.example%3A8443%2Fwopi%2Ffiles%2F1"
+		origin = "https://collabora.example:9980"
+	)
+	for name, tt := range map[string]struct {
+		app    *apppb.OpenInAppURL
+		want   []string
+		refuse []string
+	}{
+		"post": {
+			&apppb.OpenInAppURL{AppUrl: appURL, Method: http.MethodPost, FormParameters: map[string]string{"access_token": "wopi-token"}},
+			[]string{`method="post" action="` + inHTML + `" target="app"`, `name="access_token" value="wopi-token"`, `.submit()`},
+			[]string{` src="`},
+		},
+		"post without fields": {
+			&apppb.OpenInAppURL{AppUrl: appURL, Method: http.MethodPost},
+			[]string{`method="post" action="` + inHTML + `" target="app"`, `.submit()`},
+			[]string{` src="`, "<input"},
+		},
+		"get": {
+			&apppb.OpenInAppURL{AppUrl: appURL, Method: http.MethodGet},
+			[]string{` src="` + inHTML + `"`},
+			[]string{"<form", ".submit()"},
+		},
+		"get with unused field": {
+			&apppb.OpenInAppURL{AppUrl: appURL, Method: http.MethodGet, FormParameters: map[string]string{"access_token": "wopi-token"}},
+			[]string{` src="` + inHTML + `"`},
+			[]string{"<form", ".submit()", "wopi-token"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tt.app.Target = apppb.Target_TARGET_IFRAME
+			gw := &ocmOpenGateway{
+				perms:   &provider.ResourcePermissions{Stat: true},
+				openRes: &apppb.OpenInAppResponse{Status: &rpc.Status{Code: rpc.Code_CODE_OK}, AppUrl: tt.app},
+			}
+			rec := postOCMOpen(t, gw, "/app/ocm-open", url.Values{"access_token": {"exchanged.jwt.token"}})
+			if rec.Code != http.StatusOK || rec.Header().Get("Location") != "" {
+				t.Fatalf("status = %d, location %q", rec.Code, rec.Header().Get("Location"))
+			}
+			body := rec.Body.String()
+			for _, want := range append(tt.want, `<iframe name="app"`, "<title>a&lt;b&gt;.odt</title>",
+				`style.cssText = "position: fixed;`,
+				`allow="clipboard-read `+origin+`; clipboard-write `+origin+`"`) {
+				if !strings.Contains(body, want) {
+					t.Errorf("page misses %s: %s", want, body)
+				}
+			}
+			for _, refuse := range append(tt.refuse, "exchanged.jwt.token", "<style", ` style="`) {
+				if strings.Contains(body, refuse) {
+					t.Errorf("page contains %s: %s", refuse, body)
+				}
+			}
+			csp := rec.Header().Get("Content-Security-Policy")
+			for _, want := range []string{"default-src 'none'", "frame-ancestors 'none'", "form-action " + origin + ";", "frame-src " + origin} {
+				if !strings.Contains(csp, want) {
+					t.Errorf("CSP misses %s: %q", want, csp)
+				}
+			}
+			// The script only runs with the nonce the policy names.
+			_, rest, _ := strings.Cut(body, `<script nonce="`)
+			nonce, _, _ := strings.Cut(rest, `"`)
+			if nonce == "" || !strings.Contains(csp, "script-src 'nonce-"+nonce+"'") {
+				t.Errorf("script nonce %q is not in the CSP %q", nonce, csp)
+			}
+		})
+	}
+}
+
+func TestHandleOCMOpenRefusesUnsafeFrameURL(t *testing.T) {
+	for _, method := range []string{http.MethodGet, http.MethodPost} {
+		gw := &ocmOpenGateway{perms: &provider.ResourcePermissions{Stat: true}, openRes: okOpen()}
+		gw.openRes.AppUrl.AppUrl = "http://collabora.example/edit"
+		gw.openRes.AppUrl.Method = method
+		gw.openRes.AppUrl.Target = apppb.Target_TARGET_IFRAME
+		rec := postOCMOpen(t, gw, "/app/ocm-open", url.Values{"access_token": {"exchanged.jwt.token"}})
+		if rec.Code != http.StatusBadRequest || strings.Contains(rec.Body.String(), "<iframe") {
+			t.Errorf("%s: status = %d, body %s", method, rec.Code, rec.Body)
+		}
+	}
+}
+
+func TestHandleOCMOpenRedirectsWithoutFrameTarget(t *testing.T) {
+	gw := &ocmOpenGateway{perms: &provider.ResourcePermissions{Stat: true}, openRes: okOpen()}
+	gw.openRes.AppUrl.Method = http.MethodGet
+	gw.openRes.AppUrl.Target = apppb.Target_TARGET_BLANK
+	rec := postOCMOpen(t, gw, "/app/ocm-open", url.Values{"access_token": {"exchanged.jwt.token"}})
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "https://collabora.example/edit?x=1" {
+		t.Fatalf("status = %d, location %q", rec.Code, rec.Header().Get("Location"))
 	}
 }
 
