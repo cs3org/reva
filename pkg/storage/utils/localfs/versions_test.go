@@ -32,7 +32,7 @@ import (
 	"github.com/cs3org/reva/v3/pkg/appctx"
 )
 
-func newTestFS(t *testing.T, layout string) *localfs {
+func newVersionsFS(t *testing.T, layout string) *localfs {
 	t.Helper()
 	return newTestFSOn(t, layout, "sqlite")
 }
@@ -93,7 +93,7 @@ func listRevisions(t *testing.T, fs *localfs, p string) []*provider.FileVersion 
 }
 
 func TestVersionsSurviveOverwrites(t *testing.T) {
-	fs := newTestFS(t, "id")
+	fs := newVersionsFS(t, "id")
 
 	// Each write recreates the file, so every revision has a different inode.
 	for i, content := range []string{"one", "two", "three"} {
@@ -109,7 +109,7 @@ func TestVersionsSurviveOverwrites(t *testing.T) {
 }
 
 func TestVersionsFollowTheFile(t *testing.T) {
-	fs := newTestFS(t, "id")
+	fs := newVersionsFS(t, "id")
 
 	writeDataFile(t, fs, "note.txt", "one")
 	archiveRevision(t, fs, "note.txt")
@@ -143,7 +143,7 @@ func TestVersionsFollowTheFile(t *testing.T) {
 }
 
 func TestPurgeRemovesVersions(t *testing.T) {
-	fs := newTestFS(t, "id")
+	fs := newVersionsFS(t, "id")
 
 	writeDataFile(t, fs, "note.txt", "one")
 	archiveRevision(t, fs, "note.txt")
@@ -179,7 +179,7 @@ func TestPurgeRemovesVersions(t *testing.T) {
 }
 
 func TestLegacyPathVersionsAreStillListed(t *testing.T) {
-	fs := newTestFS(t, "id")
+	fs := newVersionsFS(t, "id")
 
 	writeDataFile(t, fs, "note.txt", "two")
 
@@ -211,7 +211,7 @@ func TestLegacyPathVersionsAreStillListed(t *testing.T) {
 }
 
 func TestRestoreRevisionFromLegacyPath(t *testing.T) {
-	fs := newTestFS(t, "id")
+	fs := newVersionsFS(t, "id")
 
 	writeDataFile(t, fs, "note.txt", "two")
 
@@ -314,16 +314,25 @@ func TestVersionsByIDOnSharedStore(t *testing.T) {
 }
 
 func TestListRevisionsReportsLastEditor(t *testing.T) {
-	fs := newTestFS(t, "id")
+	fs := newVersionsFS(t, "id")
 	writeDataFile(t, fs, "note.txt", "one")
 
-	u := &userpb.User{
+	einstein := &userpb.User{
 		Id:          &userpb.UserId{OpaqueId: "einstein", Idp: "localhost", Type: userpb.UserType_USER_TYPE_PRIMARY},
 		Username:    "einstein",
 		DisplayName: "Albert Einstein",
 	}
-	ctx := appctx.ContextSetUser(context.Background(), u)
-	if err := fs.archiveRevision(ctx, path.Join(fs.conf.DataDirectory, "note.txt"), "upload", ""); err != nil {
+	marie := &userpb.User{
+		Id:          &userpb.UserId{OpaqueId: "marie", Idp: "localhost", Type: userpb.UserType_USER_TYPE_PRIMARY},
+		Username:    "marie",
+		DisplayName: "Marie Curie",
+	}
+	// einstein wrote the content that is about to become a revision.
+	fs.recordLastModifiedBy(appctx.ContextSetUser(context.Background(), einstein), path.Join(fs.conf.DataDirectory, "note.txt"))
+
+	// marie overwrites it, archiving einstein's content.
+	marieCtx := appctx.ContextSetUser(context.Background(), marie)
+	if err := fs.archiveRevision(marieCtx, path.Join(fs.conf.DataDirectory, "note.txt"), "upload", ""); err != nil {
 		t.Fatalf("archiveRevision: %v", err)
 	}
 	writeDataFile(t, fs, "note.txt", "two")
@@ -334,7 +343,7 @@ func TestListRevisionsReportsLastEditor(t *testing.T) {
 	}
 	md := revisions[0].GetOpaque().GetMap()
 	if got := string(md["last-modified-by"].GetValue()); got != "einstein" {
-		t.Fatalf("last-modified-by = %q, want einstein", got)
+		t.Fatalf("last-modified-by = %q, want einstein (the writer of the archived content)", got)
 	}
 	if got := string(md["last-modified-by-display-name"].GetValue()); got != "Albert Einstein" {
 		t.Fatalf("last-modified-by-display-name = %q, want Albert Einstein", got)

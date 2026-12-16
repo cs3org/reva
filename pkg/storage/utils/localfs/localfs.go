@@ -1506,35 +1506,61 @@ func (fs *localfs) archiveRevision(ctx context.Context, np, via, from string) er
 		return errors.Wrap(err, "localfs: error renaming from "+np+" to "+vp)
 	}
 
-	fs.recordVersionAuthor(ctx, versionsDir, vp, via, from)
+	fs.recordVersionAuthor(ctx, np, versionsDir, vp, via, from)
 	return nil
 }
 
 // recordVersionAuthor stores the acting user on a newly archived revision. It is
 // best effort: a request without a user, or the legacy path layout, records
 // nothing.
-func (fs *localfs) recordVersionAuthor(ctx context.Context, versionsDir, vp, via, from string) {
+func (fs *localfs) recordVersionAuthor(ctx context.Context, np, versionsDir, vp, via, from string) {
 	if fs.conf.VersionsLayout != "id" {
 		return
 	}
 	id := path.Base(versionsDir)
 	key := strings.TrimPrefix(path.Base(vp), "v")
-	u, err := getUser(ctx)
-	if err != nil || u == nil || u.Id == nil {
-		return
+	// The revision holds the file as it was before this write, so its author is
+	// the previous writer, which the file-level last-modified-by still records.
+	username, opaqueID, displayName := fs.versionAuthorFromMetadata(ctx, np)
+	restorer, restorerErr := getUser(ctx)
+	if username == "" && restorerErr == nil && restorer != nil && restorer.Id != nil {
+		username, opaqueID, displayName = restorer.Username, restorer.Id.OpaqueId, restorer.DisplayName
+	}
+	if username != "" {
+		_ = fs.setVersionMetadata(ctx, id, key, "last-modified-by", username)
+		_ = fs.setVersionMetadata(ctx, id, key, "last-modified-by-id", opaqueID)
+		_ = fs.setVersionMetadata(ctx, id, key, "last-modified-by-display-name", displayName)
 	}
 	if via == "" {
 		via = "upload"
 	}
-	_ = fs.setVersionMetadata(ctx, id, key, "last-modified-by", u.Username)
-	_ = fs.setVersionMetadata(ctx, id, key, "last-modified-by-id", u.Id.OpaqueId)
-	_ = fs.setVersionMetadata(ctx, id, key, "last-modified-by-display-name", u.DisplayName)
 	_ = fs.setVersionMetadata(ctx, id, key, "via", via)
 	if via == "restore" {
 		_ = fs.setVersionMetadata(ctx, id, key, "from-version", from)
-		_ = fs.setVersionMetadata(ctx, id, key, "restored-by", u.Username)
+		if restorerErr == nil && restorer != nil {
+			_ = fs.setVersionMetadata(ctx, id, key, "restored-by", restorer.Username)
+		}
 		_ = fs.setVersionMetadata(ctx, id, key, "restored-at", fmt.Sprintf("%d", time.Now().Unix()))
 	}
+}
+
+// versionAuthorFromMetadata returns the file-level last editor of np, the user
+// who wrote the content that is being archived.
+func (fs *localfs) versionAuthorFromMetadata(ctx context.Context, np string) (username, opaqueID, displayName string) {
+	rows, err := fs.getMetadata(ctx, np)
+	if err != nil {
+		return "", "", ""
+	}
+	defer rows.Close()
+	md := map[string]string{}
+	for rows.Next() {
+		var key, value string
+		if err := rows.Scan(&key, &value); err != nil {
+			return "", "", ""
+		}
+		md[key] = value
+	}
+	return md[mdKeyLastModifiedBy], md[mdKeyLastModifiedBy+"-id"], md[mdKeyLastModifiedBy+"-display-name"]
 }
 
 func versionMetadataOpaque(md map[string]string) *types.Opaque {

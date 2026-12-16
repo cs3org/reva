@@ -54,7 +54,7 @@ func newTestFS(t *testing.T) (*localfs, context.Context) {
 	return lfs, ctx
 }
 
-func readMetadata(t *testing.T, fs *localfs, ctx context.Context, resource string) map[string]string {
+func readMetadataCtx(t *testing.T, fs *localfs, ctx context.Context, resource string) map[string]string {
 	t.Helper()
 	rows, err := fs.getMetadata(ctx, resource)
 	if err != nil {
@@ -83,7 +83,7 @@ func TestCreateDirRecordsLastModifiedBy(t *testing.T) {
 		t.Fatalf("CreateDir: %v", err)
 	}
 
-	md := readMetadata(t, fs, ctx, fs.wrap(ctx, "/folder"))
+	md := readMetadataCtx(t, fs, ctx, fs.wrap(ctx, "/folder"))
 	if got := md[mdKeyLastModifiedBy]; got != "einstein" {
 		t.Errorf("%s = %q, want %q", mdKeyLastModifiedBy, got, "einstein")
 	}
@@ -93,7 +93,7 @@ func TestCreateDirRecordsLastModifiedBy(t *testing.T) {
 
 	// the storage root is stamped as well: it is never written to directly, yet
 	// the Graph drive root reports its last editor
-	root := readMetadata(t, fs, ctx, fs.wrap(ctx, "/"))
+	root := readMetadataCtx(t, fs, ctx, fs.wrap(ctx, "/"))
 	if got := root[mdKeyLastModifiedBy]; got != "einstein" {
 		t.Errorf("root %s = %q, want %q", mdKeyLastModifiedBy, got, "einstein")
 	}
@@ -113,7 +113,7 @@ func TestCreateDirWithoutUserRecordsNoAuthor(t *testing.T) {
 		t.Fatalf("CreateDir without user: %v", err)
 	}
 
-	if md := readMetadata(t, lfs, ctx, lfs.wrap(ctx, "/anon")); len(md) != 0 {
+	if md := readMetadataCtx(t, lfs, ctx, lfs.wrap(ctx, "/anon")); len(md) != 0 {
 		t.Errorf("metadata recorded for an anonymous write: %v", md)
 	}
 }
@@ -136,7 +136,7 @@ func TestWriteClearsPreviousDisplayName(t *testing.T) {
 		t.Fatalf("Move: %v", err)
 	}
 
-	md := readMetadata(t, fs, ctx, fs.wrap(ctx, "/moved.txt"))
+	md := readMetadataCtx(t, fs, ctx, fs.wrap(ctx, "/moved.txt"))
 	if got := md[mdKeyLastModifiedBy]; got != "einstein" {
 		t.Errorf("%s = %q, want %q", mdKeyLastModifiedBy, got, "einstein")
 	}
