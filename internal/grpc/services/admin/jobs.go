@@ -57,12 +57,12 @@ func (s *svc) jobsEndpoints() ([]client.Endpoint, error) {
 // invokeJobsOne runs a single-target jobs invocation on one ready runner. It
 // picks the runner itself, not through the Shared scope, so that a runner that
 // does not advertise the scope yet does not run the call more than once.
-func (s *svc) invokeJobsOne(ctx context.Context, invocation string, args map[string]string, need string, use func(runnerInfoJSON) bool) (*adminpb.NodeResult, error) {
+func (s *svc) invokeJobsOne(ctx context.Context, invocation string, args map[string]string, need string, use ...func(runnerInfoJSON) bool) (*adminpb.NodeResult, error) {
 	eps, err := s.jobsEndpoints()
 	if err != nil {
 		return nil, err
 	}
-	eps = usableRunners(ctx, eps, use)
+	eps = usableRunners(ctx, eps, use...)
 	if len(eps) == 0 {
 		return nil, status.Errorf(codes.FailedPrecondition, "admin: jobs %s: no live jobs runner has %s", invocation, need)
 	}
@@ -74,19 +74,38 @@ func (s *svc) invokeJobsOne(ctx context.Context, invocation string, args map[str
 }
 
 // Not every runner can take every call. A runner without a store (e.g. the
-// sssd warmer) runs only all-nodes jobs.
-func usableRunners(ctx context.Context, eps []client.Endpoint, use func(runnerInfoJSON) bool) []client.Endpoint {
-	usable := map[string]bool{}
+// sssd warmer) runs only all-nodes jobs. The rules are in order of preference:
+// the first rule that a runner meets selects the runners.
+func usableRunners(ctx context.Context, eps []client.Endpoint, use ...func(runnerInfoJSON) bool) []client.Endpoint {
+	infos := map[string]runnerInfoJSON{}
 	for _, r := range fanOutInvoke(ctx, eps, "inspect", nil) {
 		var info runnerInfoJSON
-		if r.Error == "" && json.Unmarshal([]byte(r.ResultJson), &info) == nil && use(info) {
-			usable[r.Node] = true
+		if r.Error == "" && json.Unmarshal([]byte(r.ResultJson), &info) == nil {
+			infos[r.Node] = info
 		}
 	}
-	return slices.DeleteFunc(eps, func(ep client.Endpoint) bool { return !usable[ep.Node] })
+	for _, u := range use {
+		usable := slices.DeleteFunc(slices.Clone(eps), func(ep client.Endpoint) bool {
+			info, ok := infos[ep.Node]
+			return !ok || !u(info)
+		})
+		if len(usable) > 0 {
+			return usable
+		}
+	}
+	return nil
 }
 
 func hasStore(info runnerInfoJSON) bool { return info.StoreWired }
+
+// Runners on another stream do not know the job, so an enqueue there fails.
+func registersOnDemand(job string) func(runnerInfoJSON) bool {
+	return func(info runnerInfoJSON) bool {
+		return info.StoreWired && slices.ContainsFunc(info.Jobs, func(j jobDefJSON) bool {
+			return j.Name == job && j.Kind == "on-demand"
+		})
+	}
+}
 
 func runsLeaderJob(job string) func(runnerInfoJSON) bool {
 	return func(info runnerInfoJSON) bool {
@@ -190,7 +209,7 @@ func (s *svc) EnqueueJob(ctx context.Context, req *adminpb.EnqueueJobRequest) (*
 		b, _ := json.Marshal(req.Params)
 		args["params"] = string(b)
 	}
-	res, err := s.invokeJobsOne(ctx, "enqueue", args, "a store", hasStore)
+	res, err := s.invokeJobsOne(ctx, "enqueue", args, "a store", registersOnDemand(req.Job), hasStore)
 	if err != nil {
 		return nil, err
 	}
