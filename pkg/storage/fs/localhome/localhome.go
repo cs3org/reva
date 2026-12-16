@@ -37,6 +37,12 @@ type config struct {
 	ShareFolder         string `docs:"/MyShares;Path for storing share references."                               mapstructure:"share_folder"`
 	UserLayout          string `docs:"{{.Username}};Template for user home directories"                           mapstructure:"user_layout"`
 	VirtualHomeTemplate string `docs:";Optional template for virtual home path (e.g., /home/{{.Username}})"      mapstructure:"virtual_home_template"`
+	DBEngine            string `docs:";Engine of the store of ACLs, favorites, metadata, share references and recycle bin: sqlite (default) or postgres. Empty follows the shared engine" mapstructure:"db_engine"`
+	DBUsername          string `docs:";User of the database, when the engine is postgres" mapstructure:"db_username"`
+	DBPassword          string `docs:";Password of the database, when the engine is postgres" mapstructure:"db_password"`
+	DBHost              string `docs:";Host of the database, when the engine is postgres" mapstructure:"db_host"`
+	DBPort              int    `docs:";Port of the database, when the engine is postgres" mapstructure:"db_port"`
+	DBName              string `docs:";Name of the database, when the engine is postgres" mapstructure:"db_name"`
 }
 
 func (c *config) ApplyDefaults() {
@@ -73,6 +79,12 @@ func New(ctx context.Context, m map[string]any) (storage.FS, error) {
 		ShareFolder:         c.ShareFolder,
 		UserLayout:          c.UserLayout,
 		VirtualHomeTemplate: c.VirtualHomeTemplate,
+		DBEngine:            c.DBEngine,
+		DBUsername:          c.DBUsername,
+		DBPassword:          c.DBPassword,
+		DBHost:              c.DBHost,
+		DBPort:              c.DBPort,
+		DBName:              c.DBName,
 	}
 	return localfs.NewLocalFS(&conf)
 }

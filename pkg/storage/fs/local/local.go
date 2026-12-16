@@ -34,6 +34,12 @@ func init() {
 type config struct {
 	Root        string `docs:"/var/tmp/reva/;Path of root directory for user storage." mapstructure:"root"`
 	ShareFolder string `docs:"/MyShares;Path for storing share references."            mapstructure:"share_folder"`
+	DBEngine    string `docs:";Engine of the store of ACLs, favorites, metadata, share references and recycle bin: sqlite (default) or postgres. Empty follows the shared engine" mapstructure:"db_engine"`
+	DBUsername  string `docs:";User of the database, when the engine is postgres" mapstructure:"db_username"`
+	DBPassword  string `docs:";Password of the database, when the engine is postgres" mapstructure:"db_password"`
+	DBHost      string `docs:";Host of the database, when the engine is postgres" mapstructure:"db_host"`
+	DBPort      int    `docs:";Port of the database, when the engine is postgres" mapstructure:"db_port"`
+	DBName      string `docs:";Name of the database, when the engine is postgres" mapstructure:"db_name"`
 }
 
 func (c *config) ApplyDefaults() {
@@ -57,6 +63,12 @@ func New(ctx context.Context, m map[string]any) (storage.FS, error) {
 		Root:        c.Root,
 		ShareFolder: c.ShareFolder,
 		DisableHome: true,
+		DBEngine:    c.DBEngine,
+		DBUsername:  c.DBUsername,
+		DBPassword:  c.DBPassword,
+		DBHost:      c.DBHost,
+		DBPort:      c.DBPort,
+		DBName:      c.DBName,
 	}
 	return localfs.NewLocalFS(&conf)
 }
