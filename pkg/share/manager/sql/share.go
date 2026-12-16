@@ -625,7 +625,7 @@ func (m *ShareMgr) getShareState(ctx context.Context, share *model.Share, user *
 	var shareState model.ShareState
 	query := m.db.Model(&shareState).
 		Where("share_id = ?", share.Id).
-		Where("user = ?", user.Username)
+		Where(map[string]any{"user": user.Username})
 
 	res := query.First(&shareState)
 
