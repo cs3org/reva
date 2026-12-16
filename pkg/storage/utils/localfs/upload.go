@@ -325,7 +325,7 @@ func (upload *fileUpload) FinishUpload(ctx context.Context) error {
 	log.Info().Str("oldpath", upload.binPath).Str("newpath", np).Msg("localfs: FinishUpload")
 	if _, err := os.Stat(np); err == nil {
 		// create revision
-		if err := upload.fs.archiveRevision(upload.ctx, np); err != nil {
+		if err := upload.fs.archiveRevision(upload.ctx, np, "upload", ""); err != nil {
 			return err
 		}
 	}

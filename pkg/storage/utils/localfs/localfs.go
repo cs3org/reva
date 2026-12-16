@@ -1434,7 +1434,7 @@ func (fs *localfs) Download(ctx context.Context, ref *provider.Reference, ranges
 	return r, nil
 }
 
-func (fs *localfs) archiveRevision(ctx context.Context, np string) error {
+func (fs *localfs) archiveRevision(ctx context.Context, np, via, from string) error {
 	versionsDir := fs.wrapVersions(ctx, fs.unwrap(ctx, np))
 	if fs.conf.VersionsLayout == "id" {
 		if _, err := os.Stat(np); err == nil {
@@ -1455,7 +1455,43 @@ func (fs *localfs) archiveRevision(ctx context.Context, np string) error {
 		return errors.Wrap(err, "localfs: error renaming from "+np+" to "+vp)
 	}
 
+	fs.recordVersionAuthor(ctx, versionsDir, vp, via, from)
 	return nil
+}
+
+// recordVersionAuthor stores the acting user on a newly archived revision. It is
+// best effort: a request without a user, or the legacy path layout, records
+// nothing.
+func (fs *localfs) recordVersionAuthor(ctx context.Context, versionsDir, vp, via, from string) {
+	if fs.conf.VersionsLayout != "id" {
+		return
+	}
+	id := path.Base(versionsDir)
+	key := strings.TrimPrefix(path.Base(vp), "v")
+	u, err := getUser(ctx)
+	if err != nil || u == nil || u.Id == nil {
+		return
+	}
+	if via == "" {
+		via = "upload"
+	}
+	_ = fs.setVersionMetadata(ctx, id, key, "last-modified-by", u.Username)
+	_ = fs.setVersionMetadata(ctx, id, key, "last-modified-by-id", u.Id.OpaqueId)
+	_ = fs.setVersionMetadata(ctx, id, key, "last-modified-by-display-name", u.DisplayName)
+	_ = fs.setVersionMetadata(ctx, id, key, "via", via)
+	if via == "restore" {
+		_ = fs.setVersionMetadata(ctx, id, key, "from-version", from)
+		_ = fs.setVersionMetadata(ctx, id, key, "restored-by", u.Username)
+		_ = fs.setVersionMetadata(ctx, id, key, "restored-at", fmt.Sprintf("%d", time.Now().Unix()))
+	}
+}
+
+func versionMetadataOpaque(md map[string]string) *types.Opaque {
+	entries := make(map[string]*types.OpaqueEntry, len(md))
+	for k, v := range md {
+		entries[k] = &types.OpaqueEntry{Decoder: "plain", Value: []byte(v)}
+	}
+	return &types.Opaque{Map: entries}
 }
 
 // versionName returns a unique name for a revision. The millisecond timestamp
@@ -1492,6 +1528,12 @@ func (fs *localfs) ListRevisions(ctx context.Context, ref *provider.Reference) (
 
 	revisions := []*provider.FileVersion{}
 	seen := map[string]bool{}
+	versionID := ""
+	if fs.conf.VersionsLayout == "id" {
+		if id, ok, err := fs.getVersionID(ctx, fs.wrap(ctx, np)); err == nil && ok {
+			versionID = id
+		}
+	}
 	for _, versionsDir := range fs.versionDirs(ctx, np) {
 		entries, err := os.ReadDir(versionsDir)
 		if err != nil {
@@ -1516,12 +1558,18 @@ func (fs *localfs) ListRevisions(ctx context.Context, ref *provider.Reference) (
 				continue
 			}
 			seen[key] = true
-			revisions = append(revisions, &provider.FileVersion{
+			rev := &provider.FileVersion{
 				Key:   key,
 				Size:  uint64(info.Size()),
 				Mtime: uint64(versionTimestamp(key) / 1000),
 				Etag:  calcEtag(ctx, info),
-			})
+			}
+			if versionID != "" {
+				if md, err := fs.getVersionMetadata(ctx, versionID, key); err == nil && len(md) > 0 {
+					rev.Opaque = versionMetadataOpaque(md)
+				}
+			}
+			revisions = append(revisions, rev)
 		}
 	}
 	sort.SliceStable(revisions, func(i, j int) bool {
@@ -1569,7 +1617,7 @@ func (fs *localfs) RestoreRevision(ctx context.Context, ref *provider.Reference,
 	}
 	np = fs.wrap(ctx, np)
 
-	if err := fs.archiveRevision(ctx, np); err != nil {
+	if err := fs.archiveRevision(ctx, np, "restore", revisionKey); err != nil {
 		return err
 	}
 
@@ -1657,6 +1705,9 @@ func (fs *localfs) removeVersionsOfPath(ctx context.Context, original string) er
 	}
 	if err := os.RemoveAll(fs.versionsDirForID(ctx, id)); err != nil {
 		return errors.Wrap(err, "localfs: error removing versions of "+original)
+	}
+	if err := fs.deleteVersionMetadata(ctx, id); err != nil {
+		return err
 	}
 	return fs.removeVersionID(ctx, internal)
 }

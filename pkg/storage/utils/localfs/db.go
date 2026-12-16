@@ -216,6 +216,7 @@ func schema(dialect dbDialect) []string {
 			`CREATE TABLE IF NOT EXISTS metadata (resource TEXT, "key" TEXT, "value" TEXT, PRIMARY KEY (resource, "key"))`,
 			`CREATE TABLE IF NOT EXISTS share_references (resource TEXT PRIMARY KEY, target TEXT)`,
 			`CREATE TABLE IF NOT EXISTS version_ids (resource TEXT PRIMARY KEY, id TEXT)`,
+			`CREATE TABLE IF NOT EXISTS version_metadata (version_id TEXT, version_key TEXT, "key" TEXT, "value" TEXT, PRIMARY KEY (version_id, version_key, "key"))`,
 			`CREATE TABLE IF NOT EXISTS resource_locks (resource TEXT NOT NULL, lock_id TEXT NOT NULL, lock_json TEXT NOT NULL, expires_at BIGINT NOT NULL, PRIMARY KEY (resource, lock_id))`,
 		}
 	}
@@ -226,6 +227,7 @@ func schema(dialect dbDialect) []string {
 			"CREATE TABLE IF NOT EXISTS metadata (resource VARBINARY(1024), `key` VARBINARY(255), `value` TEXT, PRIMARY KEY (resource, `key`))",
 			"CREATE TABLE IF NOT EXISTS share_references (resource VARBINARY(1024) PRIMARY KEY, target TEXT)",
 			"CREATE TABLE IF NOT EXISTS version_ids (resource VARBINARY(1024) PRIMARY KEY, id VARCHAR(255))",
+			"CREATE TABLE IF NOT EXISTS version_metadata (version_id VARBINARY(255), version_key VARBINARY(255), `key` VARBINARY(255), `value` TEXT, PRIMARY KEY (version_id, version_key, `key`))",
 			"CREATE TABLE IF NOT EXISTS resource_locks (resource VARBINARY(1024) NOT NULL, lock_id VARBINARY(255) NOT NULL, lock_json TEXT NOT NULL, expires_at BIGINT NOT NULL, PRIMARY KEY (resource, lock_id))",
 		}
 	}
@@ -235,6 +237,7 @@ func schema(dialect dbDialect) []string {
 		"CREATE TABLE IF NOT EXISTS metadata (resource TEXT, `key` TEXT, `value` TEXT, PRIMARY KEY (resource, `key`))",
 		"CREATE TABLE IF NOT EXISTS share_references (resource TEXT PRIMARY KEY, target TEXT)",
 		"CREATE TABLE IF NOT EXISTS version_ids (resource TEXT PRIMARY KEY, id TEXT)",
+		"CREATE TABLE IF NOT EXISTS version_metadata (version_id TEXT, version_key TEXT, `key` TEXT, `value` TEXT, PRIMARY KEY (version_id, version_key, `key`))",
 		"CREATE TABLE IF NOT EXISTS resource_locks (resource TEXT NOT NULL, lock_id TEXT NOT NULL, lock_json TEXT NOT NULL, expires_at INTEGER NOT NULL, PRIMARY KEY (resource, lock_id))",
 	}
 }
@@ -489,6 +492,47 @@ func (fs *localfs) getMetadata(ctx context.Context, resource string) (*sql.Rows,
 		return nil, err
 	}
 	return grants, nil
+}
+
+// setVersionMetadata stores one key/value pair for a revision. The revision is
+// identified by the resource's stable version id and the version key (the file
+// name without the leading "v").
+func (fs *localfs) setVersionMetadata(ctx context.Context, versionID, versionKey, key, value string) error {
+	stmt := fs.sql(
+		"INSERT INTO version_metadata (version_id, version_key, `key`, `value`) VALUES (?, ?, ?, ?) ON CONFLICT(version_id, version_key, `key`) DO UPDATE SET `value`=?",
+		"INSERT INTO version_metadata (version_id, version_key, `key`, `value`) VALUES (?, ?, ?, ?) ON DUPLICATE KEY UPDATE `value`=?",
+	)
+	if _, err := fs.db.Exec(fs.q(stmt), versionID, versionKey, key, value, value); err != nil {
+		return errors.Wrap(err, "localfs: error storing version metadata")
+	}
+	return nil
+}
+
+// getVersionMetadata returns the metadata of one revision, keyed by the
+// version metadata key.
+func (fs *localfs) getVersionMetadata(ctx context.Context, versionID, versionKey string) (map[string]string, error) {
+	rows, err := fs.db.Query(fs.q("SELECT `key`, `value` FROM version_metadata WHERE version_id=? AND version_key=?"), versionID, versionKey)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	md := map[string]string{}
+	for rows.Next() {
+		var key, value string
+		if err := rows.Scan(&key, &value); err != nil {
+			return nil, err
+		}
+		md[key] = value
+	}
+	return md, rows.Err()
+}
+
+// deleteVersionMetadata removes every metadata row of a resource's revisions.
+func (fs *localfs) deleteVersionMetadata(ctx context.Context, versionID string) error {
+	if _, err := fs.db.Exec(fs.q("DELETE FROM version_metadata WHERE version_id=?"), versionID); err != nil {
+		return errors.Wrap(err, "localfs: error deleting version metadata")
+	}
+	return nil
 }
 
 func (fs *localfs) addToReferencesDB(ctx context.Context, resource, target string) error {

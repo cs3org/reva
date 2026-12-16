@@ -207,6 +207,13 @@ func (h *VersionsHandler) doListVersions(w http.ResponseWriter, r *http.Request,
 			Size:  versions[i].Size,
 			Owner: parentInfo.Owner,
 		}
+		if md := versions[i].GetOpaque().GetMap(); len(md) > 0 {
+			meta := make(map[string]string, len(md))
+			for k, v := range md {
+				meta[k] = string(v.GetValue())
+			}
+			vi.ArbitraryMetadata = &provider.ArbitraryMetadata{Metadata: meta}
+		}
 		infos = append(infos, vi)
 	}
 

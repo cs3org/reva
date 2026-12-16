@@ -26,7 +26,10 @@ import (
 	"testing"
 	"time"
 
+	userpb "github.com/cs3org/go-cs3apis/cs3/identity/user/v1beta1"
 	provider "github.com/cs3org/go-cs3apis/cs3/storage/provider/v1beta1"
+
+	"github.com/cs3org/reva/v3/pkg/appctx"
 )
 
 func newTestFS(t *testing.T, layout string) *localfs {
@@ -73,7 +76,7 @@ func writeDataFile(t *testing.T, fs *localfs, p, content string) {
 
 func archiveRevision(t *testing.T, fs *localfs, p string) {
 	t.Helper()
-	if err := fs.archiveRevision(context.Background(), path.Join(fs.conf.DataDirectory, p)); err != nil {
+	if err := fs.archiveRevision(context.Background(), path.Join(fs.conf.DataDirectory, p), "upload", ""); err != nil {
 		t.Fatalf("archiveRevision(%q): %v", p, err)
 	}
 	// Keep the next revision key different from this one.
@@ -307,5 +310,36 @@ func TestVersionsByIDOnSharedStore(t *testing.T) {
 				t.Fatalf("versions dir for id %q still exists: %v", id, err)
 			}
 		})
+	}
+}
+
+func TestListRevisionsReportsLastEditor(t *testing.T) {
+	fs := newTestFS(t, "id")
+	writeDataFile(t, fs, "note.txt", "one")
+
+	u := &userpb.User{
+		Id:          &userpb.UserId{OpaqueId: "einstein", Idp: "localhost", Type: userpb.UserType_USER_TYPE_PRIMARY},
+		Username:    "einstein",
+		DisplayName: "Albert Einstein",
+	}
+	ctx := appctx.ContextSetUser(context.Background(), u)
+	if err := fs.archiveRevision(ctx, path.Join(fs.conf.DataDirectory, "note.txt"), "upload", ""); err != nil {
+		t.Fatalf("archiveRevision: %v", err)
+	}
+	writeDataFile(t, fs, "note.txt", "two")
+
+	revisions := listRevisions(t, fs, "note.txt")
+	if len(revisions) != 1 {
+		t.Fatalf("len(revisions) = %d, want 1", len(revisions))
+	}
+	md := revisions[0].GetOpaque().GetMap()
+	if got := string(md["last-modified-by"].GetValue()); got != "einstein" {
+		t.Fatalf("last-modified-by = %q, want einstein", got)
+	}
+	if got := string(md["last-modified-by-display-name"].GetValue()); got != "Albert Einstein" {
+		t.Fatalf("last-modified-by-display-name = %q, want Albert Einstein", got)
+	}
+	if got := string(md["via"].GetValue()); got != "upload" {
+		t.Fatalf("via = %q, want upload", got)
 	}
 }
