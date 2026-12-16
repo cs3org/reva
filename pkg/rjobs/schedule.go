@@ -23,23 +23,29 @@ import (
 	"time"
 
 	"github.com/pkg/errors"
+	"github.com/robfig/cron/v3"
 )
 
 // Schedule is a parsed periodic schedule. It only needs to answer one
 // question: given the previous fire time, when is the next one due.
 type Schedule struct {
+	spec     string
 	interval time.Duration
+	cron     cron.Schedule
 }
 
-// well-known aliases. These cover the cadence of maintenance-style jobs
-// without pulling in a full cron parser. Cron expressions can be added behind
-// the same ParseSchedule entry point later if minute-of-hour precision is
-// needed.
+// well-known aliases. These cover the cadence of maintenance-style jobs.
+// They count from the first registration, so a job that must run at a time
+// of day uses a cron expression.
 var aliases = map[string]time.Duration{
 	"@hourly": time.Hour,
 	"@daily":  24 * time.Hour,
 	"@weekly": 7 * 24 * time.Hour,
 }
+
+// The cron descriptors (@daily, @midnight, ...) are left out, because @daily
+// already means an interval here.
+var cronParser = cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow)
 
 // ParseSchedule parses a schedule spec. The supported grammar is:
 //
@@ -47,8 +53,10 @@ var aliases = map[string]time.Duration{
 //	@hourly             every hour
 //	@daily              every 24 hours
 //	@weekly             every 7 days
+//	<cron expression>   five fields, e.g. "5 0 * * *" (00:05 every day)
 //
-// <duration> is anything accepted by time.ParseDuration.
+// <duration> is anything accepted by time.ParseDuration. A cron expression
+// uses the local time of the host, unless it starts with CRON_TZ=<zone>.
 func ParseSchedule(spec string) (Schedule, error) {
 	spec = strings.TrimSpace(spec)
 	if spec == "" {
@@ -56,7 +64,7 @@ func ParseSchedule(spec string) (Schedule, error) {
 	}
 
 	if d, ok := aliases[spec]; ok {
-		return Schedule{interval: d}, nil
+		return Schedule{spec: spec, interval: d}, nil
 	}
 
 	if rest, ok := strings.CutPrefix(spec, "@every "); ok {
@@ -67,18 +75,42 @@ func ParseSchedule(spec string) (Schedule, error) {
 		if d <= 0 {
 			return Schedule{}, errors.Errorf("rjobs: schedule interval must be positive, got %q", spec)
 		}
-		return Schedule{interval: d}, nil
+		return Schedule{spec: spec, interval: d}, nil
 	}
 
-	return Schedule{}, errors.Errorf("rjobs: unsupported schedule %q", spec)
+	// cron panics on a zone prefix without an expression after it.
+	if (strings.HasPrefix(spec, "TZ=") || strings.HasPrefix(spec, "CRON_TZ=")) && !strings.Contains(spec, " ") {
+		return Schedule{}, errors.Errorf("rjobs: schedule %q has no cron expression", spec)
+	}
+	c, err := cronParser.Parse(spec)
+	if err != nil {
+		return Schedule{}, errors.Wrapf(err, "rjobs: unsupported schedule %q", spec)
+	}
+	// Refuse a date that never comes (e.g. 30 February), because cron then
+	// gives the zero time and the scheduler loops forever to find a fire time
+	// after now.
+	if c.Next(time.Now()).IsZero() {
+		return Schedule{}, errors.Errorf("rjobs: schedule %q never fires", spec)
+	}
+	return Schedule{spec: spec, cron: c}, nil
 }
 
-// Interval returns the configured interval.
+// Interval returns the interval of an interval spec, or zero for a cron
+// expression.
 func (s Schedule) Interval() time.Duration {
 	return s.interval
 }
 
+// String returns the spec the schedule was parsed from.
+func (s Schedule) String() string {
+	return s.spec
+}
+
 // Next returns the next fire time after prev.
 func (s Schedule) Next(prev time.Time) time.Time {
+	if s.cron != nil {
+		// Without CRON_TZ, cron uses the location of prev, not of the host.
+		return s.cron.Next(prev.In(time.Local))
+	}
 	return prev.Add(s.interval)
 }

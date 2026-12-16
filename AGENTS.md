@@ -70,7 +70,7 @@ Reva at CERN is deployed via puppet on dedicated machines, not on the local mach
 - A package `README.md` can start with a YAML header with `subsystem_name` (page title) and `subsystem_category` (group in the navigation). A header in a driver family's registry README applies to the whole family. See `docs/README.md`.
 - `make gen-doc-contributors` also fetches the contributor list from the GitHub API.
 - `docs/data/architecture.yaml` holds the home page diagram and its request traces. If you change a request flow in the code, update the trace.
-- To validate a docs change, run Hugo in `docs/` with the `HUGO_VERSION` from `netlify.toml`. A passing build is enough. Screenshots are not necessary.
+- To validate a docs change, run Hugo in `docs/` with the `HUGO_VERSION` from `.github/workflows/website.yaml`. A passing build is enough. Screenshots are not necessary.
 - If one field breaks the build, fix only that field.
 
 ### Registration of drivers and services

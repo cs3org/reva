@@ -22,11 +22,36 @@ import (
 	"context"
 	"testing"
 
+	authpb "github.com/cs3org/go-cs3apis/cs3/auth/provider/v1beta1"
+	gateway "github.com/cs3org/go-cs3apis/cs3/gateway/v1beta1"
 	rpc "github.com/cs3org/go-cs3apis/cs3/rpc/v1beta1"
 	provider "github.com/cs3org/go-cs3apis/cs3/storage/provider/v1beta1"
 	mockgateway "github.com/cs3org/go-cs3apis/mocks/github.com/cs3org/go-cs3apis/cs3/gateway/v1beta1"
+	"github.com/cs3org/reva/v3/pkg/auth/scope"
 	"github.com/stretchr/testify/mock"
 )
+
+// TestLightweightQuotaNeedsStat asserts that a lightweight account reads the
+// quota only of a resource that it can stat, such as a project it can see.
+func TestLightweightQuotaNeedsStat(t *testing.T) {
+	lwScope, err := scope.AddLightweightAccountScope(authpb.Role_ROLE_OWNER, nil)
+	if err != nil {
+		t.Fatalf("AddLightweightAccountScope: %v", err)
+	}
+	ref := &provider.Reference{Path: "/eos/project/p/proj"}
+	for _, canStat := range []bool{true, false} {
+		gtw := mockgateway.NewMockGatewayAPIClient(t)
+		gtw.On("Stat", mock.Anything, mock.Anything).Return(&provider.StatResponse{
+			Status: &rpc.Status{Code: rpc.Code_CODE_OK},
+			Info:   &provider.ResourceInfo{PermissionSet: &provider.ResourcePermissions{Stat: canStat}},
+		}, nil)
+		for _, req := range []any{&gateway.GetQuotaRequest{Ref: ref}, &provider.GetQuotaRequest{Ref: ref}} {
+			if got := checkLightweightScope(context.Background(), req, lwScope, gtw); got != canStat {
+				t.Errorf("%T with stat permission %v: allowed = %v", req, canStat, got)
+			}
+		}
+	}
+}
 
 func TestNestedResourceByAbsolutePath(t *testing.T) {
 	shareRoot := &provider.ResourceId{StorageId: "eos", OpaqueId: "share"}

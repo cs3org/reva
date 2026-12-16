@@ -26,6 +26,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -158,11 +159,17 @@ func (l *Limiter) Allow(r *http.Request) (retryAfter int, ok bool) {
 // AllowKey is like Allow for a caller-chosen bucket key, for limits that are
 // not per client address (e.g. per token).
 func (l *Limiter) AllowKey(key string) (retryAfter int, ok bool) {
+	return l.AllowKeyN(key, 1)
+}
+
+// AllowKeyN is like AllowKey for n tokens, taken all or none. n larger than
+// the burst is never allowed.
+func (l *Limiter) AllowKeyN(key string, n int) (retryAfter int, ok bool) {
 	if l == nil {
 		return 0, true
 	}
 	now := time.Now()
-	res := l.limiterFor(key, now).ReserveN(now, 1)
+	res := l.limiterFor(key, now).ReserveN(now, n)
 	if delay := res.DelayFrom(now); !res.OK() || delay > 0 {
 		res.CancelAt(now)
 		secs := int(math.Ceil(delay.Seconds()))
@@ -251,8 +258,8 @@ func (l *Limiter) clientKey(r *http.Request) string {
 		// Some proxies append the client port, so hops are parsed like
 		// RemoteAddr.
 		hops := strings.Split(strings.Join(r.Header.Values("X-Forwarded-For"), ","), ",")
-		for i := len(hops) - 1; i >= 0; i-- {
-			h := peerIP(strings.TrimSpace(hops[i]))
+		for _, hop := range slices.Backward(hops) {
+			h := peerIP(strings.TrimSpace(hop))
 			if h == nil {
 				break
 			}

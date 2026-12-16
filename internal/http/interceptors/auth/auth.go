@@ -373,6 +373,9 @@ func (m *middleware) authenticateUser(w http.ResponseWriter, r *http.Request, is
 			// A conflict occurs when an identity cannot be resolved for a known reason,
 			// e.g. a lightweight account that has been linked to a primary account.
 			rejected = errtypes.Conflict(status.NewErrorFromCode(res.Status.Code, "auth").Error())
+		case res.Status.Code == rpc.Code_CODE_FAILED_PRECONDITION:
+			// A verified identity without a usable account (e.g. no gid yet).
+			rejected = errtypes.PreconditionFailed(status.NewErrorFromCode(res.Status.Code, "auth").Error())
 		case res.Status.Code != rpc.Code_CODE_OK:
 			rejected = status.NewErrorFromCode(res.Status.Code, "auth")
 		default:
@@ -398,9 +401,13 @@ func (m *middleware) authenticateUser(w http.ResponseWriter, r *http.Request, is
 	}
 
 	if rejected != nil {
-		if _, isConflict := rejected.(errtypes.Conflict); isConflict {
+		switch rejected.(type) {
+		case errtypes.Conflict:
 			logError(isUnprotectedEndpoint, log, rejected, "conflict when generating access token from credentials", http.StatusConflict, w)
-		} else {
+		case errtypes.PreconditionFailed:
+			// 424 and not 412: ocdav already sends 412 for a failed If-Match or Overwrite check.
+			logError(isUnprotectedEndpoint, log, rejected, "no usable account for the authenticated user", http.StatusFailedDependency, w)
+		default:
 			logError(isUnprotectedEndpoint, log, rejected, "error generating access token from credentials", http.StatusUnauthorized, w)
 		}
 		return nil, rejected

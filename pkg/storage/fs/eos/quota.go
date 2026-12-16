@@ -24,6 +24,7 @@ package eos
 
 import (
 	"context"
+	"strconv"
 	"time"
 
 	provider "github.com/cs3org/go-cs3apis/cs3/storage/provider/v1beta1"
@@ -42,13 +43,22 @@ func (fs *Eosfs) GetQuota(ctx context.Context, ref *provider.Reference) (totalby
 		return 0, 0, errors.Wrap(err, "eosfs: no user in ctx")
 	}
 
-	if utils.IsExternalUser(u) {
+	// The CERN eoswrapper presets u with gid = ProjectQuotaGID. For a deployment where
+	// personal quotas are used without the eoswrapper, we check here if the given u was preset
+	// in that way to read the EOS project quota, in order to have a guard for external users.
+	// TODO(lopresti) we should only support project quotas and simplify all this.
+	projectQuota := strconv.FormatInt(u.GidNumber, 10) == eosclient.ProjectQuotaGID
+	if !projectQuota && utils.IsExternalUser(u) {
 		return 0, 0, errors.Wrap(err, "eosfs: lightweight users do not have quota")
 	}
 
 	userAuth, err := extractUIDAndGID(u)
 	if err != nil {
-		return 0, 0, err
+		if !projectQuota {
+			return 0, 0, err
+		}
+		// EOS does not need the uid for a project quota read.
+		userAuth = eosclient.Authorization{Role: eosclient.Role{UID: eosclient.NobodyRole().UID, GID: eosclient.ProjectQuotaGID}}
 	}
 	sysAuth := getSystemAuth()
 

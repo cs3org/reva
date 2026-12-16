@@ -103,7 +103,7 @@ type Registry struct {
 }
 
 type Database struct {
-	Engine     string `mapstructure:"db_engine"` // mysql | sqlite
+	Engine     string `mapstructure:"db_engine"` // mysql | sqlite | postgres
 	DBUsername string `mapstructure:"db_username"`
 	DBPassword string `mapstructure:"db_password"`
 	DBHost     string `mapstructure:"db_host"`

@@ -68,6 +68,8 @@ func (s *svc) Authenticate(ctx context.Context, req *gateway.AuthenticateRequest
 	case res.Status.Code == rpc.Code_CODE_NOT_FOUND:
 		fallthrough
 	case res.Status.Code == rpc.Code_CODE_ABORTED:
+		fallthrough
+	case res.Status.Code == rpc.Code_CODE_FAILED_PRECONDITION:
 		// normal failures, already logged by the auth provider: keep the code
 		// but do not forward the provider's message
 		return &gateway.AuthenticateResponse{

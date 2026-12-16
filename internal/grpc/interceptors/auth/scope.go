@@ -146,6 +146,16 @@ func checkLightweightScope(ctx context.Context, req any, tokenScope map[string]*
 		return hasPermissions(ctx, client, r.GetRef(), &provider.ResourcePermissions{
 			InitiateFileDownload: true,
 		})
+	// Stat and not GetQuota, because eosfs does not give the GetQuota
+	// permission to viewers or editors.
+	case *gateway.GetQuotaRequest:
+		return hasPermissions(ctx, client, r.GetRef(), &provider.ResourcePermissions{
+			Stat: true,
+		})
+	case *provider.GetQuotaRequest:
+		return hasPermissions(ctx, client, r.GetRef(), &provider.ResourcePermissions{
+			Stat: true,
+		})
 
 	// Editor role
 	case *provider.CreateContainerRequest:

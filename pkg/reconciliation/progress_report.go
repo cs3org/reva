@@ -56,6 +56,7 @@ func (r *OrphanReport) details() rjobs.Params {
 	return rjobs.Params{
 		"orphaned": len(r.Orphaned),
 		"skipped":  r.Skipped,
+		"blocked":  r.Blocked,
 		"failed":   r.Failed,
 	}
 }

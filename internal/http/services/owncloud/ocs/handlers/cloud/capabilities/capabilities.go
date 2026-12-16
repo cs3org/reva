@@ -20,11 +20,13 @@
 package capabilities
 
 import (
+	"fmt"
 	"net/http"
 
 	"github.com/cs3org/reva/v3/internal/http/services/owncloud/ocs/config"
 	"github.com/cs3org/reva/v3/internal/http/services/owncloud/ocs/data"
 	"github.com/cs3org/reva/v3/internal/http/services/owncloud/ocs/response"
+	"github.com/cs3org/reva/v3/pkg/rversion"
 )
 
 // Handler renders the capability endpoint.
@@ -64,11 +66,13 @@ func (h *Handler) Init(c *config.Config) {
 	// h.c.Capabilities.Core.Status.Installed is boolean
 	// h.c.Capabilities.Core.Status.Maintenance is boolean
 	// h.c.Capabilities.Core.Status.NeedsDBUpgrade is boolean
+	major, minor, micro := rversion.Semver()
+	versionString := fmt.Sprintf("%d.%d.%d", major, minor, micro)
 	if h.c.Capabilities.Core.Status.Version == "" {
-		h.c.Capabilities.Core.Status.Version = "16.0.0.0" // TODO make build determined
+		h.c.Capabilities.Core.Status.Version = versionString + ".0"
 	}
 	if h.c.Capabilities.Core.Status.VersionString == "" {
-		h.c.Capabilities.Core.Status.VersionString = "16.0.0" // TODO make build determined
+		h.c.Capabilities.Core.Status.VersionString = versionString
 	}
 	if h.c.Capabilities.Core.Status.Edition == "" {
 		h.c.Capabilities.Core.Status.Edition = "community" // TODO make build determined
@@ -218,11 +222,10 @@ func (h *Handler) Init(c *config.Config) {
 
 	if h.c.Version == nil {
 		h.c.Version = &data.Version{
-			// TODO get from build env
-			Major:   16,
-			Minor:   0,
-			Micro:   0,
-			String:  "16.0.0",
+			Major:   major,
+			Minor:   minor,
+			Micro:   micro,
+			String:  versionString,
 			Edition: "community",
 			Product: "reva",
 		}

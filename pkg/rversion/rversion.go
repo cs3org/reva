@@ -23,6 +23,11 @@
 // Fields are empty in binaries built without those ldflags.
 package rversion
 
+import (
+	"strconv"
+	"strings"
+)
+
 var (
 	// Version is the reva release, from the repo VERSION file (e.g. "3.10.4").
 	Version string
@@ -33,3 +38,23 @@ var (
 	// GoVersion is the Go toolchain version used to build it.
 	GoVersion string
 )
+
+// Semver returns the major, minor and micro numbers of Version.
+// Version can come from `git describe` (e.g. "v3.16.0-8-gadefca885").
+// If Version is empty or does not parse, it returns 3.0.0.
+func Semver() (major, minor, micro int) {
+	v, _, _ := strings.Cut(strings.TrimPrefix(Version, "v"), "-")
+	parts := strings.Split(v, ".")
+	if len(parts) != 3 {
+		return 3, 0, 0
+	}
+	var nums [3]int
+	for i, p := range parts {
+		n, err := strconv.Atoi(p)
+		if err != nil {
+			return 3, 0, 0
+		}
+		nums[i] = n
+	}
+	return nums[0], nums[1], nums[2]
+}

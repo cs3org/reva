@@ -31,6 +31,7 @@ import (
 	"github.com/cs3org/reva/v3/internal/grpc/interceptors/auth"
 	"github.com/cs3org/reva/v3/pkg/admin/adminpb"
 	"github.com/cs3org/reva/v3/pkg/appctx"
+	"github.com/cs3org/reva/v3/pkg/auth/scope"
 	"github.com/cs3org/reva/v3/pkg/service"
 	"github.com/cs3org/reva/v3/pkg/sharedconf"
 	"github.com/cs3org/reva/v3/pkg/token/manager/jwt"
@@ -159,6 +160,38 @@ func TestAsServiceReachesOnlyTheAdminAPI(t *testing.T) {
 	}
 
 	if _, err := call("/cs3.gateway.v1beta1.GatewayAPI/GetUser", &userpb.GetUserRequest{}); status.Code(err) != codes.PermissionDenied {
+		t.Fatalf("expected a gateway call refused, got %v", err)
+	}
+}
+
+// TestAsServiceWithQuotaScope asserts that the quota scope lets a service read
+// quota, and nothing else outside the Admin API.
+func TestAsServiceWithQuotaScope(t *testing.T) {
+	setup(t)
+	interceptor, err := auth.NewUnary(map[string]any{
+		"token_managers": map[string]any{"jwt": map[string]any{"secret": testSecret}},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	actx, err := AsService(context.Background(), "spacesregistry", scope.AddQuotaScope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tkn, _ := appctx.ContextGetToken(actx)
+
+	call := func(method string, req any) error {
+		ctx := appctx.ContextSetToken(context.Background(), tkn)
+		_, err := interceptor(ctx, req, &grpc.UnaryServerInfo{FullMethod: method}, func(context.Context, any) (any, error) {
+			return nil, nil
+		})
+		return err
+	}
+
+	if err := call("/cs3.gateway.v1beta1.GatewayAPI/GetQuota", &gateway.GetQuotaRequest{}); err != nil {
+		t.Fatalf("expected the quota read through, got %v", err)
+	}
+	if err := call("/cs3.gateway.v1beta1.GatewayAPI/GetUser", &userpb.GetUserRequest{}); status.Code(err) != codes.PermissionDenied {
 		t.Fatalf("expected a gateway call refused, got %v", err)
 	}
 }

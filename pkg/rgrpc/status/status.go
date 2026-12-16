@@ -189,6 +189,8 @@ func NewStatusFromErrType(ctx context.Context, msg string, err error) *rpc.Statu
 		return NewAlreadyExists(ctx, err, msg+": "+err.Error())
 	case errtypes.IsConflict:
 		return NewConflict(ctx, err, msg+": "+err.Error())
+	case errtypes.IsPreconditionFailed:
+		return NewFailedPrecondition(ctx, err, msg+": "+err.Error())
 	case errtypes.IsInsufficientStorage:
 		return NewInsufficientStorage(ctx, err, msg+": "+err.Error())
 	}

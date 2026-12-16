@@ -159,7 +159,7 @@ func mergeACLs(a, b []*ACLEntry) []*ACLEntry {
 		// an entry in a for this qualifier + type?
 		foundMatch := false
 		for i, c := range resultSet {
-			if e.Qualifier == c.Qualifier && e.Type == c.Type {
+			if e.sameGrantee(c) {
 				// ACL for the same user: highest permission wins
 
 				// We don't want to override other references to this ACL, so we make a copy

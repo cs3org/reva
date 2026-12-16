@@ -30,6 +30,18 @@ func (e NotFound) Error() string { return "error: not found: " + string(e) }
 // IsNotFound implements the IsNotFound interface.
 func (e NotFound) IsNotFound() {}
 
+// Blocked is the error to use when a resource is in a blocked space.
+// It is also a NotFound, so that clients see a missing resource.
+type Blocked string
+
+func (e Blocked) Error() string { return "error: blocked: " + string(e) }
+
+// IsNotFound implements the IsNotFound interface.
+func (e Blocked) IsNotFound() {}
+
+// IsBlocked implements the IsBlocked interface.
+func (e Blocked) IsBlocked() {}
+
 // InternalError is the error to use when we really don't know what happened. Use with care.
 type InternalError string
 
@@ -102,6 +114,15 @@ func (e Conflict) Error() string { return "error: conflict: " + string(e) }
 // IsConflict implements the IsConflict interface.
 func (e Conflict) IsConflict() {}
 
+// PreconditionFailed is the error to use when the request is valid, but the system is not in a state to process it
+// (e.g. a user with a verified identity that has no account yet).
+type PreconditionFailed string
+
+func (e PreconditionFailed) Error() string { return "error: precondition failed: " + string(e) }
+
+// IsPreconditionFailed implements the IsPreconditionFailed interface.
+func (e PreconditionFailed) IsPreconditionFailed() {}
+
 // ChecksumMismatch is the error to use when the sent hash does not match the calculated hash.
 type ChecksumMismatch string
 
@@ -134,6 +155,12 @@ const StatusInssufficientStorage = 507
 // to specify that an a resource is not found.
 type IsNotFound interface {
 	IsNotFound()
+}
+
+// IsBlocked is the interface to implement
+// to specify that a resource is in a blocked space.
+type IsBlocked interface {
+	IsBlocked()
 }
 
 // IsAlreadyExists is the interface to implement
@@ -200,6 +227,12 @@ type IsInsufficientStorage interface {
 // to specify that the request conflicts with the current state of the server.
 type IsConflict interface {
 	IsConflict()
+}
+
+// IsPreconditionFailed is the interface to implement
+// to specify that the system is not in a state to process the request.
+type IsPreconditionFailed interface {
+	IsPreconditionFailed()
 }
 
 // ShareParentConflict is returned when creating a share is redundant or inconsistent

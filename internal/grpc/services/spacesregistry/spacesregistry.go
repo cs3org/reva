@@ -33,8 +33,6 @@ import (
 	typesv1beta1 "github.com/cs3org/go-cs3apis/cs3/types/v1beta1"
 	cachereg "github.com/cs3org/reva/v3/pkg/share/cache/registry"
 
-	"github.com/cs3org/reva/v3/pkg/admin"
-	"github.com/cs3org/reva/v3/pkg/admin/adminpb"
 	"github.com/cs3org/reva/v3/pkg/appctx"
 	"github.com/cs3org/reva/v3/pkg/errtypes"
 	"github.com/cs3org/reva/v3/pkg/invoke"
@@ -54,7 +52,6 @@ import (
 	"github.com/rs/zerolog/log"
 	"golang.org/x/sync/errgroup"
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/metadata"
 	"google.golang.org/protobuf/types/known/fieldmaskpb"
 )
 
@@ -301,46 +298,15 @@ func (s *service) decorateProjects(ctx context.Context, projects []*provider.Sto
 	return filtered, incomplete
 }
 
-// projectQuota returns the quota of the project at path, as seen by its owner.
-func (s *service) projectQuota(ctx context.Context, owner, path string) (*provider.GetQuotaResponse, error) {
+// projectQuota returns the quota of the project at path. EOS reads it by the
+// project quota gid, so it does not depend on who asks (CERNBOX-3995).
+func (s *service) projectQuota(ctx context.Context, path string) (*provider.GetQuotaResponse, error) {
 	gw, err := revaservice.Gateway(ctx)
 	if err != nil {
 		return nil, err
 	}
 
-	ownerCtx := ctx
-	if owner != "" && owner != "root" {
-		// To get the quota for a project, we cannot do the request
-		// on behalf of the current logged user, because the project
-		// is owned by an other account, in general different from the
-		// logged in user.
-		// We need then to impersonate the owner and ask the quota
-		// on behalf of him.
-
-		// This is no longer necessary for the new project quota nodes,
-		// but we need to keep it here until we migrate all of the old
-		// project quota nodes
-		// See CERNBOX-3995
-		adm, err := revaservice.Admin(ctx)
-		if err != nil {
-			return nil, err
-		}
-		actx, err := admin.AsService(ctx, "spacesregistry")
-		if err != nil {
-			return nil, err
-		}
-		res, err := adm.Impersonate(actx, &adminpb.ImpersonateRequest{User: owner, Reason: "project quota"})
-		if err != nil {
-			return nil, err
-		}
-
-		// Replace the outgoing metadata, so only the owner's token is sent,
-		// but keep the deadline of ctx.
-		ownerCtx = appctx.ContextSetToken(ctx, res.Token)
-		ownerCtx = metadata.NewOutgoingContext(ownerCtx, metadata.Pairs(appctx.TokenHeader, res.Token))
-	}
-
-	return gw.GetQuota(ownerCtx, &gateway.GetQuotaRequest{
+	return gw.GetQuota(ctx, &gateway.GetQuotaRequest{
 		Ref: &provider.Reference{
 			Path: path,
 		},
@@ -357,7 +323,7 @@ func (s *service) decorateProject(ctx context.Context, proj *provider.StorageSpa
 	}
 
 	log.Debug().Msgf("Fetching quota for project %s", proj.Name)
-	quota, err := s.projectQuota(ctx, proj.GetOwner().GetId().GetOpaqueId(), proj.RootInfo.Path)
+	quota, err := s.projectQuota(ctx, proj.RootInfo.Path)
 	if err != nil {
 		log.Err(err).Msgf("Failed to fetch quota for project %s", proj.Name)
 		return err

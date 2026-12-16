@@ -35,6 +35,7 @@ import (
 	userpb "github.com/cs3org/go-cs3apis/cs3/identity/user/v1beta1"
 	rpc "github.com/cs3org/go-cs3apis/cs3/rpc/v1beta1"
 	provider "github.com/cs3org/go-cs3apis/cs3/storage/provider/v1beta1"
+	types "github.com/cs3org/go-cs3apis/cs3/types/v1beta1"
 
 	"github.com/google/uuid"
 	"github.com/pkg/errors"
@@ -903,6 +904,15 @@ func (s *service) Stat(ctx context.Context, req *provider.StatRequest) (*provide
 	if err != nil {
 		var st *rpc.Status
 		switch err.(type) {
+		case errtypes.IsBlocked:
+			// clients must see a missing resource, but the orphan job must
+			// not orphan its shares
+			return &provider.StatResponse{
+				Status: status.NewNotFound(ctx, "path not found when statting: "+err.Error()),
+				Opaque: &types.Opaque{Map: map[string]*types.OpaqueEntry{
+					spaces.OpaqueBlocked: {Decoder: "plain", Value: []byte("true")},
+				}},
+			}, nil
 		case errtypes.IsNotFound:
 			st = status.NewNotFound(ctx, "path not found when statting")
 		case errtypes.PermissionDenied:

@@ -113,6 +113,7 @@ func New(ctx context.Context, m map[string]any) ([]prometheus.Collector, error) 
 		attrKey:   c.Stats.OwnerAttributesKey,
 		attrKeys:  c.Stats.OwnerAttributes,
 		fleet:     adminFleet{},
+		self:      selfLogCounts,
 		errors:    map[string]float64{},
 		logsSince: time.Now().Unix(),
 	}
@@ -153,6 +154,8 @@ type collector struct {
 	attrKey   string
 	attrKeys  []string
 	fleet     fleet
+	// self is the collector's own process as a log counts answer.
+	self func() logCounts
 
 	mu         sync.Mutex
 	cached     []prometheus.Metric

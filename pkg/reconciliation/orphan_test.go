@@ -33,7 +33,9 @@ import (
 	collaboration "github.com/cs3org/go-cs3apis/cs3/sharing/collaboration/v1beta1"
 	link "github.com/cs3org/go-cs3apis/cs3/sharing/link/v1beta1"
 	provider "github.com/cs3org/go-cs3apis/cs3/storage/provider/v1beta1"
+	types "github.com/cs3org/go-cs3apis/cs3/types/v1beta1"
 	"github.com/cs3org/reva/v3/pkg/rjobs"
+	"github.com/cs3org/reva/v3/pkg/spaces"
 	"google.golang.org/grpc"
 )
 
@@ -203,6 +205,8 @@ type fakeGateway struct {
 	// primary accounts.
 	userTypes map[string]userpb.UserType
 	groups    map[string]bool
+	// blocked lists the resources that exist in a blocked space.
+	blocked map[string]bool
 	// paths maps "<storage>/<inode>" to the path of the resource.
 	paths map[string]string
 	// userLookups counts the GetUserByClaim calls, one per name the caller did
@@ -232,6 +236,14 @@ func (f *fakeGateway) Stat(ctx context.Context, in *provider.StatRequest, _ ...g
 	}
 	id := in.GetRef().GetResourceId()
 	key := id.StorageId + "/" + id.OpaqueId
+	if f.blocked[key] {
+		return &provider.StatResponse{
+			Status: status(false),
+			Opaque: &types.Opaque{Map: map[string]*types.OpaqueEntry{
+				spaces.OpaqueBlocked: {Decoder: "plain", Value: []byte("true")},
+			}},
+		}, nil
+	}
 	// the path is what the deep job reads off a stat; the orphan job only
 	// looks at the status.
 	return &provider.StatResponse{
@@ -490,6 +502,31 @@ func TestOrphanLookupErrorSkips(t *testing.T) {
 	}
 	if len(store.marked) != 0 {
 		t.Errorf("marked %v on lookup error, want none (no false orphan)", store.marked)
+	}
+}
+
+func TestOrphanBlockedSpaceMarksNothing(t *testing.T) {
+	store := &fakeStore{shares: []storedShare{
+		share(8, "eosuser", "inode-8", "jdoe", false, false),
+	}}
+	links := &fakeLinkStore{links: []storedLink{
+		publicLink(9, "eosuser", "inode-8", false),
+	}}
+	gw := &fakeGateway{
+		blocked: map[string]bool{"eosuser/inode-8": true},
+		users:   map[string]bool{"jdoe": true},
+	}
+	job := &OrphanJob{Shares: store, Links: links, Gateway: gw}
+
+	report, err := job.Run(context.Background())
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if report.Blocked != 2 || report.Skipped != 0 || len(report.Orphaned) != 0 {
+		t.Fatalf("report = %+v, want 2 blocked / 0 skipped / 0 orphaned", report)
+	}
+	if len(store.marked) != 0 || len(links.marked) != 0 {
+		t.Errorf("marked shares %v and links %v in a blocked space, want none", store.marked, links.marked)
 	}
 }
 

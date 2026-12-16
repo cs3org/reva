@@ -21,6 +21,7 @@ package reconciliation
 import (
 	"context"
 	"iter"
+	"strings"
 
 	provider "github.com/cs3org/go-cs3apis/cs3/storage/provider/v1beta1"
 	"github.com/cs3org/reva/v3/pkg/sharehierarchy"
@@ -35,6 +36,15 @@ type ACLEntry struct {
 	// keeps users by uid, and there are far fewer shares to resolve than nodes.
 	Qualifier   string                   `json:"qualifier"`
 	Permissions sharehierarchy.PermLevel `json:"permissions"`
+}
+
+// sameGrantee ignores the case of group names: the storage and the share
+// database can spell the same e-group differently.
+func (e *ACLEntry) sameGrantee(o *ACLEntry) bool {
+	if e.Type != o.Type {
+		return false
+	}
+	return strings.EqualFold(e.Qualifier, o.Qualifier)
 }
 
 // NSDumpInfo is one node of a namespace dump.
