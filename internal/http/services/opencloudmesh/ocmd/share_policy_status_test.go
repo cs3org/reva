@@ -35,6 +35,8 @@ import (
 	ocmprovider "github.com/cs3org/go-cs3apis/cs3/ocm/provider/v1beta1"
 	rpc "github.com/cs3org/go-cs3apis/cs3/rpc/v1beta1"
 	"github.com/cs3org/reva/v3/internal/http/services/reqres"
+	"github.com/cs3org/reva/v3/pkg/appctx"
+	"github.com/rs/zerolog"
 	"google.golang.org/grpc"
 )
 
@@ -193,8 +195,14 @@ func TestCreateSharePolicyStatus(t *testing.T) {
 
 			request := httptest.NewRequest(http.MethodPost, "/ocm/shares", strings.NewReader(payload))
 			request.Header.Set("Content-Type", "application/json")
+			var logs strings.Builder
+			logger := zerolog.New(&logs)
+			request = request.WithContext(appctx.WithLogger(request.Context(), &logger))
 			response := httptest.NewRecorder()
 			handler.CreateShare(response, request)
+			if tc.autoAllowed && !strings.Contains(logs.String(), `"sender":"sender.example.test"`) {
+				t.Error("contact lookup warning lacks the sender provider")
+			}
 
 			var received reqres.APIError
 			if err := json.NewDecoder(response.Body).Decode(&received); err != nil {

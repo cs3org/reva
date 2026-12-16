@@ -292,7 +292,7 @@ func (h *sharesHandler) CreateShare(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if acceptedUserErr != nil {
-		log.Warn().Err(acceptedUserErr).Msg("could not check accepted user for auto-accepted provider")
+		log.Warn().Err(acceptedUserErr).Str("sender", sender.Idp).Msg("could not check accepted user for auto-accepted provider")
 	}
 
 	disco, err := h.ocmClient.Discover(ctx, sender.Idp)
