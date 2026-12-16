@@ -41,8 +41,8 @@ func mysqlTestConfig(t *testing.T, dbName string) map[string]any {
 	username := os.Getenv("SQL_USERNAME")
 	password := os.Getenv("SQL_PASSWORD")
 	address := os.Getenv("SQL_ADDRESS")
-	if username == "" || password == "" || address == "" {
-		t.Skip("SQL_USERNAME/SQL_PASSWORD/SQL_ADDRESS not set, skipping MySQL test")
+	if username == "" || password == "" || address == "" || dbName == "" {
+		t.Skip("SQL_USERNAME/SQL_PASSWORD/SQL_ADDRESS/SQL_DBNAME not set, skipping MySQL test")
 	}
 	host := address
 	port := 3306
@@ -69,7 +69,7 @@ func mysqlTestConfig(t *testing.T, dbName string) map[string]any {
 // "Error 1406 (22001): Data too long for column 'inode'". SQLite does not
 // enforce VARCHAR length, which is why the unit tests (sqlite) never caught it.
 func TestShareWithLongInode(t *testing.T) {
-	const dbName = "test_db_long_inode"
+	dbName := os.Getenv("SQL_DBNAME")
 	cfg := mysqlTestConfig(t, dbName)
 
 	ctx := context.Background()
