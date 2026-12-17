@@ -170,6 +170,7 @@ func (s *svc) filesHome(base, user, rest string, w http.ResponseWriter, r *http.
 
 	r.URL.Path = path.Join(res.Path, rest)
 	ctx = context.WithValue(ctx, ctxKeyBaseURI, path.Join(base, user))
+	ctx = context.WithValue(ctx, ctxHomePath, res.Path)
 	r = r.WithContext(ctx)
 	return r, s.davHandler.FilesHomeHandler.namespaceFor(r), true
 }

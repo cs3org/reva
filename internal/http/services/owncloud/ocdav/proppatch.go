@@ -96,8 +96,11 @@ func (s *svc) handlePathProppatch(w http.ResponseWriter, r *http.Request, ns str
 		return
 	}
 
-	nRef := strings.TrimPrefix(fn, ns)
-	nRef = path.Join(ctx.Value(ctxKeyBaseURI).(string), nRef)
+	nRef := path.Clean(ctx.Value(ctxKeyIncomingURL).(string))
+	// For OCM, ctxKeyIncomingURL holds an internal share path, not the URL that the client sent
+	if ctx.Value(ctxOCM) != nil {
+		nRef = path.Join(ctx.Value(ctxKeyBaseURI).(string), strings.TrimPrefix(fn, ns))
+	}
 	if statRes.Info.Type == provider.ResourceType_RESOURCE_TYPE_CONTAINER {
 		nRef += "/"
 	}

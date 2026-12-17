@@ -29,7 +29,9 @@ import (
 	provider "github.com/cs3org/go-cs3apis/cs3/storage/provider/v1beta1"
 	mockgateway "github.com/cs3org/go-cs3apis/mocks/github.com/cs3org/go-cs3apis/cs3/gateway/v1beta1"
 	"github.com/cs3org/reva/v3/pkg/httpclient"
+	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/mock"
+	"google.golang.org/grpc"
 )
 
 func TestCopyFailsWhenUploadFails(t *testing.T) {
@@ -61,5 +63,92 @@ func TestCopyFailsWhenUploadFails(t *testing.T) {
 	r := httptest.NewRequest("COPY", "/dst.txt", nil)
 	if err := s.executePathCopy(context.Background(), gw, httptest.NewRecorder(), r, cp); err == nil {
 		t.Fatal("expected an error when the upload fails")
+	}
+}
+
+func TestMoveAndCopyReportFailedStat(t *testing.T) {
+	tests := []struct {
+		name     string
+		method   string
+		statuses map[string]rpc.Code
+	}{
+		{
+			name:     "move with forbidden destination",
+			method:   MethodMove,
+			statuses: map[string]rpc.Code{"/src.txt": rpc.Code_CODE_OK, "/dir/dst.txt": rpc.Code_CODE_PERMISSION_DENIED},
+		},
+		{
+			name:     "copy with forbidden destination",
+			method:   MethodCopy,
+			statuses: map[string]rpc.Code{"/src.txt": rpc.Code_CODE_OK, "/dir/dst.txt": rpc.Code_CODE_PERMISSION_DENIED},
+		},
+		{
+			name:     "copy with forbidden destination parent",
+			method:   MethodCopy,
+			statuses: map[string]rpc.Code{"/src.txt": rpc.Code_CODE_OK, "/dir/dst.txt": rpc.Code_CODE_NOT_FOUND, "/dir": rpc.Code_CODE_PERMISSION_DENIED},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			gw := mockgateway.NewMockGatewayAPIClient(t)
+			gw.EXPECT().Stat(mock.Anything, mock.Anything).RunAndReturn(
+				func(_ context.Context, req *provider.StatRequest, _ ...grpc.CallOption) (*provider.StatResponse, error) {
+					return &provider.StatResponse{
+						Status: &rpc.Status{Code: tt.statuses[req.GetRef().GetPath()]},
+						Info:   &provider.ResourceInfo{Path: req.GetRef().GetPath()},
+					}, nil
+				})
+			stampGateway(gw)
+
+			s := &svc{c: &Config{}}
+			src := &provider.Reference{Path: "/src.txt"}
+			dst := &provider.Reference{Path: "/dir/dst.txt"}
+			parent := func() (*provider.Reference, *rpc.Status, error) {
+				return &provider.Reference{Path: "/dir"}, &rpc.Status{Code: rpc.Code_CODE_OK}, nil
+			}
+			r := httptest.NewRequest(tt.method, "/src.txt", nil)
+			w := httptest.NewRecorder()
+			log := zerolog.Nop()
+
+			if tt.method == MethodMove {
+				s.handleMove(r.Context(), w, r, src, dst, parent, log)
+			} else {
+				s.prepareCopy(r.Context(), w, r, src, dst, parent, &log)
+			}
+
+			if w.Code != http.StatusForbidden {
+				t.Fatalf("expected status %d, got %d", http.StatusForbidden, w.Code)
+			}
+		})
+	}
+}
+
+func TestCopyOntoItselfIsForbidden(t *testing.T) {
+	gw := mockgateway.NewMockGatewayAPIClient(t)
+	gw.EXPECT().Stat(mock.Anything, mock.Anything).RunAndReturn(
+		func(_ context.Context, req *provider.StatRequest, _ ...grpc.CallOption) (*provider.StatResponse, error) {
+			return &provider.StatResponse{
+				Status: &rpc.Status{Code: rpc.Code_CODE_OK},
+				Info: &provider.ResourceInfo{
+					Id:   &provider.ResourceId{StorageId: "storage", OpaqueId: "file"},
+					Path: req.GetRef().GetPath(),
+				},
+			}, nil
+		})
+	stampGateway(gw)
+
+	s := &svc{c: &Config{}}
+	parent := func() (*provider.Reference, *rpc.Status, error) {
+		return &provider.Reference{Path: "/eos/user/u/user"}, &rpc.Status{Code: rpc.Code_CODE_OK}, nil
+	}
+	r := httptest.NewRequest(MethodCopy, "/eos/user/u/user/a.txt", nil)
+	w := httptest.NewRecorder()
+	log := zerolog.Nop()
+
+	cp := s.prepareCopy(r.Context(), w, r, &provider.Reference{Path: "/eos/user/u/user/a.txt"}, &provider.Reference{Path: "/eos/user/u/user/b.txt"}, parent, &log)
+
+	if cp != nil || w.Code != http.StatusForbidden {
+		t.Fatalf("expected status %d and no copy, got %d", http.StatusForbidden, w.Code)
 	}
 }
