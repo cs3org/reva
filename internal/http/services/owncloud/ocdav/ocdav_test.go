@@ -69,7 +69,7 @@ func TestWrapResourceID(t *testing.T) {
 
 func TestDavFilesPropfindResolvesHomeAndPaths(t *testing.T) {
 	endpoint := t.Name()
-	service := newLocalFSOCDavService(t, endpoint)
+	service, _ := newLocalFSOCDavService(t, endpoint, "/")
 
 	tests := []struct {
 		name      string
@@ -138,6 +138,260 @@ func TestDavFilesPropfindResolvesHomeAndPaths(t *testing.T) {
 	}
 }
 
+func TestDavFilesMoveResolvesHomeInDestination(t *testing.T) {
+	tests := []struct {
+		name        string
+		destination string
+		wantPath    string
+	}{
+		{
+			name:        "rename inside home",
+			destination: "https://example.org/remote.php/dav/files/user/home/renamed.txt",
+			wantPath:    "/Documents/renamed.txt",
+		},
+		{
+			name:        "move out of home",
+			destination: "https://example.org/remote.php/dav/files/user/moved.txt",
+			wantPath:    "/moved.txt",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			service, fs := newLocalFSOCDavService(t, t.Name(), "/Documents")
+
+			request := httptest.NewRequest(MethodMove, "/remote.php/dav/files/user/home/report.txt", nil)
+			request.Header.Set(HeaderDestination, tt.destination)
+			request = request.WithContext(appctx.ContextSetUser(request.Context(), testDavUser()))
+			response := httptest.NewRecorder()
+
+			davRouter(t, service).ServeHTTP(response, request)
+
+			if response.Code != http.StatusCreated {
+				t.Fatalf("expected status %d, got %d: %s", http.StatusCreated, response.Code, response.Body.String())
+			}
+			ctx := appctx.ContextSetUser(context.Background(), testDavUser())
+			if _, err := fs.GetMD(ctx, &providerv1beta1.Reference{Path: tt.wantPath}, nil); err != nil {
+				t.Fatalf("expected %s to exist after the move: %v", tt.wantPath, err)
+			}
+			if _, err := fs.GetMD(ctx, &providerv1beta1.Reference{Path: "/Documents/report.txt"}, nil); err == nil {
+				t.Fatalf("expected the source to be gone after the move")
+			}
+		})
+	}
+}
+
+func TestDavFilesMoveOntoItselfIsForbidden(t *testing.T) {
+	tests := []struct {
+		name        string
+		destination string
+	}{
+		{
+			name:        "through home",
+			destination: "https://example.org/remote.php/dav/files/user/home/report.txt",
+		},
+		{
+			name:        "through the full path",
+			destination: "https://example.org/remote.php/dav/files/user/Documents/report.txt",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			service, fs := newLocalFSOCDavService(t, t.Name(), "/Documents")
+
+			request := httptest.NewRequest(MethodMove, "/remote.php/dav/files/user/home/report.txt", nil)
+			request.Header.Set(HeaderDestination, tt.destination)
+			request = request.WithContext(appctx.ContextSetUser(request.Context(), testDavUser()))
+			response := httptest.NewRecorder()
+
+			davRouter(t, service).ServeHTTP(response, request)
+
+			if response.Code != http.StatusForbidden {
+				t.Fatalf("expected status %d, got %d: %s", http.StatusForbidden, response.Code, response.Body.String())
+			}
+			ctx := appctx.ContextSetUser(context.Background(), testDavUser())
+			if _, err := fs.GetMD(ctx, &providerv1beta1.Reference{Path: "/Documents/report.txt"}, nil); err != nil {
+				t.Fatalf("expected the file to still exist: %v", err)
+			}
+		})
+	}
+}
+
+func TestDavFilesMoveAndCopyIntoOrOntoParentIsConflict(t *testing.T) {
+	tests := []struct {
+		name        string
+		method      string
+		target      string
+		destination string
+		source      string
+		notCreated  string
+	}{
+		{
+			name:        "move folder into itself",
+			method:      MethodMove,
+			target:      "/remote.php/dav/files/user/home",
+			destination: "https://example.org/remote.php/dav/files/user/home/sub",
+			source:      "/Documents/report.txt",
+			notCreated:  "/Documents/sub",
+		},
+		{
+			name:        "copy folder into itself",
+			method:      MethodCopy,
+			target:      "/remote.php/dav/files/user/home",
+			destination: "https://example.org/remote.php/dav/files/user/home/sub",
+			source:      "/Documents/report.txt",
+			notCreated:  "/Documents/sub",
+		},
+		{
+			name:        "copy folder into a child whose name starts with two dots",
+			method:      MethodCopy,
+			target:      "/remote.php/dav/files/user/home",
+			destination: "https://example.org/remote.php/dav/files/user/home/..new",
+			source:      "/Documents/report.txt",
+			notCreated:  "/Documents/..new",
+		},
+		{
+			name:        "move file onto its parent",
+			method:      MethodMove,
+			target:      "/remote.php/dav/files/user/home/report.txt",
+			destination: "https://example.org/remote.php/dav/files/user/Documents",
+			source:      "/Documents/report.txt",
+		},
+		{
+			name:        "copy file onto its parent",
+			method:      MethodCopy,
+			target:      "/remote.php/dav/files/user/home/report.txt",
+			destination: "https://example.org/remote.php/dav/files/user/Documents",
+			source:      "/Documents/report.txt",
+		},
+		{
+			name:        "move file in a folder whose name starts with two dots onto a parent",
+			method:      MethodMove,
+			target:      "/remote.php/dav/files/user/home/..backup/file.txt",
+			destination: "https://example.org/remote.php/dav/files/user/Documents",
+			source:      "/Documents/..backup/file.txt",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			service, fs := newLocalFSOCDavService(t, t.Name(), "/Documents")
+			ctx := appctx.ContextSetUser(context.Background(), testDavUser())
+			if err := fs.CreateDir(ctx, &providerv1beta1.Reference{Path: "/Documents/..backup"}); err != nil {
+				t.Fatalf("failed to create fixture folder: %v", err)
+			}
+			if err := fs.TouchFile(ctx, &providerv1beta1.Reference{Path: "/Documents/..backup/file.txt"}); err != nil {
+				t.Fatalf("failed to create fixture file: %v", err)
+			}
+
+			request := httptest.NewRequest(tt.method, tt.target, nil)
+			request.Header.Set(HeaderDestination, tt.destination)
+			request = request.WithContext(appctx.ContextSetUser(request.Context(), testDavUser()))
+			response := httptest.NewRecorder()
+
+			davRouter(t, service).ServeHTTP(response, request)
+
+			if response.Code != http.StatusConflict {
+				t.Fatalf("expected status %d, got %d: %s", http.StatusConflict, response.Code, response.Body.String())
+			}
+			if _, err := fs.GetMD(ctx, &providerv1beta1.Reference{Path: tt.source}, nil); err != nil {
+				t.Fatalf("expected the source to still exist: %v", err)
+			}
+			if tt.notCreated != "" {
+				if _, err := fs.GetMD(ctx, &providerv1beta1.Reference{Path: tt.notCreated}, nil); err == nil {
+					t.Fatalf("expected %s to not be created", tt.notCreated)
+				}
+			}
+		})
+	}
+}
+
+func TestProppatchOCMHrefKeepsDavPrefix(t *testing.T) {
+	gw := mockgateway.NewMockGatewayAPIClient(t)
+	gw.EXPECT().Stat(mock.Anything, mock.Anything).Return(&providerv1beta1.StatResponse{
+		Status: &rpc.Status{Code: rpc.Code_CODE_OK},
+		Info:   &providerv1beta1.ResourceInfo{Type: providerv1beta1.ResourceType_RESOURCE_TYPE_FILE, Path: "/ocm/share-123/file.txt"},
+	}, nil)
+	gw.EXPECT().SetArbitraryMetadata(mock.Anything, mock.Anything).Return(&providerv1beta1.SetArbitraryMetadataResponse{
+		Status: &rpc.Status{Code: rpc.Code_CODE_OK},
+	}, nil)
+	stampGateway(gw)
+
+	body := bytes.NewBufferString(`<d:propertyupdate xmlns:d="DAV:" xmlns:x="urn:x"><d:set><d:prop><x:foo>1</x:foo></d:prop></d:set></d:propertyupdate>`)
+	request := httptest.NewRequest(MethodProppatch, "/share-123/file.txt", body)
+	ctx := context.WithValue(request.Context(), ctxOCM, true)
+	ctx = context.WithValue(ctx, ctxKeyBaseURI, "/remote.php/dav/ocm")
+	ctx = context.WithValue(ctx, ctxKeyIncomingURL, "/share-123/file.txt")
+	request = request.WithContext(appctx.ContextSetUser(ctx, testDavUser()))
+	response := httptest.NewRecorder()
+
+	(&svc{c: &Config{}}).handlePathProppatch(response, request, "/ocm")
+
+	assertHrefs(t, response.Body.Bytes(), []string{"/remote.php/dav/ocm/share-123/file.txt"})
+}
+
+func TestDavFilesProppatchHrefIsRequestURL(t *testing.T) {
+	tests := []struct {
+		name     string
+		target   string
+		wantHref string
+	}{
+		{
+			name:     "file in home",
+			target:   "/remote.php/dav/files/user/home/report.txt",
+			wantHref: "/remote.php/dav/files/user/home/report.txt",
+		},
+		{
+			name:     "folder outside home",
+			target:   "/remote.php/dav/files/user/Documents",
+			wantHref: "/remote.php/dav/files/user/Documents/",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			service, _ := newLocalFSOCDavService(t, t.Name(), "/Documents")
+
+			body := bytes.NewBufferString(`<d:propertyupdate xmlns:d="DAV:" xmlns:x="urn:x"><d:set><d:prop><x:foo>1</x:foo></d:prop></d:set></d:propertyupdate>`)
+			request := httptest.NewRequest(MethodProppatch, tt.target, body)
+			request = request.WithContext(appctx.ContextSetUser(request.Context(), testDavUser()))
+			response := httptest.NewRecorder()
+
+			davRouter(t, service).ServeHTTP(response, request)
+
+			assertHrefs(t, response.Body.Bytes(), []string{tt.wantHref})
+		})
+	}
+}
+
+func TestDavTrashbinRestoreResolvesHomeInDestination(t *testing.T) {
+	service, fs := newLocalFSOCDavService(t, t.Name(), "/Documents")
+
+	ctx := appctx.ContextSetUser(context.Background(), testDavUser())
+	if err := fs.Delete(ctx, &providerv1beta1.Reference{Path: "/Documents/report.txt"}); err != nil {
+		t.Fatalf("failed to delete fixture file: %v", err)
+	}
+	items, err := fs.ListRecycle(ctx, "/Documents", "", "", nil, nil)
+	if err != nil || len(items) != 1 {
+		t.Fatalf("expected one item in the trash bin, got %d: %v", len(items), err)
+	}
+
+	request := httptest.NewRequest(MethodMove, "/remote.php/dav/trash-bin/user/"+items[0].Key, nil)
+	request.Header.Set(HeaderDestination, "https://example.org/remote.php/dav/files/user/home/restored.txt")
+	request = request.WithContext(appctx.ContextSetUser(request.Context(), testDavUser()))
+	response := httptest.NewRecorder()
+
+	davRouter(t, service).ServeHTTP(response, request)
+
+	if response.Code != http.StatusCreated {
+		t.Fatalf("expected status %d, got %d: %s", http.StatusCreated, response.Code, response.Body.String())
+	}
+	if _, err := fs.GetMD(ctx, &providerv1beta1.Reference{Path: "/Documents/restored.txt"}, nil); err != nil {
+		t.Fatalf("expected /Documents/restored.txt to exist after the restore: %v", err)
+	}
+}
+
 // davRouter returns the service's declared routes, which is how a request
 // reaches it in a running server.
 func davRouter(t *testing.T, s *svc) http.Handler {
@@ -159,7 +413,7 @@ func newDavPropfindRequest(target, depth string) *http.Request {
 	return request.WithContext(ctx)
 }
 
-func newLocalFSOCDavService(t *testing.T, endpoint string) *svc {
+func newLocalFSOCDavService(t *testing.T, endpoint, home string) (*svc, storage.FS) {
 	t.Helper()
 
 	ctx := appctx.ContextSetUser(context.Background(), testDavUser())
@@ -186,7 +440,7 @@ func newLocalFSOCDavService(t *testing.T, endpoint string) *svc {
 		t.Fatalf("failed to create fixture root file: %v", err)
 	}
 
-	gatewayClient := newLocalFSGatewayClient(t, fs)
+	gatewayClient := newLocalFSGatewayClient(t, fs, home)
 	stampGateway(gatewayClient)
 
 	handler := &DavHandler{}
@@ -198,7 +452,7 @@ func newLocalFSOCDavService(t *testing.T, endpoint string) *svc {
 	return &svc{
 		c:          &Config{GatewaySvc: endpoint},
 		davHandler: handler,
-	}
+	}, fs
 }
 
 func testDavUser() *userv1beta1.User {
@@ -208,7 +462,7 @@ func testDavUser() *userv1beta1.User {
 	}
 }
 
-func newLocalFSGatewayClient(t *testing.T, fs storage.FS) *mockgateway.MockGatewayAPIClient {
+func newLocalFSGatewayClient(t *testing.T, fs storage.FS, home string) *mockgateway.MockGatewayAPIClient {
 	t.Helper()
 
 	gatewayClient := mockgateway.NewMockGatewayAPIClient(t)
@@ -216,9 +470,9 @@ func newLocalFSGatewayClient(t *testing.T, fs storage.FS) *mockgateway.MockGatew
 		func(context.Context, *providerv1beta1.GetHomeRequest, ...grpc.CallOption) (*providerv1beta1.GetHomeResponse, error) {
 			return &providerv1beta1.GetHomeResponse{
 				Status: &rpc.Status{Code: rpc.Code_CODE_OK},
-				Path:   "/",
+				Path:   home,
 			}, nil
-		})
+		}).Maybe()
 	gatewayClient.EXPECT().Stat(mock.Anything, mock.Anything).RunAndReturn(
 		func(ctx context.Context, req *providerv1beta1.StatRequest, _ ...grpc.CallOption) (*providerv1beta1.StatResponse, error) {
 			info, err := fs.GetMD(ctx, req.GetRef(), req.ArbitraryMetadataKeys)
@@ -240,7 +494,29 @@ func newLocalFSGatewayClient(t *testing.T, fs storage.FS) *mockgateway.MockGatew
 				Status: &rpc.Status{Code: rpc.Code_CODE_OK},
 				Infos:  infos,
 			}, nil
-		})
+		}).Maybe()
+	gatewayClient.EXPECT().Move(mock.Anything, mock.Anything).RunAndReturn(
+		func(ctx context.Context, req *providerv1beta1.MoveRequest, _ ...grpc.CallOption) (*providerv1beta1.MoveResponse, error) {
+			if err := fs.Move(ctx, req.GetSource(), req.GetDestination()); err != nil {
+				return &providerv1beta1.MoveResponse{Status: statusFromLocalFSError(err)}, nil
+			}
+			return &providerv1beta1.MoveResponse{Status: &rpc.Status{Code: rpc.Code_CODE_OK}}, nil
+		}).Maybe()
+	gatewayClient.EXPECT().SetArbitraryMetadata(mock.Anything, mock.Anything).RunAndReturn(
+		func(ctx context.Context, req *providerv1beta1.SetArbitraryMetadataRequest, _ ...grpc.CallOption) (*providerv1beta1.SetArbitraryMetadataResponse, error) {
+			if err := fs.SetArbitraryMetadata(ctx, req.GetRef(), req.GetArbitraryMetadata()); err != nil {
+				return &providerv1beta1.SetArbitraryMetadataResponse{Status: statusFromLocalFSError(err)}, nil
+			}
+			return &providerv1beta1.SetArbitraryMetadataResponse{Status: &rpc.Status{Code: rpc.Code_CODE_OK}}, nil
+		}).Maybe()
+	gatewayClient.EXPECT().RestoreRecycleItem(mock.Anything, mock.Anything).RunAndReturn(
+		func(ctx context.Context, req *providerv1beta1.RestoreRecycleItemRequest, _ ...grpc.CallOption) (*providerv1beta1.RestoreRecycleItemResponse, error) {
+			key, itemPath := router.ShiftPath(req.GetKey())
+			if err := fs.RestoreRecycleItem(ctx, req.GetRef().GetPath(), key, itemPath, req.GetRestoreRef()); err != nil {
+				return &providerv1beta1.RestoreRecycleItemResponse{Status: statusFromLocalFSError(err)}, nil
+			}
+			return &providerv1beta1.RestoreRecycleItemResponse{Status: &rpc.Status{Code: rpc.Code_CODE_OK}}, nil
+		}).Maybe()
 	mockEmptyShareLookups(gatewayClient)
 	return gatewayClient
 }
@@ -282,10 +558,10 @@ func assertHrefs(t *testing.T, body []byte, want []string) {
 func mockEmptyShareLookups(gatewayClient *mockgateway.MockGatewayAPIClient) {
 	gatewayClient.On("ListPublicShares", mock.Anything, mock.Anything).Return(&linkv1beta1.ListPublicSharesResponse{
 		Status: &rpc.Status{Code: rpc.Code_CODE_OK},
-	}, nil)
+	}, nil).Maybe()
 	gatewayClient.On("ListShares", mock.Anything, mock.Anything).Return(&collaborationv1beta1.ListSharesResponse{
 		Status: &rpc.Status{Code: rpc.Code_CODE_OK},
-	}, nil)
+	}, nil).Maybe()
 }
 
 func TestPublicFilesSignatureAuthTakesPrecedenceOverBasicAuth(t *testing.T) {

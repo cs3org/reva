@@ -37,6 +37,7 @@ import (
 	"github.com/cs3org/reva/v3/internal/http/services/owncloud/ocgraph"
 	"github.com/cs3org/reva/v3/pkg/appctx"
 	"github.com/cs3org/reva/v3/pkg/service"
+	"github.com/cs3org/reva/v3/pkg/utils"
 )
 
 type copy struct {
@@ -337,6 +338,22 @@ func (s *svc) prepareCopy(ctx context.Context, w http.ResponseWriter, r *http.Re
 		return nil
 	}
 
+	// 409 if the source is inside the destination, or the destination is inside the source.
+	// Example with source `/folder/a/b`:
+	//   destination `/folder/b`     -> allowed
+	//   destination `/folder`       -> 409: overwrite deletes `/folder`, and the source is in `/folder`
+	//   destination `/folder/a/b/c` -> 409: the copy goes into the source and never ends
+	if strings.HasPrefix(dstRef.Path, srcRef.Path+"/") || strings.HasPrefix(srcRef.Path, dstRef.Path+"/") {
+		log.Warn().Msg("source or destination is inside the other")
+		w.WriteHeader(http.StatusConflict)
+		b, err := Marshal(exception{
+			code:    SabredavConflict,
+			message: "Cannot replace a folder that contains the source, or put the source inside itself",
+		}, "")
+		HandleWebdavError(log, w, b, err)
+		return nil
+	}
+
 	dstStatReq := &provider.StatRequest{Ref: dstRef}
 	dstStatRes, err := client.Stat(ctx, dstStatReq)
 	if err != nil {
@@ -345,13 +362,25 @@ func (s *svc) prepareCopy(ctx context.Context, w http.ResponseWriter, r *http.Re
 		return nil
 	}
 	if dstStatRes.Status.Code != rpc.Code_CODE_OK && dstStatRes.Status.Code != rpc.Code_CODE_NOT_FOUND {
-		HandleErrorStatus(log, w, srcStatRes.Status)
+		HandleErrorStatus(log, w, dstStatRes.Status)
 		return nil
 	}
 
 	successCode := http.StatusCreated // 201 if new resource was created, see https://tools.ietf.org/html/rfc4918#section-9.8.5
 	if dstStatRes.Status.Code == rpc.Code_CODE_OK {
 		successCode = http.StatusNoContent // 204 if target already existed, see https://tools.ietf.org/html/rfc4918#section-9.8.5
+
+		// 403 if source and destination are the same resource, see https://tools.ietf.org/html/rfc4918#section-9.8.5
+		if utils.ResourceIDEqual(srcStatRes.Info.Id, dstStatRes.Info.Id) {
+			log.Warn().Msg("source and destination are the same resource")
+			w.WriteHeader(http.StatusForbidden)
+			b, err := Marshal(exception{
+				code:    SabredavPermissionDenied,
+				message: "Source and destination are the same resource",
+			}, "")
+			HandleWebdavError(log, w, b, err)
+			return nil
+		}
 
 		if overwrite == "F" {
 			log.Warn().Str("overwrite", overwrite).Msg("dst already exists")
@@ -404,7 +433,7 @@ func (s *svc) prepareCopy(ctx context.Context, w http.ResponseWriter, r *http.Re
 				log.Debug().Interface("parent", intermediateRef).Interface("status", intStatRes.Status).Msg("conflict")
 				w.WriteHeader(http.StatusConflict)
 			} else {
-				HandleErrorStatus(log, w, srcStatRes.Status)
+				HandleErrorStatus(log, w, intStatRes.Status)
 			}
 			return nil
 		}

@@ -60,6 +60,7 @@ const (
 	ctxPublicLink
 	ctxStorageId
 	ctxResourceOpaqueId
+	ctxHomePath
 )
 
 var (
@@ -373,8 +374,13 @@ func extractDestination(r *http.Request, ns string) (string, error) {
 	// Strip the base URI from the destination. The destination might contain redirection prefixes which need to be handled
 	destination := strings.TrimPrefix(dstURL.Path, baseURI)
 
-	// If the destination is in a spaces format, we replace with the space path
 	dstSpaceID, dstRelPath := segment(destination)
+	// we need to resolve /home to the user's actual home directory
+	if home, ok := r.Context().Value(ctxHomePath).(string); ok && dstSpaceID == "home" {
+		return path.Join(home, dstRelPath), nil
+	}
+
+	// If the destination is in a spaces format, we replace with the space path
 	_, spaceRoot, ok := spaces.DecodeStorageSpaceIDToPath(dstSpaceID)
 	if ok && ns != "/public" {
 		destination = path.Join(spaceRoot, dstRelPath)

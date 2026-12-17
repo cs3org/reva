@@ -194,6 +194,7 @@ func (h *TrashbinHandler) Handler(s *svc) http.Handler {
 				return
 			}
 			basePath = getHomeRes.Path
+			ctx = context.WithValue(ctx, ctxHomePath, getHomeRes.Path)
 		}
 
 		if r.Method == MethodPropfind {
