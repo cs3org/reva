@@ -76,7 +76,14 @@ func (s *svc) handleGet(ctx context.Context, w http.ResponseWriter, r *http.Requ
 	case sRes.Status.Code != rpc.Code_CODE_OK:
 		HandleErrorStatus(&log, w, sRes.Status)
 		return
-	case sRes.Info.Type == provider.ResourceType_RESOURCE_TYPE_CONTAINER:
+	}
+
+	if href, ok := s.resolveLinkHref(ctx, r, sRes.Info); ok {
+		http.Redirect(w, r, href, http.StatusFound)
+		return
+	}
+
+	if sRes.Info.Type == provider.ResourceType_RESOURCE_TYPE_CONTAINER {
 		log.Warn().Msg("resource is a folder and cannot be downloaded")
 		w.WriteHeader(http.StatusNotImplemented)
 		return

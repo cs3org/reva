@@ -128,6 +128,7 @@ func (fs *Eosfs) GetMD(ctx context.Context, ref *provider.Reference, mdKeys []st
 				log.Error().Err(err).Str("path", fn).Msg("Failed to get file info by path")
 				return nil, err
 			}
+			eosFileInfo = reconcileDereferencedSymlink(fn, eosFileInfo)
 		}
 	} else {
 		eosFileInfo, err = fs.c.GetFileInfoByPath(ctx, auth, fn)
@@ -135,6 +136,7 @@ func (fs *Eosfs) GetMD(ctx context.Context, ref *provider.Reference, mdKeys []st
 			log.Error().Err(err).Str("path", fn).Msg("Failed to get file info by path")
 			return nil, err
 		}
+		eosFileInfo = reconcileDereferencedSymlink(fn, eosFileInfo)
 	}
 
 	ri, err := fs.convertToResourceInfo(ctx, eosFileInfo)
@@ -152,6 +154,33 @@ func (fs *Eosfs) GetMD(ctx context.Context, ref *provider.Reference, mdKeys []st
 
 func (fs *Eosfs) convertToResourceInfo(ctx context.Context, eosFileInfo *eosclient.FileInfo) (*provider.ResourceInfo, error) {
 	return fs.convert(ctx, eosFileInfo)
+}
+
+// reconcileDereferencedSymlink is a stop-gap for a single-path stat (EOS'
+// grpc TYPE_STAT) silently dereferencing a symlink that points at a
+// directory: EOS then returns the target directory's own metadata, under
+// its own path, instead of the symlink's. Left alone, that makes the link
+// indistinguishable from a real directory at the wrong path (see
+// getResourceType).
+// TODO(lopresti) check with EOS whether the MDSelection.symlink field in the
+// EOS gRPC protobuf could be populated by EOS with the symlink metadata and
+// drop this workaround. Until then, the link is reported as a symlink pointing
+// at the resolved directory, but its metadata (inode, etag, permissions, mtime)
+// is still the target's, not the link's own.
+func reconcileDereferencedSymlink(requested string, fi *eosclient.FileInfo) *eosclient.FileInfo {
+	if !fi.IsDir || fi.File == requested {
+		return fi
+	}
+	reconciled := *fi
+	reconciled.IsDir = false
+	// permissionSet evaluates the mode bits of the parent folder for anything
+	// that is not a directory, but fixupACLsAndAttrs has not filled those in
+	// for a directory record. Keep authorizing against the resolved
+	// directory's own mode, as before the reconciliation.
+	reconciled.ParentMode, reconciled.ParentUID, reconciled.ParentGID = fi.Mode, fi.UID, fi.GID
+	reconciled.LinkTarget = fi.File
+	reconciled.File = requested
+	return &reconciled
 }
 
 func (fs *Eosfs) getPath(ctx context.Context, id *provider.ResourceId) (string, error) {

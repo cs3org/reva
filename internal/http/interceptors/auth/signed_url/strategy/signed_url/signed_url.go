@@ -19,12 +19,9 @@
 package basic
 
 import (
-	"crypto/sha512"
-	"encoding/hex"
 	"fmt"
 	"net/http"
 	"net/url"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -33,7 +30,6 @@ import (
 	rpcv1beta1 "github.com/cs3org/go-cs3apis/cs3/rpc/v1beta1"
 	"github.com/mitchellh/mapstructure"
 	"github.com/pkg/errors"
-	"golang.org/x/crypto/pbkdf2"
 
 	"github.com/cs3org/reva/v3/internal/http/interceptors/auth/signed_url/registry"
 	"github.com/cs3org/reva/v3/pkg/appctx"
@@ -232,21 +228,13 @@ func (m SignedURLAuthenticator) buildUrlToSign(req *http.Request) string {
 	// encoded, but normalize the encoding hex to uppercase: the signer emits
 	// uppercase (%24, %3D) while a proxy may deliver it lowercased (%3d), and
 	// percent-encoding is case insensitive.
-	urlToSign.RawPath = upperPercentHex(req.URL.EscapedPath())
+	urlToSign.RawPath = signing.UpperPercentHex(req.URL.EscapedPath())
 	urlToSign.RawQuery = signedRawQuery(req.URL.RawQuery)
 	u := urlToSign.String()
 	if !urlToSign.IsAbs() {
 		u = "https://" + req.Host + u
 	}
 	return u
-}
-
-var _percentHex = regexp.MustCompile(`%[0-9a-fA-F]{2}`)
-
-// upperPercentHex uppercases the hex digits of every percent-encoded octet
-// (e.g. %3d -> %3D), leaving everything else untouched.
-func upperPercentHex(s string) string {
-	return _percentHex.ReplaceAllStringFunc(s, strings.ToUpper)
 }
 
 func signedRawQuery(rawQuery string) string {
@@ -293,13 +281,7 @@ func parameterNameIsSigned(name string) bool {
 }
 
 func (m SignedURLAuthenticator) createSignature(url string, signingKey []byte) string {
-	// the oc10 signature check: $hash = \hash_pbkdf2("sha512", $url, $signingKey, 10000, 64, false);
-	// - sets the length of the output string to 64
-	// - sets raw output to false ->  if raw_output is FALSE length corresponds to twice the byte-length of the derived key (as every byte of the key is returned as two hexits).
-	// TODO change to length 128 in oc10?
-	// fo golangs pbkdf2.Key we need to use 32 because it will be encoded into 64 hexits later
-	hash := pbkdf2.Key([]byte(url), signingKey, 10000, 32, sha512.New)
-	return hex.EncodeToString(hash)
+	return signing.Sign(url, signingKey)
 }
 
 // Authenticate implements the authenticator interface to authenticate requests via signed URL auth.

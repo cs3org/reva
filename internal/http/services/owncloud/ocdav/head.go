@@ -74,6 +74,11 @@ func (s *svc) handleHead(ctx context.Context, w http.ResponseWriter, r *http.Req
 		return
 	}
 
+	if href, ok := s.resolveLinkHref(ctx, r, res.Info); ok {
+		http.Redirect(w, r, href, http.StatusFound)
+		return
+	}
+
 	info := res.Info
 	w.Header().Set(HeaderContentType, info.MimeType)
 	w.Header().Set(HeaderETag, info.Etag)
