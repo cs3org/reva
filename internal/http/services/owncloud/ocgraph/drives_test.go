@@ -25,6 +25,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path"
 	"slices"
 	"testing"
 
@@ -53,6 +54,12 @@ type labelsGateway struct {
 	err    error
 	// spacesOpaque is the opaque of the ListStorageSpaces response.
 	spacesOpaque *types.Opaque
+	// statMetadata is the arbitrary metadata Stat returns, keyed on the requested path.
+	statMetadata map[string]map[string]string
+	// statCode is the status Stat returns; CODE_OK when unset.
+	statCode rpc.Code
+	// spacesCode is the status ListStorageSpaces returns; CODE_OK when unset.
+	spacesCode rpc.Code
 }
 
 func (g *labelsGateway) ListStorageSpaces(
@@ -60,8 +67,12 @@ func (g *labelsGateway) ListStorageSpaces(
 	_ *provider.ListStorageSpacesRequest,
 	_ ...grpc.CallOption,
 ) (*provider.ListStorageSpacesResponse, error) {
+	code := g.spacesCode
+	if code == rpc.Code_CODE_INVALID {
+		code = rpc.Code_CODE_OK
+	}
 	return &provider.ListStorageSpacesResponse{
-		Status:        &rpc.Status{Code: rpc.Code_CODE_OK},
+		Status:        &rpc.Status{Code: code},
 		StorageSpaces: g.spaces,
 		Opaque:        g.spacesOpaque,
 	}, nil
@@ -295,5 +306,66 @@ func TestListDrivesReportsUnavailableDrives(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func (g *labelsGateway) Stat(_ context.Context, req *provider.StatRequest, _ ...grpc.CallOption) (*provider.StatResponse, error) {
+	if g.err != nil {
+		return nil, g.err
+	}
+	code := g.statCode
+	if code == rpc.Code_CODE_INVALID {
+		code = rpc.Code_CODE_OK
+	}
+	if code != rpc.Code_CODE_OK {
+		return &provider.StatResponse{Status: &rpc.Status{Code: code}}, nil
+	}
+	ref := req.GetRef().GetPath()
+	info := &provider.ResourceInfo{
+		Id:   &provider.ResourceId{StorageId: "projects", SpaceId: "fav", OpaqueId: "100"},
+		Path: ref,
+		Name: path.Base(ref),
+	}
+	if md, ok := g.statMetadata[req.GetRef().GetPath()]; ok {
+		info.ArbitraryMetadata = &provider.ArbitraryMetadata{Metadata: md}
+	}
+	return &provider.StatResponse{Status: &rpc.Status{Code: rpc.Code_CODE_OK}, Info: info}, nil
+}
+
+// The Graph drive root reports the last editor of the space, which the storage
+// layer only exposes as arbitrary metadata of the space root.
+func TestDriveRootLastModifiedBy(t *testing.T) {
+	space := &provider.StorageSpace{
+		Id:        &provider.StorageSpaceId{OpaqueId: "projects$fav"},
+		Name:      "fav",
+		SpaceType: "project",
+		Root:      &provider.ResourceId{StorageId: "projects", SpaceId: "fav", OpaqueId: "100"},
+		RootInfo: &provider.ResourceInfo{
+			Path:          "/projects/fav",
+			PermissionSet: &provider.ResourcePermissions{Stat: true},
+		},
+	}
+	stampGateway(&labelsGateway{
+		statMetadata: map[string]map[string]string{
+			"/projects/fav": {
+				lastModifiedByMetadataKey:                   "marie",
+				lastModifiedByMetadataKey + "-display-name": "Marie Curie",
+			},
+		},
+	})
+
+	s := &svc{c: &config{}}
+	drive := s.cs3StorageSpaceToDrive(context.Background(), &userpb.User{Id: &userpb.UserId{OpaqueId: "me"}}, space)
+	if drive == nil {
+		t.Fatal("expected a drive, got nil")
+	}
+	if drive.Root.LastModifiedBy == nil || drive.Root.LastModifiedBy.User == nil {
+		t.Fatalf("root.lastModifiedBy is not set: %+v", drive.Root.LastModifiedBy)
+	}
+	if got := drive.Root.LastModifiedBy.User.GetId(); got != "marie" {
+		t.Errorf("root.lastModifiedBy.user.id = %q, want %q", got, "marie")
+	}
+	if got := drive.Root.LastModifiedBy.User.GetDisplayName(); got != "Marie Curie" {
+		t.Errorf("root.lastModifiedBy.user.displayName = %q, want %q", got, "Marie Curie")
 	}
 }

@@ -171,7 +171,10 @@ func (fs *localfs) NewUpload(ctx context.Context, info tusd.FileInfo) (upload tu
 		"Idp":      usr.Id.Idp,
 		"UserId":   usr.Id.OpaqueId,
 		"UserName": usr.Username,
-		"UserType": utils.UserTypeToString(usr.Id.Type),
+		// kept so an upload resumed by GetUpload can still record the display
+		// name of the editor who started it
+		"UserDisplayName": usr.DisplayName,
+		"UserType":        utils.UserTypeToString(usr.Id.Type),
 
 		"LogLevel": log.GetLevel().String(),
 	}
@@ -236,7 +239,8 @@ func (fs *localfs) GetUpload(ctx context.Context, id string) (tusd.Upload, error
 			OpaqueId: info.Storage["UserId"],
 			Type:     utils.UserTypeMap(info.Storage["UserType"]),
 		},
-		Username: info.Storage["UserName"],
+		Username:    info.Storage["UserName"],
+		DisplayName: info.Storage["UserDisplayName"],
 	}
 
 	ctx = appctx.ContextSetUser(ctx, u)
@@ -343,6 +347,11 @@ func (upload *fileUpload) FinishUpload(ctx context.Context) error {
 			log.Err(err).Interface("info", upload.info).Msg("localfs: could not delete upload info")
 		}
 	}
+
+	// record the acting user so the last writer is queryable over DAV. Use the
+	// upload context: it carries the user reconstructed from the stored upload
+	// info, which the outer request context may not have.
+	upload.fs.recordLastModifiedBy(upload.ctx, np)
 
 	// TODO: set mtime if specified in metadata
 
