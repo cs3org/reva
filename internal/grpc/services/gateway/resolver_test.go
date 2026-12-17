@@ -20,8 +20,12 @@ package gateway
 
 import (
 	"context"
+	"errors"
 	"sync"
+	"testing"
 
+	appregistry "github.com/cs3org/go-cs3apis/cs3/app/registry/v1beta1"
+	gateway "github.com/cs3org/go-cs3apis/cs3/gateway/v1beta1"
 	userpb "github.com/cs3org/go-cs3apis/cs3/identity/user/v1beta1"
 	collaboration "github.com/cs3org/go-cs3apis/cs3/sharing/collaboration/v1beta1"
 	link "github.com/cs3org/go-cs3apis/cs3/sharing/link/v1beta1"
@@ -38,10 +42,22 @@ type testResolver struct {
 	revaservice.Clients
 	mu       sync.Mutex
 	registry storageregistry.RegistryAPIClient
+	apps     appregistry.RegistryAPIClient
 	shares   collaboration.CollaborationAPIClient
 	links    link.LinkAPIClient
 	users    userpb.UserAPIClient
 	spaces   provider.SpacesAPIClient
+}
+
+// Scope checks can ask for a gateway after another test installs this resolver.
+func (*testResolver) Gateway(context.Context) (gateway.GatewayAPIClient, error) {
+	return nil, errors.New("no gateway configured in test resolver")
+}
+
+func (r *testResolver) AppRegistry(context.Context) (appregistry.RegistryAPIClient, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.apps, nil
 }
 
 func (r *testResolver) StorageRegistry(context.Context) (storageregistry.RegistryAPIClient, error) {
@@ -78,6 +94,21 @@ var (
 	globalTestResolver     = &testResolver{}
 	globalTestResolverOnce sync.Once
 )
+
+func stampAppPeers(t *testing.T, storage storageregistry.RegistryAPIClient, apps appregistry.RegistryAPIClient) {
+	t.Helper()
+	r := globalTestResolver
+	globalTestResolverOnce.Do(func() { revaservice.SetGlobal(r) })
+	r.mu.Lock()
+	previousStorage, previousApps := r.registry, r.apps
+	r.registry, r.apps = storage, apps
+	r.mu.Unlock()
+	t.Cleanup(func() {
+		r.mu.Lock()
+		r.registry, r.apps = previousStorage, previousApps
+		r.mu.Unlock()
+	})
+}
 
 // stampGatewayPeers installs the swappable test resolver (once) and points it at
 // the given peers, so a subsequent service.StorageRegistry(ctx) or
