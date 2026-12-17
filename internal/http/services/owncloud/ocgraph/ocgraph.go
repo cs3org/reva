@@ -23,6 +23,7 @@ package ocgraph
 import (
 	"context"
 	"net/url"
+	"strings"
 
 	"github.com/cs3org/reva/v3/pkg/rhttp/global"
 	"github.com/cs3org/reva/v3/pkg/rhttp/router"
@@ -44,6 +45,7 @@ type config struct {
 	WebDavBase                 string `mapstructure:"webdav_base"`
 	WebBase                    string `mapstructure:"web_base"`
 	BaseURL                    string `mapstructure:"base_url"    validate:"required"`
+	ShareFolder                string `mapstructure:"share_folder"`
 	PubRWLinkMaxExpiration     int64  `mapstructure:"pub_rw_link_max_expiration"`
 	PubRWLinkDefaultExpiration int64  `mapstructure:"pub_rw_link_default_expiration"`
 }
@@ -58,6 +60,13 @@ func (c *config) ApplyDefaults() {
 	if c.WebDavBase == "" {
 		c.WebDavBase, _ = url.JoinPath(c.BaseURL, "/remote.php/dav/spaces")
 	}
+
+	// must match the gateway/storageprovider share_folder: received shares are
+	// mounted there, not at the physical location localfs reports for them
+	if c.ShareFolder == "" {
+		c.ShareFolder = "MyShares"
+	}
+	c.ShareFolder = strings.Trim(c.ShareFolder, "/")
 }
 
 // ListResponse is used for proper marshalling of Graph list responses
