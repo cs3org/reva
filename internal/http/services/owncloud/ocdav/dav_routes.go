@@ -206,6 +206,9 @@ func (s *svc) files(base string) enterFunc {
 func (s *svc) versions(base string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		id, key := r.PathValue("id"), r.PathValue("key")
+		// The resource id is opaque to the storage and encodes "/" as %2F.
+		// PathValue decodes it, so restore it before parsing the id.
+		id = strings.ReplaceAll(id, "/", "%2F")
 
 		rid, ok := spaces.ParseResourceID(id)
 		if !ok {
