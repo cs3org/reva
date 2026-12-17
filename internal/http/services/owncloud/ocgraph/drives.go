@@ -292,6 +292,17 @@ func (s *svc) cs3StorageSpaceToDrive(ctx context.Context, user *userpb.User, spa
 
 	drive.Root = &libregraph.DriveItem{}
 
+	// the root drive item is identified by the space id, like oCIS does
+	if space.Id != nil {
+		drive.Root.Id = libregraph.PtrString(space.Id.OpaqueId)
+	}
+	if space.RootInfo != nil && space.RootInfo.Etag != "" {
+		drive.Root.ETag = libregraph.PtrString(space.RootInfo.Etag)
+	}
+	if space.RootInfo != nil && space.RootInfo.Mtime != nil {
+		drive.Root.LastModifiedDateTime = libregraph.PtrTime(time.Unix(int64(space.RootInfo.Mtime.Seconds), int64(space.RootInfo.Mtime.Nanos)))
+	}
+
 	if space.ReadmeId != "" || space.ThumbnailId != "" {
 		gw, err := service.Gateway(ctx)
 		// If an error occurs, we just don't set the readme / thumbnail
@@ -335,14 +346,20 @@ func (s *svc) cs3StorageSpaceToDrive(ctx context.Context, user *userpb.User, spa
 	}
 
 	if space.SpaceType != "personal" {
-		drive.Root = &libregraph.DriveItem{
-			Id:          libregraph.PtrString(space.Id.OpaqueId),
-			Permissions: cs3PermissionsToLibreGraph(user, space.RootInfo.PermissionSet),
-		}
+		// share/project spaces identify the root by the storage space id, keep the
+		// id/eTag already derived from RootInfo and only add the permission set
+		drive.Root.Permissions = cs3PermissionsToLibreGraph(user, space.RootInfo.PermissionSet)
 	}
 
-	drive.Root.WebDavUrl = libregraph.PtrString(fullURL(s.c.WebDavBase, space.RootInfo.Path))
-	drive.WebUrl = libregraph.PtrString(fullURL(s.c.WebBase, space.RootInfo.Path))
+	// space DAV URLs are keyed by the space id, not the space path (see ocdav
+	// davHandler); the id contains '$'/'=' which url.JoinPath leaves untouched,
+	// matching the URLs the desktop client expects
+	spaceDavID := space.RootInfo.Path
+	if space.Id != nil {
+		spaceDavID = space.Id.OpaqueId
+	}
+	drive.Root.WebDavUrl = libregraph.PtrString(fullURL(s.c.WebDavBase, spaceDavID))
+	drive.WebUrl = libregraph.PtrString(fullURL(s.c.WebBase, spaceDavID))
 
 	if space.Owner != nil && space.Owner.Id != nil {
 		drive.Owner = &libregraph.IdentitySet{
