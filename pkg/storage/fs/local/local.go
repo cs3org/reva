@@ -32,8 +32,10 @@ func init() {
 }
 
 type config struct {
-	Root        string `docs:"/var/tmp/reva/;Path of root directory for user storage." mapstructure:"root"`
-	ShareFolder string `docs:"/MyShares;Path for storing share references."            mapstructure:"share_folder"`
+	Root        string                    `docs:"/var/tmp/reva/;Path of root directory for user storage." mapstructure:"root"`
+	ShareFolder string                    `docs:"/MyShares;Path for storing share references."            mapstructure:"share_folder"`
+	LockStore   string                    `docs:"memory;Where the locks of the tree live: memory or redis" mapstructure:"lock_store"`
+	LockStores  map[string]map[string]any `docs:"{};Options of the lock stores"                                  mapstructure:"lock_stores"`
 }
 
 func (c *config) ApplyDefaults() {
@@ -57,6 +59,8 @@ func New(ctx context.Context, m map[string]any) (storage.FS, error) {
 		Root:        c.Root,
 		ShareFolder: c.ShareFolder,
 		DisableHome: true,
+		LockStore:   c.LockStore,
+		LockStores:  c.LockStores,
 	}
 	return localfs.NewLocalFS(&conf)
 }
