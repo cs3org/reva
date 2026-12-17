@@ -26,9 +26,11 @@ import (
 	"time"
 
 	gateway "github.com/cs3org/go-cs3apis/cs3/gateway/v1beta1"
+	grouppb "github.com/cs3org/go-cs3apis/cs3/identity/group/v1beta1"
 	userpb "github.com/cs3org/go-cs3apis/cs3/identity/user/v1beta1"
 	rpc "github.com/cs3org/go-cs3apis/cs3/rpc/v1beta1"
 	collaboration "github.com/cs3org/go-cs3apis/cs3/sharing/collaboration/v1beta1"
+	link "github.com/cs3org/go-cs3apis/cs3/sharing/link/v1beta1"
 	provider "github.com/cs3org/go-cs3apis/cs3/storage/provider/v1beta1"
 	"github.com/cs3org/reva/v3/pkg/appctx"
 	revaservice "github.com/cs3org/reva/v3/pkg/service"
@@ -98,12 +100,19 @@ func TestListSharesOnlyReturnsManageableShares(t *testing.T) {
 			"no filter":     nil,
 			"other creator": {creator(other)},
 			"me and other":  {creator(me.Id), creator(other)},
-			"space only":    {revashare.SpaceIDFilter("space")},
 		} {
 			res, err := gw.ListShares(ctx, &collaboration.ListSharesRequest{Filters: filters})
 			require.NoError(t, err, name)
 			assert.Equal(t, rpc.Code_CODE_INVALID_ARGUMENT, res.Status.Code, name)
 		}
+	})
+
+	t.Run("a listing by an invalid space id is not found", func(t *testing.T) {
+		res, err := gw.ListShares(ctx, &collaboration.ListSharesRequest{Filters: []*collaboration.Filter{
+			revashare.SpaceIDFilter("space"),
+		}})
+		require.NoError(t, err)
+		assert.Equal(t, rpc.Code_CODE_NOT_FOUND, res.Status.Code)
 	})
 
 	t.Run("only owned shares and shares on manageable resources are returned", func(t *testing.T) {
@@ -227,4 +236,117 @@ func TestListExistingReceivedSharesWithStorageDown(t *testing.T) {
 			assert.Equal(t, tc.wantIncomplete, incomplete)
 		})
 	}
+}
+
+func TestListSharesBySpace(t *testing.T) {
+	const admins = "project-a-admins"
+	me := &userpb.User{Id: &userpb.UserId{Idp: "cern", OpaqueId: "me"}, Username: "me", Groups: []string{admins}}
+	other := &userpb.UserId{OpaqueId: "other"}
+	ctx := appctx.ContextSetUser(context.Background(), me)
+
+	managed := spaces.EncodeSpaceID("/eos/project/a")
+	owned := spaces.EncodeSpaceID("/eos/project/b")
+	readOnly := spaces.EncodeSpaceID("/eos/project/c")
+	home := spaces.EncodeSpaceID("/home/me")
+
+	storage := &permStorage{perms: map[string]*provider.ResourcePermissions{
+		"managed": {Stat: true, RemoveGrant: true},
+	}}
+	endpoint := t.Name() + "/storage"
+	revaservice.SetClientAt(endpoint, storage)
+	t.Cleanup(func() { revaservice.SetClientAt(endpoint, nil) })
+
+	shares := newFakeCollaborationServer()
+	add := func(id, spaceID string, creator *userpb.UserId) {
+		shares.shares[id] = &collaboration.Share{
+			Id:         &collaboration.ShareId{OpaqueId: id},
+			ResourceId: &provider.ResourceId{StorageId: "storage", SpaceId: spaceID, OpaqueId: "managed"},
+			Owner:      &userpb.UserId{OpaqueId: "project-a"},
+			Creator:    creator,
+		}
+	}
+	add("by-me", managed, me.Id)
+	add("by-other", managed, other)
+	add("elsewhere", owned, other)
+	stampGatewayPeers(&fakeStorageRegistryServer{storageEndpoint: endpoint}, shares)
+
+	stampPublicShareProvider(&urlLinkProvider{share: &link.PublicShare{
+		Id:         &link.PublicShareId{OpaqueId: "link-by-other"},
+		ResourceId: &provider.ResourceId{StorageId: "storage", SpaceId: managed, OpaqueId: "managed"},
+		Owner:      &userpb.UserId{OpaqueId: "project-a"},
+		Creator:    other,
+	}})
+	t.Cleanup(func() { stampPublicShareProvider(nil) })
+
+	// The admins of a project get the space role through an e-group, the readers through their user.
+	stampSpaces(&visibleSpaces{spaces: map[string]*provider.StorageSpace{
+		managed: {Owner: &userpb.User{Id: other}, Roles: []*provider.SpaceRole{{
+			PermissionSet: &provider.ResourcePermissions{AddGrant: true, RemoveGrant: true, UpdateGrant: true, ListGrants: true},
+			Recipients:    []*provider.Grantee{{Type: provider.GranteeType_GRANTEE_TYPE_GROUP, Id: &provider.Grantee_GroupId{GroupId: &grouppb.GroupId{OpaqueId: admins}}}},
+		}}},
+		owned: {Owner: me},
+		readOnly: {Owner: &userpb.User{Id: other}, Roles: []*provider.SpaceRole{{
+			PermissionSet: &provider.ResourcePermissions{Stat: true, ListContainer: true},
+			Recipients:    []*provider.Grantee{{Type: provider.GranteeType_GRANTEE_TYPE_USER, Id: &provider.Grantee_UserId{UserId: me.Id}}},
+		}}},
+	}})
+	t.Cleanup(func() { stampSpaces(nil) })
+
+	spaceCache, err := memory.New[*provider.StorageSpace](nil)
+	require.NoError(t, err)
+	gw := &svc{c: &config{HomeLayout: "/home/{{.Username}}"}, spaceInfoCache: spaceCache, spaceInfoCacheTTL: time.Hour}
+
+	list := func(filters ...*collaboration.Filter) *collaboration.ListSharesResponse {
+		res, err := gw.ListShares(ctx, &collaboration.ListSharesRequest{Filters: filters})
+		require.NoError(t, err)
+		return res
+	}
+
+	t.Run("a space manager gets the shares of all creators in the space", func(t *testing.T) {
+		res := list(revashare.SpaceIDFilter(managed))
+		require.Equal(t, rpc.Code_CODE_OK, res.Status.Code)
+
+		var ids []string
+		for _, s := range res.Shares {
+			ids = append(ids, s.Id.OpaqueId)
+		}
+		assert.ElementsMatch(t, []string{"by-me", "by-other"}, ids)
+	})
+
+	t.Run("the owner of the space and the user of the home are accepted", func(t *testing.T) {
+		for _, id := range []string{owned, home} {
+			assert.Equal(t, rpc.Code_CODE_OK, list(revashare.SpaceIDFilter(id)).Status.Code, id)
+		}
+	})
+
+	t.Run("a member that does not manage the space is rejected", func(t *testing.T) {
+		assert.Equal(t, rpc.Code_CODE_PERMISSION_DENIED, list(revashare.SpaceIDFilter(readOnly)).Status.Code)
+	})
+
+	t.Run("the user must manage all the spaces of the filter", func(t *testing.T) {
+		res := list(revashare.SpaceIDFilter(managed), revashare.SpaceIDFilter(readOnly))
+		assert.Equal(t, rpc.Code_CODE_PERMISSION_DENIED, res.Status.Code)
+	})
+
+	// The links use the same space check, so only its result is tested for them.
+	linkFilter := func(id string) []*link.ListPublicSharesRequest_Filter {
+		return []*link.ListPublicSharesRequest_Filter{{
+			Type: link.ListPublicSharesRequest_Filter_TYPE_SPACE_ID,
+			Term: &link.ListPublicSharesRequest_Filter_SpaceId{SpaceId: id},
+		}}
+	}
+
+	t.Run("a space manager gets the links of all creators in the space", func(t *testing.T) {
+		res, err := gw.ListPublicShares(ctx, &link.ListPublicSharesRequest{Filters: linkFilter(managed)})
+		require.NoError(t, err)
+		require.Equal(t, rpc.Code_CODE_OK, res.Status.Code)
+		require.Len(t, res.Share, 1)
+		assert.Equal(t, "link-by-other", res.Share[0].Id.OpaqueId)
+	})
+
+	t.Run("a member that does not manage the space cannot list its links", func(t *testing.T) {
+		res, err := gw.ListPublicShares(ctx, &link.ListPublicSharesRequest{Filters: linkFilter(readOnly)})
+		require.NoError(t, err)
+		assert.Equal(t, rpc.Code_CODE_PERMISSION_DENIED, res.Status.Code)
+	})
 }

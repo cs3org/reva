@@ -605,6 +605,17 @@ func (m *PublicShareMgr) appendLinkFiltersToQuery(query *gorm.DB, filters []*lin
 				}
 			}
 			query = query.Where(innerQuery)
+
+		case link.ListPublicSharesRequest_Filter_TYPE_SPACE_ID:
+			innerQuery := m.db
+			for i, filter := range filters {
+				if i == 0 {
+					innerQuery = innerQuery.Where("space_id = ?", filter.GetSpaceId())
+				} else {
+					innerQuery = innerQuery.Or("space_id = ?", filter.GetSpaceId())
+				}
+			}
+			query = query.Where(innerQuery)
 		}
 	}
 }
