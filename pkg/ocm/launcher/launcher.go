@@ -43,7 +43,8 @@ var framePage = template.Must(template.New("launcher-frame").Parse(`<!DOCTYPE ht
 <iframe name="app" title="{{.Title}}" {{if not .Post}}src="{{.Action}}" {{end}}allow="clipboard-read {{.Origin}}; clipboard-write {{.Origin}}" allowfullscreen></iframe>
 {{if .Post}}<form id="launch" method="post" action="{{.Action}}" target="app">
 {{range .Fields}}<input type="hidden" name="{{.Name}}" value="{{.Value}}">
-{{end}}</form>
+{{end}}<noscript><button type="submit">Open application</button></noscript>
+</form>
 {{end}}<script nonce="{{.Nonce}}">
 document.querySelector("iframe").style.cssText = "position: fixed; inset: 0; width: 100%; height: 100%; border: 0";
 {{if .Post}}document.getElementById("launch").submit();

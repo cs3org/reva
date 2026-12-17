@@ -157,6 +157,13 @@ func TestHandleOCMOpenKeepsAppInFrame(t *testing.T) {
 				t.Fatalf("status = %d, location %q", rec.Code, rec.Header().Get("Location"))
 			}
 			body := rec.Body.String()
+			if tt.app.Method == http.MethodPost {
+				_, form, _ := strings.Cut(body, `<form id="launch"`)
+				form, _, closed := strings.Cut(form, "</form>")
+				if !closed || !strings.Contains(form, `<noscript><button type="submit">Open application</button></noscript>`) {
+					t.Error("framed POST form lacks a manual submit button")
+				}
+			}
 			for _, want := range append(tt.want, `<iframe name="app"`, "<title>a&lt;b&gt;.odt</title>",
 				`style.cssText = "position: fixed;`,
 				`allow="clipboard-read `+origin+`; clipboard-write `+origin+`"`) {
