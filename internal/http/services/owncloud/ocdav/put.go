@@ -193,6 +193,12 @@ func (s *svc) handlePut(ctx context.Context, w http.ResponseWriter, r *http.Requ
 		}
 	}
 
+	// upload-only clients never replace the resource they name: their upload is
+	// stored under a randomized path, so a lock on it does not apply
+	if info != nil && !userInCtxHasUploaderRole(ctx) && !s.enforceLock(ctx, client, w, r, ref, info, log) {
+		return
+	}
+
 	opaqueMap := map[string]*typespb.OpaqueEntry{
 		HeaderUploadLength: {
 			Decoder: "plain",

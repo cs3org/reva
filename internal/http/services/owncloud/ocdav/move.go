@@ -108,6 +108,10 @@ func (s *svc) handleMove(ctx context.Context, w http.ResponseWriter, r *http.Req
 		return
 	}
 
+	if !s.enforceLock(ctx, client, w, r, src, srcStatRes.Info, log) {
+		return
+	}
+
 	// check dst exists
 	dstStatReq := &provider.StatRequest{Ref: dst}
 	dstStatRes, err := client.Stat(ctx, dstStatReq)
@@ -128,6 +132,11 @@ func (s *svc) handleMove(ctx context.Context, w http.ResponseWriter, r *http.Req
 		if overwrite == "F" {
 			log.Warn().Str("overwrite", overwrite).Msg("dst already exists")
 			w.WriteHeader(http.StatusPreconditionFailed) // 412, see https://tools.ietf.org/html/rfc4918#section-9.9.4
+			return
+		}
+
+		// the destination is about to be replaced, so its lock applies as well
+		if !s.enforceLock(ctx, client, w, r, dst, dstStatRes.Info, log) {
 			return
 		}
 

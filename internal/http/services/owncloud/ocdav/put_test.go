@@ -127,6 +127,8 @@ func TestUploaderRolePutReturnsFilename(t *testing.T) {
 			Mtime: &typespb.Timestamp{Seconds: 1},
 		},
 	}, nil)
+	// an upload-only client does not replace the file it names, so its lock is
+	// not checked and the upload may proceed
 	gatewayClient.On("InitiateFileUpload", mock.Anything, mock.Anything).Run(func(args mock.Arguments) {
 		uploadedPath = args.Get(1).(*provider.InitiateFileUploadRequest).Ref.Path
 	}).Return(&gateway.InitiateFileUploadResponse{

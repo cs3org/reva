@@ -50,6 +50,10 @@ func (s *svc) handleDelete(ctx context.Context, w http.ResponseWriter, r *http.R
 		return
 	}
 
+	if !s.enforceLock(ctx, client, w, r, ref, nil, log) {
+		return
+	}
+
 	req := &provider.DeleteRequest{Ref: ref}
 	res, err := client.Delete(ctx, req)
 	if err != nil {
