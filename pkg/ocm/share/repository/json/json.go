@@ -892,12 +892,12 @@ func (m *mgr) StartReceivedShareTransfer(ctx context.Context, user *userpb.User,
 	if err := m.save(); err != nil {
 		return nil, errors.Wrap(err, "error saving model")
 	}
-	return &share.TransferStart{Share: proto.Clone(rs).(*ocm.ReceivedShare), Generation: gen}, nil
+	return &share.TransferStart{Share: proto.Clone(rs).(*ocm.ReceivedShare), TransferAttempt: share.TransferAttempt{Generation: gen}}, nil
 }
 
 // CompleteReceivedShareTransfer writes the final state and mtime only, and
 // only while the same attempt is still running.
-func (m *mgr) CompleteReceivedShareTransfer(ctx context.Context, user *userpb.User, id *ocm.ShareId, generation uint64, state ocm.ShareState) (*share.ReceivedShareUpdate, error) {
+func (m *mgr) CompleteReceivedShareTransfer(ctx context.Context, user *userpb.User, id *ocm.ShareId, attempt share.TransferAttempt, state ocm.ShareState) (*share.ReceivedShareUpdate, error) {
 	m.Lock()
 	var refused bool
 	defer func() {
@@ -915,7 +915,7 @@ func (m *mgr) CompleteReceivedShareTransfer(ctx context.Context, user *userpb.Us
 		return nil, err
 	}
 	before := proto.Clone(rs).(*ocm.ReceivedShare)
-	if rs.State != ocm.ShareState_SHARE_STATE_TRANSFERRING || m.model.TransferGenerations[rs.Id.OpaqueId] != generation {
+	if rs.State != ocm.ShareState_SHARE_STATE_TRANSFERRING || m.model.TransferGenerations[rs.Id.OpaqueId] != attempt.Generation {
 		return &share.ReceivedShareUpdate{Before: before, After: before}, nil
 	}
 	rs.State = state

@@ -452,7 +452,7 @@ func TestSignedWithdrawalWaitsForEmbeddedCopy(t *testing.T) {
 			require.True(t, proto.Equal(start.Share, e.get(t, user.Id.OpaqueId, stored)))
 			require.Equal(t, http.StatusCreated, e.notify(t, addr, unshared(e.origin, file.RemoteShareId, "file"), true))
 
-			done, err := e.repo.CompleteReceivedShareTransfer(ctx, user, stored.Id, start.Generation, ocm.ShareState_SHARE_STATE_ACCEPTED)
+			done, err := e.repo.CompleteReceivedShareTransfer(ctx, user, stored.Id, start.TransferAttempt, ocm.ShareState_SHARE_STATE_ACCEPTED)
 			require.NoError(t, err)
 			require.True(t, done.StateChanged())
 			require.Equal(t, http.StatusCreated, e.notify(t, addr, body, true))

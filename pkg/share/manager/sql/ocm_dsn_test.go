@@ -270,7 +270,7 @@ func TestSQLiteCompletionWaitsForCompetingWriter(t *testing.T) {
 
 			accepted := ocm.ShareState_SHARE_STATE_ACCEPTED
 			withCompetingSQLiteWrite(t, ctx, m, path, rs.Id.OpaqueId, func() {
-				u, err := m.CompleteReceivedShareTransfer(ctx, user, rs.Id, start.Generation, accepted)
+				u, err := m.CompleteReceivedShareTransfer(ctx, user, rs.Id, start.TransferAttempt, accepted)
 				if err != nil || !u.StateChanged() || u.After.GetState() != accepted {
 					t.Fatalf("competing completion: %v %v", u, err)
 				}
@@ -286,7 +286,7 @@ func TestSQLiteCompletionWaitsForCompetingWriter(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			stale, err := m.CompleteReceivedShareTransfer(ctx, user, rs.Id, start.Generation, accepted)
+			stale, err := m.CompleteReceivedShareTransfer(ctx, user, rs.Id, start.TransferAttempt, accepted)
 			if err != nil || stale == nil || stale.Before == nil || stale.After == nil || stale.StateChanged() ||
 				stale.After.GetState() != ocm.ShareState_SHARE_STATE_TRANSFERRING ||
 				second.Generation <= start.Generation || receivedGeneration(t, m, rs.Id) != second.Generation {

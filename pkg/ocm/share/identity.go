@@ -19,6 +19,7 @@
 package share
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -56,6 +57,8 @@ const (
 // CommitUnknownError is an ErrCommitUnknown with the state read afterwards.
 type CommitUnknownError struct {
 	Observed CommitObservation
+	// Recheck, when available, repeats only the original read after an unread completion.
+	Recheck func(context.Context) (CommitObservation, error)
 }
 
 func (e *CommitUnknownError) Error() string {

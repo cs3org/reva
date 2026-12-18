@@ -189,17 +189,19 @@ func TestUnacknowledgedCommitsObserveTheExactProjection(t *testing.T) {
 	type op struct {
 		name string
 		// setup prepares the share and returns what run needs.
-		setup func(t *testing.T, m *mgr, remote string) (*ocm.ReceivedShare, uint64)
-		run   func(ctx context.Context, m *mgr, rs *ocm.ReceivedShare, remote string, gen uint64) (bool, error)
+		setup func(t *testing.T, m *mgr, remote string) (*ocm.ReceivedShare, share.TransferAttempt)
+		run   func(ctx context.Context, m *mgr, rs *ocm.ReceivedShare, remote string, attempt share.TransferAttempt) (bool, error)
 		// done reports whether the requested state is durable.
 		done func(t *testing.T, db *gorm.DB, remote string) bool
 		// compete reaches the requested state with other values.
 		compete func(t *testing.T, db *gorm.DB, remote string)
 		// generation is logged with an unknown outcome.
 		generation bool
+		// release is one write after the fault that undoes an applied start.
+		release bool
 	}
-	stored := func(t *testing.T, m *mgr, remote string) (*ocm.ReceivedShare, uint64) {
-		return mustStore(t, m, grantShare(marie, "a.example.org", remote, file)), 0
+	stored := func(t *testing.T, m *mgr, remote string) (*ocm.ReceivedShare, share.TransferAttempt) {
+		return mustStore(t, m, grantShare(marie, "a.example.org", remote, file)), share.TransferAttempt{}
 	}
 	stateIs := func(state model.OcmShareState) func(t *testing.T, db *gorm.DB, remote string) bool {
 		return func(t *testing.T, db *gorm.DB, remote string) bool {
@@ -210,9 +212,11 @@ func TestUnacknowledgedCommitsObserveTheExactProjection(t *testing.T) {
 	}
 	ops := []op{
 		{
-			name:  "create",
-			setup: func(t *testing.T, m *mgr, remote string) (*ocm.ReceivedShare, uint64) { return nil, 0 },
-			run: func(ctx context.Context, m *mgr, _ *ocm.ReceivedShare, remote string, _ uint64) (bool, error) {
+			name: "create",
+			setup: func(t *testing.T, m *mgr, remote string) (*ocm.ReceivedShare, share.TransferAttempt) {
+				return nil, share.TransferAttempt{}
+			},
+			run: func(ctx context.Context, m *mgr, _ *ocm.ReceivedShare, remote string, _ share.TransferAttempt) (bool, error) {
 				got, err := m.StoreReceivedShare(ctx, grantShare(marie, "a.example.org", remote, file))
 				return got != nil, err
 			},
@@ -221,7 +225,7 @@ func TestUnacknowledgedCommitsObserveTheExactProjection(t *testing.T) {
 		{
 			name:  "update state",
 			setup: stored,
-			run: func(ctx context.Context, m *mgr, rs *ocm.ReceivedShare, _ string, _ uint64) (bool, error) {
+			run: func(ctx context.Context, m *mgr, rs *ocm.ReceivedShare, _ string, _ share.TransferAttempt) (bool, error) {
 				u, err := m.UpdateReceivedShare(ctx, marie, &ocm.ReceivedShare{Id: rs.Id, State: ocm.ShareState_SHARE_STATE_ACCEPTED}, stateMask())
 				return u != nil, err
 			},
@@ -234,7 +238,7 @@ func TestUnacknowledgedCommitsObserveTheExactProjection(t *testing.T) {
 		{
 			name:  "start transfer",
 			setup: stored,
-			run: func(ctx context.Context, m *mgr, rs *ocm.ReceivedShare, _ string, _ uint64) (bool, error) {
+			run: func(ctx context.Context, m *mgr, rs *ocm.ReceivedShare, _ string, _ share.TransferAttempt) (bool, error) {
 				s, err := m.StartReceivedShareTransfer(ctx, marie, &ocm.ReceivedShare{Id: rs.Id}, stateMask())
 				return s != nil, err
 			},
@@ -243,19 +247,20 @@ func TestUnacknowledgedCommitsObserveTheExactProjection(t *testing.T) {
 				setRow(t, db, rowOf(t, db, remote), map[string]any{"state": model.OcmShareStateTransferring, "transfer_generation": 1, "mtime": 1})
 			},
 			generation: true,
+			release:    true,
 		},
 		{
 			name: "complete transfer",
-			setup: func(t *testing.T, m *mgr, remote string) (*ocm.ReceivedShare, uint64) {
+			setup: func(t *testing.T, m *mgr, remote string) (*ocm.ReceivedShare, share.TransferAttempt) {
 				rs := mustStore(t, m, grantShare(marie, "a.example.org", remote, file))
 				start, err := m.StartReceivedShareTransfer(context.Background(), marie, &ocm.ReceivedShare{Id: rs.Id}, stateMask())
 				if err != nil {
 					t.Fatal(err)
 				}
-				return rs, start.Generation
+				return rs, start.TransferAttempt
 			},
-			run: func(ctx context.Context, m *mgr, rs *ocm.ReceivedShare, _ string, gen uint64) (bool, error) {
-				u, err := m.CompleteReceivedShareTransfer(ctx, marie, rs.Id, gen, ocm.ShareState_SHARE_STATE_ACCEPTED)
+			run: func(ctx context.Context, m *mgr, rs *ocm.ReceivedShare, _ string, attempt share.TransferAttempt) (bool, error) {
+				u, err := m.CompleteReceivedShareTransfer(ctx, marie, rs.Id, attempt, ocm.ShareState_SHARE_STATE_ACCEPTED)
 				return u != nil, err
 			},
 			done: stateIs(model.OcmShareStateAccepted),
@@ -290,20 +295,20 @@ func TestUnacknowledgedCommitsObserveTheExactProjection(t *testing.T) {
 	for _, o := range ops {
 		t.Run(o.name, func(t *testing.T) {
 			forEachDialectConfig(t, func(t *testing.T, cfg map[string]any) {
-				run := func(t *testing.T, m *mgr, rs *ocm.ReceivedShare, remote string, gen uint64) (bool, error, string) {
+				run := func(t *testing.T, m *mgr, rs *ocm.ReceivedShare, remote string, attempt share.TransferAttempt) (bool, error, string) {
 					var logs bytes.Buffer
 					logger := zerolog.New(&logs)
 					ctx := appctx.WithLogger(context.Background(), &logger)
-					got, err := o.run(ctx, m, rs, remote, gen)
+					got, err := o.run(ctx, m, rs, remote, attempt)
 					return got, err, logs.String()
 				}
 				t.Run("acknowledged", func(t *testing.T) {
 					m := openOCMManager(t, cfg)
 					remote := "ack-" + strings.ReplaceAll(o.name, " ", "-")
-					rs, gen := o.setup(t, m, remote)
+					rs, attempt := o.setup(t, m, remote)
 					p := &commitFault{}
 					withCommitFault(t, m, p)
-					got, err, _ := run(t, m, rs, remote, gen)
+					got, err, _ := run(t, m, rs, remote, attempt)
 					if begins := p.begins.Load(); begins != 1 {
 						t.Fatalf("acknowledged mutation began %d transactions, want 1", begins)
 					}
@@ -321,20 +326,24 @@ func TestUnacknowledgedCommitsObserveTheExactProjection(t *testing.T) {
 					t.Run(tc.name, func(t *testing.T) {
 						m := openOCMManager(t, cfg)
 						remote := strings.ReplaceAll(o.name+"-"+tc.name, " ", "-")
-						rs, gen := o.setup(t, m, remote)
+						rs, attempt := o.setup(t, m, remote)
 						p := &commitFault{apply: tc.apply, failRead: tc.failRead}
 						if tc.change != nil {
 							p.between = func() { tc.change(t, o, other(t, cfg), remote) }
 						}
 						withCommitFault(t, m, p)
 						p.armed.Store(true)
-						got, err, logs := run(t, m, rs, remote, gen)
+						got, err, logs := run(t, m, rs, remote, attempt)
 						var unknown *share.CommitUnknownError
 						if got || !errors.As(err, &unknown) || !errors.Is(err, share.ErrCommitUnknown) || unknown.Observed != tc.observed {
 							t.Fatalf("receipt=%t err=%v", got, err)
 						}
-						if p.commits.Load() != 1 || p.writes.Load() != 0 {
-							t.Fatalf("after an unacknowledged commit: commits %d, writes %d", p.commits.Load(), p.writes.Load())
+						wantWrites := int32(0)
+						if o.release {
+							wantWrites = 1
+						}
+						if p.commits.Load() != 1 || p.writes.Load() != wantWrites {
+							t.Fatalf("after an unacknowledged commit: commits %d, writes %d, want 1 and %d", p.commits.Load(), p.writes.Load(), wantWrites)
 						}
 						if p.reads.Load() == 0 {
 							t.Fatal("no reconciliation read")
@@ -359,10 +368,129 @@ func TestUnacknowledgedCommitsObserveTheExactProjection(t *testing.T) {
 							t.Fatalf("log holds share data: %s", logs)
 						}
 						p.failRead = false
-						if o.done(t, other(t, cfg), remote) != tc.durable {
-							t.Fatalf("durable change %t, want %t", !tc.durable, tc.durable)
+						// A start whose own commit applied is released; a competing one is not.
+						durable := tc.durable && !(o.release && tc.apply)
+						if o.done(t, other(t, cfg), remote) != durable {
+							t.Fatalf("durable change %t, want %t", !durable, durable)
 						}
 					})
+				}
+			})
+		})
+	}
+}
+
+// A start without a commit acknowledgment returns no receipt, so no transfer
+// runs for it. Only a reservation that still holds its own attempt is released.
+func TestUnacknowledgedStartReleasesOnlyItsOwnReservation(t *testing.T) {
+	marie := recipient("marie")
+	foreign := "foreign-attempt"
+	for _, tc := range []struct {
+		name        string
+		apply       bool
+		between     func(t *testing.T, db *gorm.DB, id uint, cancel context.CancelFunc)
+		failRelease bool
+		observed    share.CommitObservation
+		released    bool
+		attempt     *string // the attempt a held reservation keeps, if not its own
+		alias       string
+		prior       model.OcmShareState
+	}{
+		{name: "applied", apply: true, observed: share.CommitObservedRequested, released: true, prior: model.OcmShareStateRejected},
+		{name: "applied then unrelated field changed", apply: true, between: func(t *testing.T, db *gorm.DB, id uint, _ context.CancelFunc) {
+			setRow(t, db, id, map[string]any{"alias": "kept"})
+		}, observed: share.CommitObservedOther, released: true, alias: "kept"},
+		{name: "applied then caller canceled", apply: true, between: func(_ *testing.T, _ *gorm.DB, _ uint, cancel context.CancelFunc) {
+			cancel()
+		}, observed: share.CommitObservedRequested, released: true},
+		{name: "applied then no attempt", apply: true, between: func(t *testing.T, db *gorm.DB, id uint, _ context.CancelFunc) {
+			if err := db.Model(&model.OcmReceivedShare{}).Where("id = ?", id).Update("transfer_attempt", nil).Error; err != nil {
+				t.Fatal(err)
+			}
+		}, observed: share.CommitObservedOther},
+		{name: "competing start with the same generation", between: func(t *testing.T, db *gorm.DB, id uint, _ context.CancelFunc) {
+			setRow(t, db, id, map[string]any{"state": model.OcmShareStateTransferring, "transfer_generation": 1, "transfer_attempt": foreign})
+		}, observed: share.CommitObservedOther, attempt: &foreign},
+		{name: "release fails", apply: true, failRelease: true, observed: share.CommitObservedRequested},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			forEachDialectConfig(t, func(t *testing.T, cfg map[string]any) {
+				m := openOCMManager(t, cfg)
+				remote := strings.ReplaceAll("release-"+tc.name, " ", "-")
+				rs := mustStore(t, m, grantShare(marie, "a.example.org", remote, file))
+				id := rowOf(t, m.db, remote)
+				if tc.prior != model.OcmShareStatePending {
+					setRow(t, m.db, id, map[string]any{"state": tc.prior})
+				}
+				var before model.OcmReceivedShare
+				if err := m.db.Where("id = ?", id).Take(&before).Error; err != nil {
+					t.Fatal(err)
+				}
+				var logs bytes.Buffer
+				logger := zerolog.New(&logs)
+				ctx, cancel := context.WithCancel(appctx.WithLogger(context.Background(), &logger))
+				defer cancel()
+				p := &commitFault{apply: tc.apply}
+				if tc.between != nil {
+					p.between = func() { tc.between(t, other(t, cfg), id, cancel) }
+				}
+				withCommitFault(t, m, p)
+				if tc.failRelease {
+					if err := m.db.Callback().Update().Before("gorm:update").Register("test:fail-release", func(tx *gorm.DB) {
+						if p.faulted.Load() {
+							_ = tx.AddError(errors.New("release write failed"))
+						}
+					}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				p.armed.Store(true)
+				got, err := m.StartReceivedShareTransfer(ctx, marie, &ocm.ReceivedShare{Id: rs.Id}, stateMask())
+				var unknown *share.CommitUnknownError
+				if got != nil || !errors.As(err, &unknown) || !errors.Is(err, share.ErrCommitUnknown) || unknown.Observed != tc.observed {
+					t.Fatalf("receipt %v, error %v, want commit unknown (%s)", got, err, tc.observed)
+				}
+				// One start commit, never repeated, and at most one release statement.
+				wantWrites := int32(1)
+				if tc.failRelease {
+					if !strings.Contains(logs.String(), `"error":"release write failed"`) {
+						t.Error("release warning lacks the write error")
+					}
+					wantWrites = 0
+				}
+				if p.commits.Load() != 1 || p.writes.Load() != wantWrites {
+					t.Fatalf("commits %d, writes %d, want 1 and %d", p.commits.Load(), p.writes.Load(), wantWrites)
+				}
+
+				var row model.OcmReceivedShare
+				if err := other(t, cfg).Where("id = ?", id).Take(&row).Error; err != nil {
+					t.Fatal(err)
+				}
+				if row.TransferGeneration != 1 || row.Alias != tc.alias {
+					t.Fatalf("generation %d, alias %q, want 1 and %q", row.TransferGeneration, row.Alias, tc.alias)
+				}
+				if tc.released {
+					if row.State != before.State || row.State != tc.prior || row.TransferAttempt != nil {
+						t.Fatalf("released row state %v attempt %v, want %v and none", row.State, row.TransferAttempt, before.State)
+					}
+					next, err := m.StartReceivedShareTransfer(context.Background(), marie, &ocm.ReceivedShare{Id: rs.Id}, stateMask())
+					if err != nil || next.Generation != 2 {
+						t.Fatalf("next start %v %v, want generation 2", next, err)
+					}
+					return
+				}
+				switch {
+				case row.State != model.OcmShareStateTransferring:
+					t.Fatalf("held row state %v", row.State)
+				case tc.attempt != nil && (row.TransferAttempt == nil || *row.TransferAttempt != *tc.attempt):
+					t.Fatalf("held row attempt %v, want %s", row.TransferAttempt, *tc.attempt)
+				case tc.attempt == nil && tc.failRelease && row.TransferAttempt == nil:
+					t.Fatal("held row lost its own attempt")
+				case tc.attempt == nil && !tc.failRelease && row.TransferAttempt != nil:
+					t.Fatalf("tokenless held row has attempt %s", *row.TransferAttempt)
+				}
+				if _, err := m.StartReceivedShareTransfer(context.Background(), marie, &ocm.ReceivedShare{Id: rs.Id}, stateMask()); !errors.Is(err, share.ErrTransferInProgress) {
+					t.Fatalf("held reservation admitted another start: %v", err)
 				}
 			})
 		})
@@ -404,13 +532,13 @@ func TestUnacknowledgedNoOpCompletionIsNotACompletion(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := m.CompleteReceivedShareTransfer(context.Background(), marie, rs.Id, start.Generation, ocm.ShareState_SHARE_STATE_ACCEPTED); err != nil {
+		if _, err := m.CompleteReceivedShareTransfer(context.Background(), marie, rs.Id, start.TransferAttempt, ocm.ShareState_SHARE_STATE_ACCEPTED); err != nil {
 			t.Fatal(err)
 		}
 		p := &commitFault{apply: true}
 		withCommitFault(t, m, p)
 		p.armed.Store(true)
-		u, err := m.CompleteReceivedShareTransfer(context.Background(), marie, rs.Id, start.Generation, ocm.ShareState_SHARE_STATE_ACCEPTED)
+		u, err := m.CompleteReceivedShareTransfer(context.Background(), marie, rs.Id, start.TransferAttempt, ocm.ShareState_SHARE_STATE_ACCEPTED)
 		var unknown *share.CommitUnknownError
 		if u != nil || !errors.As(err, &unknown) || unknown.Observed != share.CommitObservedPrevious {
 			t.Fatalf("%v %v", u, err)

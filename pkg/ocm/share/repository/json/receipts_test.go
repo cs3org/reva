@@ -152,11 +152,11 @@ func TestJSONStateNoticeReconcilesAcknowledgedState(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				stale, err := m.CompleteReceivedShareTransfer(share.WithStateNotice(ctx), user, rs.Id, start.Generation-1, accepted)
+				stale, err := m.CompleteReceivedShareTransfer(share.WithStateNotice(ctx), user, rs.Id, share.TransferAttempt{Generation: start.Generation - 1}, accepted)
 				if err != nil || stale.StateChanged() || stale.ClaimStateNotice != nil {
 					t.Fatalf("stale completion = %v, err = %v", stale, err)
 				}
-				failed, err := m.CompleteReceivedShareTransfer(ctx, user, rs.Id, start.Generation, declined)
+				failed, err := m.CompleteReceivedShareTransfer(ctx, user, rs.Id, start.TransferAttempt, declined)
 				if err != nil || !failed.StateChanged() || failed.ClaimStateNotice != nil {
 					t.Fatalf("failed completion = %v, err = %v", failed, err)
 				}
@@ -164,7 +164,7 @@ func TestJSONStateNoticeReconcilesAcknowledgedState(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				completed, err := m.CompleteReceivedShareTransfer(share.WithStateNotice(ctx), user, rs.Id, start.Generation, accepted)
+				completed, err := m.CompleteReceivedShareTransfer(share.WithStateNotice(ctx), user, rs.Id, start.TransferAttempt, accepted)
 				if err != nil || completed.ClaimStateNotice == nil {
 					t.Fatalf("successful completion = %v, err = %v", completed, err)
 				}
@@ -509,7 +509,7 @@ func TestJSONTransferAttemptsPersistAcrossReload(t *testing.T) {
 	}
 	checkIgnored := func(generation uint64, requested, want ocm.ShareState, wantGeneration uint64) {
 		t.Helper()
-		u, err := reopened.CompleteReceivedShareTransfer(ctx, user, rs.Id, generation, requested)
+		u, err := reopened.CompleteReceivedShareTransfer(ctx, user, rs.Id, share.TransferAttempt{Generation: generation}, requested)
 		if err != nil || u == nil || u.Before == nil || u.After == nil || u.StateChanged() ||
 			u.After.GetState() != want || !proto.Equal(u.Before, u.After) ||
 			!proto.Equal(u.After.GetId(), rs.Id) || !proto.Equal(u.After.GetGrantee(), rs.Grantee) ||
@@ -521,7 +521,7 @@ func TestJSONTransferAttemptsPersistAcrossReload(t *testing.T) {
 		}
 	}
 	checkIgnored(2, ocm.ShareState_SHARE_STATE_ACCEPTED, ocm.ShareState_SHARE_STATE_TRANSFERRING, 1)
-	u, err := reopened.CompleteReceivedShareTransfer(ctx, user, rs.Id, 1, ocm.ShareState_SHARE_STATE_ACCEPTED)
+	u, err := reopened.CompleteReceivedShareTransfer(ctx, user, rs.Id, share.TransferAttempt{Generation: 1}, ocm.ShareState_SHARE_STATE_ACCEPTED)
 	if err != nil || !u.StateChanged() || u.After.State != ocm.ShareState_SHARE_STATE_ACCEPTED {
 		t.Fatalf("complete: %v %v", u, err)
 	}

@@ -36,6 +36,7 @@ import (
 	"github.com/cs3org/reva/v3/pkg/ocm/share"
 	model "github.com/cs3org/reva/v3/pkg/share/manager/sql/model"
 	"github.com/cs3org/reva/v3/pkg/utils/cfg"
+	"github.com/google/uuid"
 	"github.com/pkg/errors"
 	"google.golang.org/genproto/protobuf/field_mask"
 	"google.golang.org/protobuf/proto"
@@ -731,8 +732,7 @@ func nextTransferGeneration(current uint64) (uint64, error) {
 }
 
 // UpdateReceivedShare applies the masked fields in one transaction and
-// returns the values read before and after. A state change invalidates the
-// running transfer attempt, if any.
+// returns the values read before and after.
 func (m *mgr) UpdateReceivedShare(ctx context.Context, user *userpb.User, s *ocm.ReceivedShare, fieldMask *field_mask.FieldMask) (*share.ReceivedShareUpdate, error) {
 	updates, err := m.translateUpdateFieldMask(s, fieldMask)
 	if err != nil {
@@ -745,6 +745,11 @@ func (m *mgr) UpdateReceivedShare(ctx context.Context, user *userpb.User, s *ocm
 		row, before, err := lockReceived(tx, user, s.Id)
 		if err != nil {
 			return err
+		}
+		if state, ok := updates["state"]; ok && state != row.State {
+			if state == model.OcmShareStateTransferring {
+				return errtypes.BadRequest("cannot set transferring state directly")
+			}
 		}
 		previous, err := readReceivedProjection(tx, row.ID)
 		if err != nil {
@@ -813,6 +818,8 @@ func (m *mgr) StartReceivedShareTransfer(ctx context.Context, user *userpb.User,
 	}
 	var receipt share.TransferStart
 	var check commitCheck
+	attemptID := uuid.NewString()
+	var prior model.OcmShareState
 	err = m.transact(ctx, "start_transfer", func(tx *gorm.DB) error {
 		check = commitCheck{}
 		row, _, err := lockReceived(tx, user, s.Id)
@@ -833,9 +840,11 @@ func (m *mgr) StartReceivedShareTransfer(ctx context.Context, user *userpb.User,
 		if err != nil {
 			return err
 		}
+		prior = row.State
 		attempt := maps.Clone(updates)
 		attempt["mtime"] = max(row.Mtime, uint64(time.Now().Unix()))
 		attempt["transfer_generation"] = gen
+		attempt["transfer_attempt"] = attemptID
 		if err := tx.Model(&model.OcmReceivedShare{}).Where("id = ?", row.ID).Updates(attempt).Error; err != nil {
 			return err
 		}
@@ -849,18 +858,41 @@ func (m *mgr) StartReceivedShareTransfer(ctx context.Context, user *userpb.User,
 		if err != nil {
 			return err
 		}
-		receipt = share.TransferStart{Share: after, Generation: gen}
+		receipt = share.TransferStart{Share: after, TransferAttempt: share.TransferAttempt{Generation: gen, AttemptID: attemptID}}
 		return nil
 	}, &check)
+	var unknown *share.CommitUnknownError
+	if errors.As(err, &unknown) {
+		m.releaseUnstartedTransfer(ctx, user, check.shareID, check.generation, attemptID, prior)
+	}
 	if err != nil {
 		return nil, err
 	}
 	return &receipt, nil
 }
 
-// CompleteReceivedShareTransfer writes the final state and mtime only, and
-// only while the same attempt is still running.
-func (m *mgr) CompleteReceivedShareTransfer(ctx context.Context, user *userpb.User, id *ocm.ShareId, generation uint64, state ocm.ShareState) (*share.ReceivedShareUpdate, error) {
+// The start returned no receipt, so this attempt never reached the copy driver.
+func (m *mgr) releaseUnstartedTransfer(ctx context.Context, user *userpb.User, id uint, gen uint64, attemptID string, prior model.OcmShareState) {
+	if id == 0 || gen == 0 {
+		return
+	}
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), recoveryTimeout)
+	defer cancel()
+	res := m.db.WithContext(rctx).Model(&model.OcmReceivedShare{}).
+		Where("id = ? AND share_with = ? AND state = ? AND transfer_generation = ? AND transfer_attempt = ?",
+			id, user.Id.OpaqueId, model.OcmShareStateTransferring, gen, attemptID).
+		UpdateColumns(map[string]any{"state": prior, "transfer_attempt": nil})
+	e := appctx.GetLogger(ctx).Warn().Uint("share_id", id).Uint64("transfer_generation", gen)
+	if res.Error != nil {
+		e.Err(res.Error).Msg("could not confirm transfer reservation release")
+		return
+	}
+	e.Int64("released", res.RowsAffected).Msg("unacknowledged transfer start checked for release")
+}
+
+// CompleteReceivedShareTransfer writes the final state and mtime and clears
+// the attempt ID, only while the same attempt is still running.
+func (m *mgr) CompleteReceivedShareTransfer(ctx context.Context, user *userpb.User, id *ocm.ShareId, attempt share.TransferAttempt, state ocm.ShareState) (*share.ReceivedShareUpdate, error) {
 	shareID, err := strconv.Atoi(id.GetOpaqueId())
 	if err != nil {
 		return nil, errtypes.BadRequest("invalid share ID")
@@ -879,13 +911,22 @@ func (m *mgr) CompleteReceivedShareTransfer(ctx context.Context, user *userpb.Us
 		}
 		// A refused or no-op completion expects no change.
 		check = receivedCheck(row, nil, previous)
-		check.generation = generation
+		check.generation = attempt.Generation
+		// Compare bytes under the row lock as well as in the write. A
+		// case-insensitive SQL collation must not equate distinct attempts.
+		if attempt.Generation == 0 || row.TransferGeneration != attempt.Generation || row.State != model.OcmShareStateTransferring ||
+			attempt.AttemptID == "" || row.TransferAttempt == nil ||
+			*row.TransferAttempt != attempt.AttemptID {
+			receipt = share.ReceivedShareUpdate{Before: current, After: current}
+			return nil
+		}
 		result := tx.Model(&model.OcmReceivedShare{}).
-			Where("id = ? AND share_with = ? AND state = ? AND transfer_generation = ?",
-				shareID, user.Id.OpaqueId, model.OcmShareStateTransferring, generation).
+			Where("id = ? AND share_with = ? AND state = ? AND transfer_generation = ? AND transfer_attempt = ?",
+				shareID, user.Id.OpaqueId, model.OcmShareStateTransferring, attempt.Generation, attempt.AttemptID).
 			Updates(map[string]any{
-				"state": convertFromCS3OCMShareState(state),
-				"mtime": max(row.Mtime, uint64(time.Now().Unix())),
+				"state":            convertFromCS3OCMShareState(state),
+				"mtime":            max(row.Mtime, uint64(time.Now().Unix())),
+				"transfer_attempt": nil,
 			})
 		if result.Error != nil {
 			return result.Error
@@ -907,6 +948,13 @@ func (m *mgr) CompleteReceivedShareTransfer(ctx context.Context, user *userpb.Us
 		return nil
 	}, &check)
 	if err != nil {
+		var unknown *share.CommitUnknownError
+		if errors.As(err, &unknown) && unknown.Observed == share.CommitObservedUnread && check.observe != nil {
+			// Keep the exact projections for read-only reconciliation after an outage.
+			unknown.Recheck = func(ctx context.Context) (share.CommitObservation, error) {
+				return check.observe(m.db.WithContext(ctx))
+			}
+		}
 		return nil, err
 	}
 	return &receipt, nil

@@ -424,7 +424,7 @@ func TestWithdrawalRefusesRunningEmbeddedCopy(t *testing.T) {
 				}
 				assertProjectionCount(t, m, pending.Id.OpaqueId, 1)
 				assertProjectionCount(t, m, copying.Id.OpaqueId, 1)
-				done, err := m.CompleteReceivedShareTransfer(t.Context(), bob, copying.Id, start.Generation, ocm.ShareState_SHARE_STATE_ACCEPTED)
+				done, err := m.CompleteReceivedShareTransfer(t.Context(), bob, copying.Id, start.TransferAttempt, ocm.ShareState_SHARE_STATE_ACCEPTED)
 				if err != nil || !done.StateChanged() {
 					t.Fatalf("completion after refused withdrawal: %v", err)
 				}
@@ -494,7 +494,7 @@ func TestActiveGrantDeletionSerializesLifecycle(t *testing.T) {
 			t.Fatal(err)
 		}
 		// Finish the transfer so withdrawal can race a stale completion.
-		if done, err := writer.CompleteReceivedShareTransfer(ctx, alice, rs.Id, start.Generation, ocm.ShareState_SHARE_STATE_ACCEPTED); err != nil || !done.StateChanged() {
+		if done, err := writer.CompleteReceivedShareTransfer(ctx, alice, rs.Id, start.TransferAttempt, ocm.ShareState_SHARE_STATE_ACCEPTED); err != nil || !done.StateChanged() {
 			t.Fatalf("completion before withdrawal: %v, %v", done, err)
 		}
 		locked, release := make(chan struct{}), make(chan struct{})
@@ -559,7 +559,7 @@ func TestActiveGrantDeletionSerializesLifecycle(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		completed, err := writer.CompleteReceivedShareTransfer(ctx, alice, rs.Id, start.Generation, ocm.ShareState_SHARE_STATE_ACCEPTED)
+		completed, err := writer.CompleteReceivedShareTransfer(ctx, alice, rs.Id, start.TransferAttempt, ocm.ShareState_SHARE_STATE_ACCEPTED)
 		if conflicts != 1 || completed != nil || !errors.Is(err, share.ErrShareNotFound) {
 			t.Fatalf("completion after %d lock conflicts = %v, %v", conflicts, completed, err)
 		}
