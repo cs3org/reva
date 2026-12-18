@@ -861,10 +861,78 @@
   "reason": "notification type not implemented"
  },
  {
-  "id": "server-missing-url",
-  "purpose": "Federation membership requires url",
+  "id": "server-added-current",
+  "purpose": "Current federation membership validates the directory identifier without requiring a URL",
   "body": {
    "notificationType": "OCM_SERVER_ADDED",
+   "senderDomain": "a.example.org",
+   "resourceType": "federation",
+   "notification": {
+    "federation": {
+     "federationId": "a-1"
+    }
+   }
+  },
+  "handlerCalls": 0,
+  "class": "unsupported",
+  "reason": "notification type not implemented"
+ },
+ {
+  "id": "server-left-current",
+  "purpose": "Current federation membership validates the directory identifier without requiring a URL",
+  "body": {
+   "notificationType": "OCM_SERVER_LEFT",
+   "senderDomain": "a.example.org",
+   "resourceType": "federation",
+   "notification": {
+    "federation": {
+     "federationId": "a-1"
+    }
+   }
+  },
+  "handlerCalls": 0,
+  "class": "unsupported",
+  "reason": "notification type not implemented"
+ },
+ {
+  "id": "server-added-invalid-id",
+  "purpose": "Current federation membership validates the directory identifier without requiring a URL",
+  "body": {
+   "notificationType": "OCM_SERVER_ADDED",
+   "senderDomain": "a.example.org",
+   "resourceType": "federation",
+   "notification": {
+    "federation": {
+     "federationId": "A"
+    }
+   }
+  },
+  "handlerCalls": 0,
+  "class": "malformed",
+  "reason": "invalid notification.federation.federationId"
+ },
+ {
+  "id": "server-left-invalid-id",
+  "purpose": "Current federation membership validates the directory identifier without requiring a URL",
+  "body": {
+   "notificationType": "OCM_SERVER_LEFT",
+   "senderDomain": "a.example.org",
+   "resourceType": "federation",
+   "notification": {
+    "federation": {
+     "federationId": "a.b"
+    }
+   }
+  },
+  "handlerCalls": 0,
+  "class": "malformed",
+  "reason": "invalid notification.federation.federationId"
+ },
+ {
+  "id": "server-missing-url",
+  "purpose": "Legacy REMOVED requires a URL",
+  "body": {
+   "notificationType": "OCM_SERVER_REMOVED",
    "senderDomain": "a.example.org",
    "resourceType": "federation",
    "notification": {
