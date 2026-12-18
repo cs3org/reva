@@ -38,6 +38,7 @@ import (
 	sqlmgr "github.com/cs3org/reva/v3/pkg/share/manager/sql"
 	"github.com/rs/zerolog"
 	"google.golang.org/grpc"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/fieldmaskpb"
 )
 
@@ -93,25 +94,27 @@ func TestMalformedSenderNeverReachesTheRepository(t *testing.T) {
 	}
 	repo := &countingRepo{Repository: inner}
 	s := &service{repo: repo}
-	for _, sender := range []*userpb.UserId{
-		nil,
-		{OpaqueId: "", Idp: "a.example.org"},
-		{OpaqueId: "alice", Idp: ""},
-		{OpaqueId: "alice", Idp: "evil.example@a.example.org"},
-		{OpaqueId: "alice", Idp: "https://a.example.org"},
-		{OpaqueId: "alice", Idp: "a.example.org:x8443"},
+	for _, tc := range []struct {
+		sender *userpb.UserId
+	}{
+		{sender: nil},
+		{sender: &userpb.UserId{OpaqueId: "", Idp: "a.example.org"}},
+		{sender: &userpb.UserId{OpaqueId: "alice", Idp: ""}},
+		{sender: &userpb.UserId{OpaqueId: "alice", Idp: "evil.example@a.example.org"}},
+		{sender: &userpb.UserId{OpaqueId: "alice", Idp: "https://a.example.org"}},
+		{sender: &userpb.UserId{OpaqueId: "alice", Idp: "a.example.org:x8443"}},
 	} {
 		res, err := s.CreateOCMIncomingShare(ctx, &ocmincoming.CreateOCMIncomingShareRequest{
 			Name:               "doc.txt",
 			ResourceId:         "42",
 			Owner:              &userpb.UserId{OpaqueId: "alice", Idp: "a.example.org"},
-			Sender:             sender,
+			Sender:             tc.sender,
 			ShareWith:          &userpb.UserId{OpaqueId: "marie", Idp: "local.example"},
 			SharedResourceType: ocm.SharedResourceType_SHARE_RESOURCE_TYPE_FILE,
 			RecipientType:      ocm.RecipientType_RECIPIENT_TYPE_USER,
 		})
 		if err != nil || res.Status.Code != rpc.Code_CODE_INVALID_ARGUMENT {
-			t.Fatalf("sender %v: %v %v", sender, res, err)
+			t.Fatalf("sender %v: %v %v", tc.sender, res, err)
 		}
 	}
 	if repo.calls != 0 {
@@ -219,7 +222,13 @@ func TestIncomingRecipientAdmission(t *testing.T) {
 		t.Fatal(err)
 	}
 	request.ShareWith = &userpb.UserId{OpaqueId: "marie"}
-	if res, err := (&service{repo: jsonRepo, conf: config{AllowVerifiedEmptyRecipientIdp: true}}).CreateOCMIncomingShare(ctx, request); err != nil || res.GetStatus().GetCode() != rpc.Code_CODE_OK || res.GetId() == "" {
+	jsonService := &service{repo: jsonRepo, conf: config{AllowVerifiedEmptyRecipientIdp: true}}
+	t.Cleanup(func() {
+		if err := jsonService.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	if res, err := jsonService.CreateOCMIncomingShare(ctx, request); err != nil || res.GetStatus().GetCode() != rpc.Code_CODE_OK || res.GetId() == "" {
 		t.Fatalf("ordinary JSON admission: %v, %v", res, err)
 	}
 }
@@ -258,9 +267,10 @@ func TestBlankSQLRecipientRequiresLocalProof(t *testing.T) {
 	*directory = recipientDirectory{}
 	revaservice.SetGlobal(directory)
 	id := &userpb.UserId{OpaqueId: "private-local-recipient", Type: userpb.UserType_USER_TYPE_PRIMARY}
-	sender := &userpb.UserId{OpaqueId: "alice", Idp: "a.example.org"}
+	sender := &userpb.UserId{OpaqueId: "opaque@kept ", Idp: "A.Example.org:8443", Type: userpb.UserType_USER_TYPE_FEDERATED, TenantId: "source"}
+	owner := &userpb.UserId{OpaqueId: "Owner@Other ", Idp: "Owner.Example.net"}
 	req := &ocmincoming.CreateOCMIncomingShareRequest{
-		Name: "doc.txt", ResourceId: "42", Owner: sender, Sender: sender, ShareWith: id,
+		Name: "doc.txt", ResourceId: "42", Owner: owner, Sender: sender, ShareWith: id,
 		SharedResourceType: ocm.SharedResourceType_SHARE_RESOURCE_TYPE_FILE,
 		RecipientType:      ocm.RecipientType_RECIPIENT_TYPE_USER,
 		Protocols: []*ocm.Protocol{share.NewWebDAVProtocol("https://a.example.org/dav/42", "fixture",
@@ -320,16 +330,20 @@ func TestBlankSQLRecipientRequiresLocalProof(t *testing.T) {
 		checkRefusal(rpc.Code_CODE_FAILED_PRECONDITION)
 	}
 	requireNoIncomingRows(t, ctx, path, "refusals")
-	directory.response.User.Id = id
-	res, err := s.CreateOCMIncomingShare(ctx, req)
-	if err != nil || res.GetStatus().GetCode() != rpc.Code_CODE_OK || res.GetId() == "" {
-		t.Fatalf("verified recipient: %v, %v", res, err)
+	// Give the directory its own object so forwarding the caller's ID is detectable.
+	verified := proto.CloneOf(id)
+	directory.response.User.Id = verified
+	before := directory.calls
+	created := checkCreate(t, s, req, "a.example.org:8443", verified)
+	if directory.calls != before+1 || !proto.Equal(verified, id) {
+		t.Fatal("expected one successful lookup of the original recipient")
 	}
 	if q := directory.request; q.GetClaim() != "userid" || q.GetValue() != id.OpaqueId || !q.GetSkipFetchingUserGroups() {
 		t.Fatalf("unexpected directory request: %v", q)
 	}
 	list, err := repo.ListReceivedShares(ctx, &userpb.User{Id: id}, nil)
-	if err != nil || len(list) != 1 || list[0].GetId().GetOpaqueId() != res.GetId() || len(list[0].GetProtocols()) != 1 {
+	if err != nil || len(list) != 1 || list[0].GetId().GetOpaqueId() != created {
 		t.Fatalf("stored share and protocol: %v, %v", list, err)
 	}
+	checkStoredGrant(t, list[0], "a.example.org:8443", owner, verified)
 }

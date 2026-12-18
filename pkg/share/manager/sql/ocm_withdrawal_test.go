@@ -114,11 +114,12 @@ func TestActiveGrantDeletionRemovesRowsAndProtocols(t *testing.T) {
 		}
 		alice := recipient("Alice")
 		req := grantShare(alice, "peer.example:8443", "ExactID", file)
-		req.Grantee.GetUserId().Idp = "local.example"
-		req.Grantee.GetUserId().TenantId = "tenant"
-		alice.Id.Idp, alice.Id.TenantId = "local.example", "tenant"
+		alice.Id.TenantId = "tenant"
+		req.Grantee = &provider.Grantee{Type: provider.GranteeType_GRANTEE_TYPE_USER, Id: &provider.Grantee_UserId{UserId: alice.Id}}
 		rs := mustStore(t, m, req)
-		duplicateReq := grantShare(recipient("bob"), "PEER.example:8443", "ExactID", file)
+		bob := recipient("bob")
+		duplicateReq := grantShare(bob, "PEER.example:8443", "ExactID", file)
+		duplicateReq.Grantee = &provider.Grantee{Type: provider.GranteeType_GRANTEE_TYPE_USER, Id: &provider.Grantee_UserId{UserId: bob.Id}}
 		duplicateReq.Expiration = &typesv1beta1.Timestamp{Seconds: uint64(time.Now().Add(time.Hour).Unix())}
 		duplicate := mustStore(t, m, duplicateReq)
 		expiredReq := grantShare(recipient("expired"), "peer.example:8443", "ExactID", ocm.SharedResourceType_SHARE_RESOURCE_TYPE_CONTAINER)
@@ -576,11 +577,10 @@ func TestActiveGrantCommitUncertaintyReturnsNoReceipt(t *testing.T) {
 		withCommitFault(t, m, fault)
 		fault.armed.Store(true)
 		selector := withdrawal("peer.example", "42")
-		zero := model.OcmPermissions(0)
-		changed, err := m.UpdateReceivedGrantPermissions(ctx, selector, &zero)
+		permissionReceipt, err := m.ChangeReceivedWebDAVPermissions(ctx, selector, &ocm.SharePermissions{})
 		var unknown *share.CommitUnknownError
-		if changed || !errors.As(err, &unknown) || unknown.Observed != share.CommitObservedRequested {
-			t.Fatalf("unacknowledged permission update = %t, %v", changed, err)
+		if permissionReceipt != nil || !errors.As(err, &unknown) || unknown.Observed != share.CommitObservedRequested || fault.commits.Load() != 1 {
+			t.Fatalf("unacknowledged permission update = %v, %v", permissionReceipt, err)
 		}
 
 		deleter := openOCMManager(t, cfg)
