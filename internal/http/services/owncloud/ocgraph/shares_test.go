@@ -19,6 +19,7 @@
 package ocgraph
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -29,10 +30,15 @@ import (
 
 	gateway "github.com/cs3org/go-cs3apis/cs3/gateway/v1beta1"
 	userpb "github.com/cs3org/go-cs3apis/cs3/identity/user/v1beta1"
+	ocmprovider "github.com/cs3org/go-cs3apis/cs3/ocm/provider/v1beta1"
+	rpc "github.com/cs3org/go-cs3apis/cs3/rpc/v1beta1"
 	collaboration "github.com/cs3org/go-cs3apis/cs3/sharing/collaboration/v1beta1"
 	link "github.com/cs3org/go-cs3apis/cs3/sharing/link/v1beta1"
 	provider "github.com/cs3org/go-cs3apis/cs3/storage/provider/v1beta1"
 	types "github.com/cs3org/go-cs3apis/cs3/types/v1beta1"
+	mockgateway "github.com/cs3org/go-cs3apis/mocks/github.com/cs3org/go-cs3apis/cs3/gateway/v1beta1"
+	"github.com/rs/zerolog"
+	"github.com/stretchr/testify/mock"
 
 	"github.com/cs3org/reva/v3/pkg/appctx"
 	"github.com/cs3org/reva/v3/pkg/permissions"
@@ -43,6 +49,26 @@ type labeledItemsBody struct {
 		Name   string    `json:"name"`
 		Labels *[]string `json:"@libre.graph.me.labels"`
 	} `json:"value"`
+}
+
+func TestCreateOCMShareLogsProviderError(t *testing.T) {
+	var logs bytes.Buffer
+	logger := zerolog.New(&logs)
+	ctx := appctx.WithLogger(t.Context(), &logger)
+	gw := mockgateway.NewMockGatewayAPIClient(t)
+	gw.On("GetInfoByDomain", mock.Anything, mock.Anything).Return(&ocmprovider.GetInfoByDomainResponse{
+		Status: &rpc.Status{Code: rpc.Code_CODE_INTERNAL, Message: "private discovery details"},
+	}, nil).Once()
+	gw.On("GetInfoByDomain", mock.Anything, mock.Anything).Return(nil, errors.New("connection failed")).Once()
+	for range 2 {
+		_, err := (&svc{}).createOCMShare(ctx, gw, nil, &userpb.UserId{Idp: "peer.example"}, "")
+		if err == nil || err.Error() != "error sending a grpc GetInfoByDomain request" {
+			t.Fatalf("unexpected provider error: %v", err)
+		}
+	}
+	if !bytes.Contains(logs.Bytes(), []byte(`"error":"private discovery details"`)) {
+		t.Errorf("missing provider message in log: %s", logs.String())
+	}
 }
 
 func TestSharedWithMeReportsLabels(t *testing.T) {

@@ -104,7 +104,7 @@ func (s *service) GetInfoByDomain(ctx context.Context, req *ocmprovider.GetInfoB
 	domainInfo, err := s.pa.GetInfoByDomain(ctx, req.Domain)
 	if err != nil {
 		return &ocmprovider.GetInfoByDomainResponse{
-			Status: status.NewStatusFromErrType(ctx, "error getting provider info", err),
+			Status: status.NewRedactedStatusFromErrType(ctx, "error getting provider info", err),
 		}, nil
 	}
 
