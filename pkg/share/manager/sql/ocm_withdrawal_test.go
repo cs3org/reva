@@ -21,6 +21,7 @@ package sql
 import (
 	"context"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -35,6 +36,7 @@ import (
 	"github.com/cs3org/reva/v3/pkg/permissions"
 	model "github.com/cs3org/reva/v3/pkg/share/manager/sql/model"
 	"github.com/go-sql-driver/mysql"
+	"google.golang.org/protobuf/proto"
 	"gorm.io/gorm"
 )
 
@@ -161,6 +163,20 @@ func TestActiveGrantDeletionRemovesRowsAndProtocols(t *testing.T) {
 			receipt, err := m.WithdrawReceivedGrant(ctx, selector)
 			if err != nil || receipt == nil || receipt.Changed != (i == 0) {
 				t.Fatalf("withdraw attempt %d = %v, %v", i, receipt, err)
+			}
+			if i != 0 {
+				if len(receipt.Recipients) != 0 {
+					t.Fatalf("unchanged withdrawal returned recipients: %v", receipt.Recipients)
+				}
+				continue
+			}
+			if len(receipt.Recipients) != 2 {
+				t.Fatalf("withdrawal recipients = %v, want the two stored identities", receipt.Recipients)
+			}
+			for _, user := range []*userpb.User{alice, bob} {
+				if !slices.ContainsFunc(receipt.Recipients, func(id *userpb.UserId) bool { return proto.Equal(id, user.Id) }) {
+					t.Fatalf("withdrawal did not include stored recipient %v", user.Id)
+				}
 			}
 		}
 		for _, gone := range []*ocm.ReceivedShare{rs, duplicate} {

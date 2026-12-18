@@ -56,6 +56,7 @@ import (
 	"github.com/cs3org/reva/v3/internal/http/services/opencloudmesh/ocmd"
 	"github.com/cs3org/reva/v3/internal/http/services/reqres"
 	"github.com/cs3org/reva/v3/internal/http/services/wellknown"
+	"github.com/cs3org/reva/v3/pkg/notifications/backends"
 	"github.com/cs3org/reva/v3/pkg/ocm/httpsig"
 	_ "github.com/cs3org/reva/v3/pkg/ocm/provider/authorizer/json"
 	"github.com/cs3org/reva/v3/pkg/ocm/share"
@@ -153,6 +154,11 @@ func serve(t *testing.T, svc rgrpc.Service) string {
 
 func newEnv(t *testing.T, driver string) *env {
 	t.Helper()
+	return newEnvWithEvents(t, driver, nil, nil)
+}
+
+func newEnvWithEvents(t *testing.T, driver string, queue *backends.NATSConfig, localUser *userpb.User) *env {
+	t.Helper()
 	ctx := context.Background()
 	persistence := filepath.Join(t.TempDir(), "ocm."+driver)
 	cfg := map[string]any{"db_engine": "sqlite", "db_name": persistence}
@@ -176,12 +182,20 @@ func newEnv(t *testing.T, driver string) *env {
 	t.Cleanup(func() { require.NoError(t, authorizer.Close()) })
 	drivers := map[string]any{driver: cfg}
 	incomingConfig := map[string]any{"driver": driver, "drivers": drivers}
+	if queue != nil {
+		incomingConfig["user_events"] = map[string]any{
+			"share_withdrawn": withdrawnEvent, "share_permissions_changed": permissionsEvent,
+		}
+	}
 	incoming, err := ocmincoming.New(ctx, incomingConfig)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { require.NoError(t, incoming.Close()) })
 	gatewayConfig := map[string]any{"token_managers": map[string]any{"jwt": map[string]any{"secret": testJWT}}}
+	if queue != nil {
+		gatewayConfig["events"] = map[string]any{"nats": map[string]any{"address": queue.Address, "namespace": queue.Namespace}}
+	}
 	gw, err := gateway.New(ctx, gatewayConfig)
 	if err != nil {
 		t.Fatal(err)
@@ -191,8 +205,10 @@ func newEnv(t *testing.T, driver string) *env {
 	reg := memory.New(nil)
 	gwAddr := serve(t, gw)
 	users := filepath.Join(t.TempDir(), "users.json")
-	localUser := recipient("alice-local")
-	localUser.Username = "alice-local"
+	if localUser == nil {
+		localUser = recipient("alice-local")
+		localUser.Username = "alice-local"
+	}
 	directory, err := json.Marshal([]*userpb.User{localUser})
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(users, directory, 0600))
