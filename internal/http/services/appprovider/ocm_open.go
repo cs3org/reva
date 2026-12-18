@@ -3,6 +3,7 @@ package appprovider
 import (
 	"maps"
 	"net/http"
+	"net/url"
 	"path"
 	"slices"
 	"strings"
@@ -22,8 +23,8 @@ const maxOCMOpenBody = 64 << 10
 
 // handleOCMOpen opens a shared resource for a remote OCM user. The remote
 // server exchanged the share secret at /ocm/token, and its user's browser posts
-// the resulting token here. The page answers with the app in a frame, or hands
-// the browser over to the app when the provider does not ask for a frame.
+// the resulting token here. A GET opens in a frame only when the provider
+// requests one and the launcher policy allows the app URL.
 func (s *svc) handleOCMOpen(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	log := appctx.GetLogger(ctx)
@@ -145,12 +146,18 @@ func (s *svc) handleOCMOpen(w http.ResponseWriter, r *http.Request) {
 	appURL := openRes.GetAppUrl()
 	post := appURL.GetMethod() == http.MethodPost
 	framed := appURL.GetTarget() == apppb.Target_TARGET_IFRAME
-	if !post && !framed {
+	action, origin, err := launcher.FormTarget(appURL.GetAppUrl())
+	if !post && (!framed || err != nil) {
+		u, parseErr := url.Parse(appURL.GetAppUrl())
+		if appURL.GetMethod() != http.MethodGet || parseErr != nil || u.Hostname() == "" ||
+			(u.Scheme != "http" && u.Scheme != "https") {
+			fail(http.StatusBadRequest, "The shared application cannot be launched.")
+			return
+		}
 		launcher.SetHeaders(w, "", "")
 		http.Redirect(w, r, appURL.GetAppUrl(), http.StatusSeeOther)
 		return
 	}
-	action, origin, err := launcher.FormTarget(appURL.GetAppUrl())
 	if err != nil {
 		log.Error().Err(err).Msg("ocm open: app URL refused")
 		fail(http.StatusBadRequest, "The shared application cannot be launched.")

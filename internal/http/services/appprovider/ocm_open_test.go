@@ -192,26 +192,62 @@ func TestHandleOCMOpenKeepsAppInFrame(t *testing.T) {
 	}
 }
 
-func TestHandleOCMOpenRefusesUnsafeFrameURL(t *testing.T) {
-	for _, method := range []string{http.MethodGet, http.MethodPost} {
-		gw := &ocmOpenGateway{perms: &provider.ResourcePermissions{Stat: true}, openRes: okOpen()}
-		gw.openRes.AppUrl.AppUrl = "http://collabora.example/edit"
-		gw.openRes.AppUrl.Method = method
-		gw.openRes.AppUrl.Target = apppb.Target_TARGET_IFRAME
-		rec := postOCMOpen(t, gw, "/app/ocm-open", url.Values{"access_token": {"exchanged.jwt.token"}})
-		if rec.Code != http.StatusBadRequest || strings.Contains(rec.Body.String(), "<iframe") {
-			t.Errorf("%s: status = %d, body %s", method, rec.Code, rec.Body)
-		}
+func TestHandleOCMOpenRefusesHTTPFramePOST(t *testing.T) {
+	gw := &ocmOpenGateway{perms: &provider.ResourcePermissions{Stat: true}, openRes: okOpen()}
+	gw.openRes.AppUrl.AppUrl = "http://collabora.example/edit"
+	gw.openRes.AppUrl.Target = apppb.Target_TARGET_IFRAME
+	rec := postOCMOpen(t, gw, "/app/ocm-open", url.Values{"access_token": {"exchanged.jwt.token"}})
+	if rec.Code != http.StatusBadRequest || strings.Contains(rec.Body.String(), "<iframe") {
+		t.Fatalf("status = %d, body %s", rec.Code, rec.Body)
 	}
 }
 
-func TestHandleOCMOpenRedirectsWithoutFrameTarget(t *testing.T) {
-	gw := &ocmOpenGateway{perms: &provider.ResourcePermissions{Stat: true}, openRes: okOpen()}
-	gw.openRes.AppUrl.Method = http.MethodGet
-	gw.openRes.AppUrl.Target = apppb.Target_TARGET_BLANK
-	rec := postOCMOpen(t, gw, "/app/ocm-open", url.Values{"access_token": {"exchanged.jwt.token"}})
-	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "https://collabora.example/edit?x=1" {
-		t.Fatalf("status = %d, location %q", rec.Code, rec.Header().Get("Location"))
+func TestHandleOCMOpenRedirectsGET(t *testing.T) {
+	for name, tt := range map[string]struct {
+		target apppb.Target
+		appURL string
+	}{
+		"without frame target": {apppb.Target_TARGET_BLANK, "https://collabora.example/edit?x=1"},
+		"HTTP frame":           {apppb.Target_TARGET_IFRAME, "http://collabora.example/edit?x=1"},
+		"IPv6 frame":           {apppb.Target_TARGET_IFRAME, "https://[2001:db8::1]:9980/edit?path=a%2Fb"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			gw := &ocmOpenGateway{perms: &provider.ResourcePermissions{Stat: true}, openRes: okOpen()}
+			gw.openRes.AppUrl = &apppb.OpenInAppURL{AppUrl: tt.appURL, Method: http.MethodGet, Target: tt.target}
+			rec := postOCMOpen(t, gw, "/app/ocm-open", url.Values{"access_token": {"exchanged.jwt.token"}})
+			if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != tt.appURL {
+				t.Fatalf("status = %d, location %q", rec.Code, rec.Header().Get("Location"))
+			}
+		})
+	}
+}
+
+func TestHandleOCMOpenRejectsInvalidRedirect(t *testing.T) {
+	for name, tt := range map[string]struct {
+		target apppb.Target
+		method string
+		appURL string
+	}{
+		"demo HTML":      {apppb.Target_TARGET_IFRAME, http.MethodGet, "<iframe src=https://demo.example/open/stor:res?view-mode=read&access-token=gateway-token />"},
+		"relative path":  {apppb.Target_TARGET_IFRAME, http.MethodGet, "/edit"},
+		"missing scheme": {apppb.Target_TARGET_IFRAME, http.MethodGet, "//app.example/edit"},
+		"missing host":   {apppb.Target_TARGET_IFRAME, http.MethodGet, "https://:9980/edit"},
+		"malformed URL":  {apppb.Target_TARGET_IFRAME, http.MethodGet, "https://[::1/edit"},
+		"other scheme":   {apppb.Target_TARGET_IFRAME, http.MethodGet, "ftp://app.example/edit"},
+		"unframed HTML":  {apppb.Target_TARGET_BLANK, http.MethodGet, "<iframe src=/edit />"},
+		"other method":   {apppb.Target_TARGET_BLANK, http.MethodPut, "https://app.example/edit"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			gw := &ocmOpenGateway{perms: &provider.ResourcePermissions{Stat: true}, openRes: okOpen()}
+			gw.openRes.AppUrl = &apppb.OpenInAppURL{AppUrl: tt.appURL, Method: tt.method, Target: tt.target}
+			rec := postOCMOpen(t, gw, "/app/ocm-open", url.Values{"access_token": {"exchanged.jwt.token"}})
+			if rec.Code != http.StatusBadRequest || rec.Header().Get("Location") != "" {
+				t.Errorf("status = %d, want 400 without Location", rec.Code)
+			}
+			if strings.Contains(rec.Body.String(), "gateway-token") {
+				t.Error("response contains the gateway token")
+			}
+		})
 	}
 }
 
