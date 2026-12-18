@@ -573,6 +573,32 @@ func TestAuthenticateRejectsMalformedAccessMethods(t *testing.T) {
 	}
 }
 
+func TestAuthenticateRefusesShareWithoutValidMethods(t *testing.T) {
+	for name, methods := range map[string][]*ocm.AccessMethod{
+		"no methods": nil,
+		"malformed second method": {
+			{Term: &ocm.AccessMethod_WebdavOptions{WebdavOptions: &ocm.WebDAVAccessMethod{Permissions: permissions.NewViewerRole().CS3ResourcePermissions()}}},
+			{Term: &ocm.AccessMethod_WebappOptions{WebappOptions: &ocm.WebappAccessMethod{}}},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := validShare("share-abc")
+			s.AccessMethods = methods
+			fake := stampOK(s)
+			user, scopes, err := authenticate(context.Background(), "")
+			if user != nil || scopes != nil {
+				t.Errorf("rights check: a share without valid access methods must not give a user (%t) or scopes (%d)", user != nil, len(scopes))
+			}
+			if _, ok := err.(errtypes.InvalidCredentials); !ok {
+				t.Errorf("rights check: got error %T, want InvalidCredentials", err)
+			}
+			if _, accepted := fake.counts(); accepted != 0 {
+				t.Errorf("rights check: got %d accepted user lookups, want none", accepted)
+			}
+		})
+	}
+}
+
 func TestAuthenticateMustExchangeTokenShare(t *testing.T) {
 	s := validShare("share-abc")
 	s.AccessMethods = []*ocm.AccessMethod{

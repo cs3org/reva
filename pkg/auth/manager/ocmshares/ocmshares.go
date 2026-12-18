@@ -95,25 +95,6 @@ func granteeUserID(grantee *provider.Grantee) *userpb.UserId {
 	return nil
 }
 
-// validateAccessMethod rejects structurally malformed access methods before
-// GetRole reads their permissions.
-func validateAccessMethod(am *ocm.AccessMethod) error {
-	if am == nil || am.Term == nil {
-		return errtypes.InvalidCredentials("malformed ocm share access method")
-	}
-	switch term := am.Term.(type) {
-	case *ocm.AccessMethod_WebdavOptions:
-		if term == nil || term.WebdavOptions == nil || term.WebdavOptions.Permissions == nil {
-			return errtypes.InvalidCredentials("malformed ocm share access method")
-		}
-	case *ocm.AccessMethod_WebappOptions:
-		if term == nil || term.WebappOptions == nil || term.WebappOptions.Permissions == nil {
-			return errtypes.InvalidCredentials("malformed ocm share access method")
-		}
-	}
-	return nil
-}
-
 func (m *manager) Authenticate(ctx context.Context, ocmshare, token string) (*userpb.User, map[string]*authpb.Scope, error) {
 	log := appctx.GetLogger(ctx).With().Str("ocmshare", ocmshare).Logger()
 
@@ -153,10 +134,14 @@ func (m *manager) Authenticate(ctx context.Context, ocmshare, token string) (*us
 		return nil, nil, errtypes.InvalidCredentials("malformed ocm share record")
 	}
 
-	// Reject direct-secret access to shares that require token exchange and
-	// access methods GetRole would dereference blindly.
+	if len(share.AccessMethods) == 0 {
+		return nil, nil, errtypes.InvalidCredentials("ocm share has no access methods")
+	}
+
+	// Reject direct-secret access to shares that require token exchange. The
+	// requirements of a malformed access method cannot be read.
 	for _, am := range share.AccessMethods {
-		if err := validateAccessMethod(am); err != nil {
+		if err := ocmshareutil.ValidateAccessMethod(am); err != nil {
 			return nil, nil, err
 		}
 		if dav, ok := am.Term.(*ocm.AccessMethod_WebdavOptions); ok {

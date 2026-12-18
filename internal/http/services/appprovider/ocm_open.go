@@ -72,6 +72,10 @@ func (s *svc) handleOCMOpen(w http.ResponseWriter, r *http.Request) {
 		log.Error().Err(err).Msg("ocm open: authentication error")
 		fail(http.StatusInternalServerError, "Failed to open webapp.")
 		return
+	case authRes.GetStatus().GetCode() == rpc.Code_CODE_INTERNAL:
+		log.Error().Str("status", authRes.GetStatus().GetCode().String()).Msg("ocm open: authentication failed")
+		fail(http.StatusInternalServerError, "Failed to open webapp.")
+		return
 	case authRes.GetStatus().GetCode() != rpc.Code_CODE_OK:
 		log.Info().Str("status", authRes.GetStatus().GetCode().String()).Msg("ocm open: token refused")
 		fail(http.StatusUnauthorized, "The access token is not valid.")

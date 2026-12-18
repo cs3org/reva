@@ -23,9 +23,14 @@ import (
 	"strings"
 	"testing"
 
+	authpb "github.com/cs3org/go-cs3apis/cs3/auth/provider/v1beta1"
+	ocminvite "github.com/cs3org/go-cs3apis/cs3/ocm/invite/v1beta1"
 	rpc "github.com/cs3org/go-cs3apis/cs3/rpc/v1beta1"
 	ocm "github.com/cs3org/go-cs3apis/cs3/sharing/ocm/v1beta1"
+	"github.com/cs3org/reva/v3/pkg/auth/scope"
 	"github.com/cs3org/reva/v3/pkg/errtypes"
+	"google.golang.org/grpc"
+	"google.golang.org/protobuf/proto"
 )
 
 func TestAuthenticateRejectsMalformedClientID(t *testing.T) {
@@ -145,5 +150,67 @@ func TestAuthenticateNamesShareInUserOpaque(t *testing.T) {
 	// The webapp launch request carries only the token and finds the share here.
 	if got := string(user.GetOpaque().GetMap()["ocm-share-id"].GetValue()); got != "share-alpha" {
 		t.Fatalf("ocm-share-id = %q, want share-alpha", got)
+	}
+}
+
+// recipientGW gives the recipient itself as the accepted user, as the invite store does.
+type recipientGW struct {
+	*mockGW
+}
+
+func (m *recipientGW) GetAcceptedUser(ctx context.Context, req *ocminvite.GetAcceptedUserRequest, opts ...grpc.CallOption) (*ocminvite.GetAcceptedUserResponse, error) {
+	res, err := m.mockGW.GetAcceptedUser(ctx, req, opts...)
+	res.RemoteUser.Id = req.GetRemoteUserId()
+	return res, err
+}
+
+func TestAuthenticateIssuesForStoredRecipient(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		stored   string
+		clientID string
+		refuse   bool
+	}{
+		{name: "same provider", stored: "Receiver-A.Example", clientID: "receiver-a.example"},
+		{name: "other provider", stored: "Receiver-A.Example", clientID: "receiver-b.example", refuse: true},
+		{name: "share id is not a provider", stored: "Receiver-A.Example", clientID: "share-alpha", refuse: true},
+		// The code flow accepts only a host without a port, see providerdomain.Validate.
+		{name: "same provider with port", stored: "receiver-a.example:8443", clientID: "receiver-a.example:8443", refuse: true},
+		{name: "port only on the share", stored: "receiver-a.example:8443", clientID: "receiver-a.example", refuse: true},
+		{name: "port only on the client", stored: "receiver-a.example", clientID: "receiver-a.example:8443", refuse: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			share := applyShareMutators(testShare("share-alpha", "code-alpha"), mutateRecipient(tt.stored))
+			gw := &recipientGW{&mockGW{share: share, shareErr: rpc.Code_CODE_OK, remoteErr: rpc.Code_CODE_OK}}
+			stampGateway(gw)
+
+			user, scopes, err := (&manager{c: &config{}}).Authenticate(context.Background(), tt.clientID, share.Token)
+			if tt.refuse {
+				if _, ok := err.(errtypes.InvalidCredentials); !ok || user != nil || scopes != nil {
+					t.Errorf("binding check: got error %T, user %t and %d scopes, want only InvalidCredentials", err, user != nil, len(scopes))
+				}
+				if gw.acceptedCalls != 0 {
+					t.Errorf("binding check: got %d accepted user lookups, want none", gw.acceptedCalls)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("binding check: got error %T, want access", err)
+			}
+			if !proto.Equal(user.GetId(), share.GetGrantee().GetUserId()) || gw.acceptedCalls != 1 {
+				t.Errorf("binding check: the user must be the stored recipient, looked up once, got %d lookups", gw.acceptedCalls)
+			}
+			opaque := user.GetOpaque().GetMap()
+			if role, id := string(opaque["ocm-share-role"].GetValue()), string(opaque["ocm-share-id"].GetValue()); role != "viewer" || id != "share-alpha" {
+				t.Errorf("role check: got role %q for share %q, want viewer for share-alpha", role, id)
+			}
+			shares, err := scope.GetOCMSharesFromScopes(scopes)
+			if err != nil || len(scopes) != 1 || len(shares) != 1 {
+				t.Fatalf("grant check: got %d scopes with %d shares (%v), want one", len(scopes), len(shares), err)
+			}
+			if scopes["ocmshare:share-alpha"].GetRole() != authpb.Role_ROLE_VIEWER || shares[0].GetToken() != "" {
+				t.Error("grant check: want a viewer scope on share-alpha without the secret")
+			}
+		})
 	}
 }
