@@ -532,7 +532,7 @@ func TestRunAnalysis(t *testing.T) {
 	dumper := &recordingDumper{ReconcileMethods: testStorage()}
 	j := &DeepJob{ShareStore: store}
 
-	got, _, err := j.runAnalysis(context.Background(), gw, uidCache{}, RunParameters{SpaceID: spaceID}, dumper, rjobs.NopReporter{})
+	got, _, _, err := j.runAnalysis(context.Background(), gw, uidCache{}, RunParameters{SpaceID: spaceID}, dumper, rjobs.NopReporter{})
 	if err != nil {
 		t.Fatalf("runAnalysis: %v", err)
 	}
@@ -632,7 +632,7 @@ func TestRunAnalysisPathACLs(t *testing.T) {
 				PathACLs:  []*PathACL{&tt.rule},
 			}
 
-			got, _, err := j.runAnalysis(context.Background(), &fakeGateway{}, uidCache{}, p, &memoryStorage{dump: tt.dump}, rjobs.NopReporter{})
+			got, _, _, err := j.runAnalysis(context.Background(), &fakeGateway{}, uidCache{}, p, &memoryStorage{dump: tt.dump}, rjobs.NopReporter{})
 			if err != nil {
 				t.Fatalf("runAnalysis: %v", err)
 			}
@@ -747,6 +747,43 @@ func TestRunSpaceReportsAFailedApply(t *testing.T) {
 	}
 	if report.Spaces != 1 || report.Failed != 1 {
 		t.Errorf("report = %+v, want one space compared and one failure", report)
+	}
+}
+
+// A node whose name is not valid UTF-8 reaches the job with U+FFFD in its path.
+// That path names no node, so the job does not change it, nor what is below it.
+func TestRunSpaceSkipsAnInvalidPath(t *testing.T) {
+	const home = "/eos/user/a/alice"
+	broken := home + "/emb_xcompilers\uFFFD/"
+	storage := &memoryStorage{dump: []NSDumpInfo{
+		folderNode(home+"/", userEntry("alice", sharehierarchy.PermRW)),
+		folderNode(broken, userEntry("alice", sharehierarchy.PermRW), malloryEntry()),
+		fileNode(broken+"gcc.tar.gz", malloryEntry()),
+	}}
+	j := &DeepJob{
+		ShareStore: &fakeStore{},
+		Gateway: &spaceRootGateway{
+			fakeGateway: &fakeGateway{uids: testUIDs},
+			spaceTypes:  map[string]spaces.SpaceType{home: spaces.SpaceTypeHome},
+			owner:       "alice",
+		},
+		Project: func(ctx context.Context, spaceID string) (*provider.StorageSpace, error) {
+			return nil, errtypes.NotFound(spaceID)
+		},
+		StorageProviderControlChannel: func(ctx context.Context, storageID string) (ReconcileMethods, error) {
+			return storage, nil
+		},
+	}
+
+	report, err := j.RunSpace(context.Background(), spaces.EncodeSpaceID(home))
+	if err != nil {
+		t.Fatalf("RunSpace: %v", err)
+	}
+	if report.SkippedNodes != 2 || report.Deleted != 0 || report.Added != 0 {
+		t.Errorf("report = %+v, want two nodes skipped and no change", report)
+	}
+	if got := storage.dump[2].ACLs; !sameEntries(got, []*ACLEntry{malloryEntry()}) {
+		t.Errorf("the file below the invalid path holds %v, want it untouched", formatEntries(got))
 	}
 }
 
@@ -998,7 +1035,7 @@ func TestRunAnalysisReportsAFailedListing(t *testing.T) {
 	store := &fakeStore{listErr: errors.New("the share database is down")}
 	j := &DeepJob{ShareStore: store}
 
-	_, _, err := j.runAnalysis(context.Background(), &fakeGateway{}, uidCache{}, RunParameters{SpaceID: spaces.EncodeSpaceID(testSpaceRoot)}, testStorage(), rjobs.NopReporter{})
+	_, _, _, err := j.runAnalysis(context.Background(), &fakeGateway{}, uidCache{}, RunParameters{SpaceID: spaces.EncodeSpaceID(testSpaceRoot)}, testStorage(), rjobs.NopReporter{})
 	if err == nil {
 		t.Fatal("runAnalysis: no error, want the listing error")
 	}
@@ -1019,7 +1056,7 @@ func TestRunAnalysisFailsOnAnUnresolvableUser(t *testing.T) {
 	}
 	j := &DeepJob{ShareStore: store}
 
-	if _, _, err := j.runAnalysis(context.Background(), gw, uidCache{}, RunParameters{SpaceID: spaceID}, testStorage(), rjobs.NopReporter{}); err == nil {
+	if _, _, _, err := j.runAnalysis(context.Background(), gw, uidCache{}, RunParameters{SpaceID: spaceID}, testStorage(), rjobs.NopReporter{}); err == nil {
 		t.Fatal("runAnalysis: no error, want the error of the user lookup")
 	}
 }
@@ -1028,7 +1065,7 @@ func TestRunAnalysisReportsAFailedDump(t *testing.T) {
 	j := &DeepJob{ShareStore: &fakeStore{}}
 
 	dumper := &failingDumper{err: errors.New("eos-ns-inspect failed")}
-	_, _, err := j.runAnalysis(context.Background(), &fakeGateway{}, uidCache{}, RunParameters{SpaceID: spaces.EncodeSpaceID(testSpaceRoot)}, dumper, rjobs.NopReporter{})
+	_, _, _, err := j.runAnalysis(context.Background(), &fakeGateway{}, uidCache{}, RunParameters{SpaceID: spaces.EncodeSpaceID(testSpaceRoot)}, dumper, rjobs.NopReporter{})
 	if err == nil {
 		t.Fatal("runAnalysis: no error, want the dump error")
 	}
@@ -1037,7 +1074,7 @@ func TestRunAnalysisReportsAFailedDump(t *testing.T) {
 func TestRunAnalysisRejectsABadSpaceID(t *testing.T) {
 	j := &DeepJob{ShareStore: &fakeStore{}}
 
-	_, _, err := j.runAnalysis(context.Background(), &fakeGateway{}, uidCache{}, RunParameters{SpaceID: "this is not a space id"}, testStorage(), rjobs.NopReporter{})
+	_, _, _, err := j.runAnalysis(context.Background(), &fakeGateway{}, uidCache{}, RunParameters{SpaceID: "this is not a space id"}, testStorage(), rjobs.NopReporter{})
 	if err == nil {
 		t.Fatal("runAnalysis: no error, want the decoding error")
 	}
@@ -1363,7 +1400,7 @@ func BenchmarkRunAnalysis(b *testing.B) {
 		b.ReportAllocs()
 		for b.Loop() {
 			// a new cache per iteration, as a run starts with an empty one
-			if _, _, err := j.runAnalysis(ctx, gw, uidCache{}, RunParameters{SpaceID: spaceID}, dumper, rjobs.NopReporter{}); err != nil {
+			if _, _, _, err := j.runAnalysis(ctx, gw, uidCache{}, RunParameters{SpaceID: spaceID}, dumper, rjobs.NopReporter{}); err != nil {
 				b.Fatalf("runAnalysis: %v", err)
 			}
 		}

@@ -98,6 +98,7 @@ func (r *DeepReport) details() rjobs.Params {
 		"updated":        r.Updated,
 		"deleted":        r.Deleted,
 		"skipped_spaces": len(r.SkippedSpaces),
+		"skipped_nodes":  r.SkippedNodes,
 		"failed":         r.Failed,
 	}
 }
