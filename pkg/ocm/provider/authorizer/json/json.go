@@ -116,22 +116,12 @@ func (a *authorizer) GetInfoByDomain(ctx context.Context, domain string) (*ocmpr
 }
 
 func (a *authorizer) IsProviderAllowed(ctx context.Context, pi *ocmprovider.ProviderInfo) error {
-	var err error
-	normalizedDomain, err := normalizeDomain(pi.Domain)
+	// The matched record alone supplies the host whose IPs are checked below.
+	matched, normalizedDomain, err := provider.MatchProvider(a.providers, pi.Domain, normalizeDomain)
 	if err != nil {
 		return err
 	}
-	var providerAuthorized bool
-	if normalizedDomain != "" {
-		for _, p := range a.providers {
-			if p.Domain == normalizedDomain {
-				providerAuthorized = true
-				break
-			}
-		}
-	} else {
-		providerAuthorized = true
-	}
+	providerAuthorized := normalizedDomain == "" || matched != nil
 
 	switch {
 	case !a.conf.VerifyRequestHostname:
@@ -143,13 +133,9 @@ func (a *authorizer) IsProviderAllowed(ctx context.Context, pi *ocmprovider.Prov
 	}
 
 	var ocmHost string
-	for _, p := range a.providers {
-		if p.Domain == normalizedDomain {
-			ocmHost, err = a.getOCMHost(p)
-			if err != nil {
-				return err
-			}
-			break
+	if matched != nil {
+		if ocmHost, err = a.getOCMHost(matched); err != nil {
+			return err
 		}
 	}
 	if ocmHost == "" {
