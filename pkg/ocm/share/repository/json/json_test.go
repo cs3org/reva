@@ -20,7 +20,7 @@ package json
 
 import (
 	"context"
-	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -35,18 +35,12 @@ import (
 
 func setup(t *testing.T) (share.Repository, func()) {
 	t.Helper()
-	dir, err := os.MkdirTemp("", "ocm-json-test-*")
+	path := filepath.Join(t.TempDir(), "ocm-shares.json")
+	repo, err := New(t.Context(), map[string]any{"file": path})
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := dir + "/ocm-shares.json"
-
-	mgr, err := New(context.Background(), map[string]any{"file": path})
-	if err != nil {
-		os.RemoveAll(dir)
-		t.Fatal(err)
-	}
-	return mgr, func() { os.RemoveAll(dir) }
+	return repo, func() { closeRepo(t, repo.(*mgr)) }
 }
 
 func testUser() *userpb.User {

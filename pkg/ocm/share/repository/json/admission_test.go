@@ -35,10 +35,7 @@ import (
 func TestJSONStoreReceivedShareChecksRawCreator(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "ocm-shares.json")
-	m, err := New(ctx, map[string]any{"file": path})
-	if err != nil {
-		t.Fatal(err)
-	}
+	m := open(t, path)
 	received := func(opaque, idp string) *ocm.ReceivedShare {
 		return &ocm.ReceivedShare{
 			RemoteShareId: "remote-1",

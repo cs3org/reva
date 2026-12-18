@@ -23,6 +23,7 @@ package ocmshareprovider
 
 import (
 	"context"
+	"io"
 	"net/url"
 	"path/filepath"
 	"slices"
@@ -162,13 +163,15 @@ func New(ctx context.Context, m map[string]any) (rgrpc.Service, error) {
 		return nil, err
 	}
 
+	var key *httpsig.Key
 	transferrer, err := getEmbeddedTransferrer(ctx, &c)
-	if err != nil {
-		return nil, err
+	if err == nil {
+		key, err = httpsig.LoadKey(c.SigningKey)
 	}
-
-	key, err := httpsig.LoadKey(c.SigningKey)
 	if err != nil {
+		if closer, ok := repo.(io.Closer); ok {
+			_ = closer.Close()
+		}
 		return nil, err
 	}
 

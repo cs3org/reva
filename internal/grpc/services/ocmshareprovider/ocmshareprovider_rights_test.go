@@ -34,7 +34,6 @@ import (
 	"github.com/cs3org/reva/v3/internal/http/services/opencloudmesh/ocmd"
 	"github.com/cs3org/reva/v3/pkg/appctx"
 	"github.com/cs3org/reva/v3/pkg/ocm/share"
-	jsonrepo "github.com/cs3org/reva/v3/pkg/ocm/share/repository/json"
 	"github.com/cs3org/reva/v3/pkg/permissions"
 	"google.golang.org/protobuf/proto"
 )
@@ -231,13 +230,4 @@ func TestRepositoriesAcceptTheSameSets(t *testing.T) {
 			}
 		}
 	}
-}
-
-func openJSONRepo(t *testing.T, path string) share.Repository {
-	t.Helper()
-	repo, err := jsonrepo.New(t.Context(), map[string]any{"file": path})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return repo
 }

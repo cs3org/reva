@@ -107,7 +107,7 @@ func TestJSONStateNoticeReconcilesAcknowledgedState(t *testing.T) {
 		live bool
 	}{
 		{"no-op", true}, {"validation error", true}, {"reset", false},
-		{"transfer", false}, {"unrelated ingress", true}, {"unobserved writer", true},
+		{"transfer", false}, {"unrelated ingress", true}, {"unobserved writer", false},
 		{"observed writer", false}, {"new grantee", false}, {"new creator", false},
 		{"different remote ID case", false}, {"different local ID", false},
 		{"generation only", false}, {"identical snapshot", true},
@@ -174,10 +174,7 @@ func TestJSONStateNoticeReconcilesAcknowledgedState(t *testing.T) {
 				}
 				completion.Release()
 			case "unrelated ingress", "unobserved writer", "observed writer":
-				other, err := New(ctx, map[string]any{"file": m.c.File})
-				if err != nil {
-					t.Fatal(err)
-				}
+				other := open(t, m.c.File)
 				receivedFixture(t, other)
 				if tc.name != "unrelated ingress" {
 					receipt, err := update(other, ctx, accepted, "state")
@@ -346,10 +343,7 @@ func TestJSONDeleteAndUpdateShareReceipts(t *testing.T) {
 	}
 	ref := &ocm.ShareReference{Spec: &ocm.ShareReference_Id{Id: s.Id}}
 	// The resource type is persisted with the share.
-	m, err := New(ctx, map[string]any{"file": m.(*mgr).c.File})
-	if err != nil {
-		t.Fatal(err)
-	}
+	m = open(t, m.(*mgr).c.File)
 
 	exp := &ocm.UpdateOCMShareRequest_UpdateField{Field: &ocm.UpdateOCMShareRequest_UpdateField_Expiration{
 		Expiration: &typespb.Timestamp{Seconds: 1},
@@ -503,10 +497,7 @@ func TestJSONTransferAttemptsPersistAcrossReload(t *testing.T) {
 	}
 
 	// A new manager on the same file sees the persisted attempt.
-	reopened, err := New(ctx, map[string]any{"file": m.(*mgr).c.File})
-	if err != nil {
-		t.Fatal(err)
-	}
+	reopened := open(t, m.(*mgr).c.File)
 	checkIgnored := func(generation uint64, requested, want ocm.ShareState, wantGeneration uint64) {
 		t.Helper()
 		u, err := reopened.CompleteReceivedShareTransfer(ctx, user, rs.Id, share.TransferAttempt{Generation: generation}, requested)
@@ -516,7 +507,7 @@ func TestJSONTransferAttemptsPersistAcrossReload(t *testing.T) {
 			!proto.Equal(u.After.GetCreator(), rs.Creator) || u.After.GetRemoteShareId() != rs.RemoteShareId {
 			t.Fatalf("ignored completion: %v %v", u, err)
 		}
-		if got := reopened.(*mgr).model.TransferGenerations[rs.Id.OpaqueId]; got != wantGeneration {
+		if got := reopened.model.TransferGenerations[rs.Id.OpaqueId]; got != wantGeneration {
 			t.Fatalf("ignored completion changed generation to %d, want %d", got, wantGeneration)
 		}
 	}
@@ -551,21 +542,19 @@ func TestJSONTransferAttemptsPersistAcrossReload(t *testing.T) {
 func TestJSONTransferGenerationExhaustion(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "ocm.json")
-	m, err := New(context.Background(), map[string]any{"file": path})
-	if err != nil {
-		t.Fatal(err)
-	}
+	m := open(t, path)
 	user, rs := receivedFixture(t, m)
-	mm := m.(*mgr)
-	mm.Lock()
-	if err := mm.load(); err != nil {
-		t.Fatal(err)
-	}
-	mm.model.TransferGenerations[rs.Id.OpaqueId] = math.MaxInt64
-	if err := mm.save(); err != nil {
-		t.Fatal(err)
-	}
-	mm.Unlock()
+	func() {
+		m.Lock()
+		defer m.Unlock()
+		if err := m.load(); err != nil {
+			t.Fatal(err)
+		}
+		m.model.TransferGenerations[rs.Id.OpaqueId] = math.MaxInt64
+		if err := m.save(); err != nil {
+			t.Fatal(err)
+		}
+	}()
 	if _, err := m.StartReceivedShareTransfer(context.Background(), user, &ocm.ReceivedShare{Id: rs.Id}, mask("state")); !errors.Is(err, share.ErrTransferGenerationExhausted) {
 		t.Fatalf("start: %v", err)
 	}
@@ -610,10 +599,7 @@ func TestJSONShareResourceTypeAdmissionAndExistingMutations(t *testing.T) {
 			if err := os.WriteFile(path, []byte(file), 0600); err != nil {
 				t.Fatal(err)
 			}
-			repo, err := New(ctx, map[string]any{"file": path})
-			if err != nil {
-				t.Fatal(err)
-			}
+			repo := open(t, path)
 			up, updateErr := repo.UpdateShare(ctx, testUser(), ref, editor)
 			after, err := os.ReadFile(path)
 			if err != nil {

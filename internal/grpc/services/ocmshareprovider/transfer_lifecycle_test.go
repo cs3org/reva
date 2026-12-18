@@ -22,6 +22,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -506,6 +507,38 @@ func TestEmbeddedServiceDrain(t *testing.T) {
 				t.Fatalf("status=%v order=%d state=%v writes=%d calls=%d notices=%d", st, order.Load(), row.State, probe.writes.Load(), h.calls.Load(), h.notices.Load())
 			}
 		})
+	}
+}
+
+func TestEmbeddedJSONStopsBeforeReservation(t *testing.T) {
+	ctx := appctx.ContextSetUser(t.Context(), &userpb.User{Id: &userpb.UserId{OpaqueId: "marie", Idp: "local.example"}})
+	path := filepath.Join(t.TempDir(), "shares.json")
+	repo := openJSONRepo(t, path)
+	h := &transferFixture{ctx: ctx, svc: &service{repo: repo, conf: &config{Driver: "json"}}}
+	h.driver(func(func(error)) error { return errors.New("unexpected dispatch") })
+	id := h.seed(t, "direct")
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st := h.accept(ctx, id); st.Code != rpc.Code_CODE_UNIMPLEMENTED || !strings.Contains(st.Message, "retrieving embedded share payload") {
+		t.Fatal(st)
+	}
+	if err := h.svc.Close(); err != nil {
+		t.Fatal(err)
+	}
+	user := appctx.ContextMustGetUser(ctx)
+	ref := &ocm.ShareReference{Spec: &ocm.ShareReference_Id{Id: id}}
+	if _, err := repo.GetReceivedShare(ctx, user, ref); err == nil {
+		t.Fatal("closed handle still usable")
+	}
+	got, err := openJSONRepo(t, path).GetReceivedShare(ctx, user, ref)
+	if err != nil || got.GetState() != ocm.ShareState_SHARE_STATE_PENDING {
+		t.Fatalf("reopened share: %v %v", got, err)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil || string(before) != string(after) || h.calls.Load() != 0 {
+		t.Fatal("JSON attempted to reserve or dispatch")
 	}
 }
 

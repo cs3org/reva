@@ -25,6 +25,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -49,27 +50,91 @@ func init() {
 	registry.Register("json", New)
 }
 
+// pathState coordinates the managers of one file in this process. Other
+// processes and other names for the same file are not coordinated.
+type pathState struct {
+	gate    *semaphore.Weighted
+	handles int
+
+	// Match the async notifier budget, including producers yet to hand off.
+	stateNotices [64]stateNotice
+}
+
+var paths = struct {
+	sync.Mutex
+	byFile map[string]*pathState
+}{byFile: map[string]*pathState{}}
+
 // New returns a new authorizer object.
 func New(ctx context.Context, m map[string]any) (share.Repository, error) {
 	var c config
 	if err := cfg.Decode(m, &c); err != nil {
 		return nil, err
 	}
-
-	// load or create file
-	model, err := loadOrCreate(c.File)
+	file, err := filepath.Abs(c.File)
 	if err != nil {
-		err = errors.Wrap(err, "error loading the file containing the shares")
+		return nil, errors.Wrap(err, "error resolving the file containing the shares")
+	}
+	c.File = file
+
+	paths.Lock()
+	p := paths.byFile[file]
+	if p == nil {
+		p = &pathState{gate: semaphore.NewWeighted(1)}
+		paths.byFile[file] = p
+	}
+	p.handles++
+	paths.Unlock()
+
+	mgr := &mgr{c: &c, gate: p.gate, path: p}
+	if err := mgr.lock(ctx); err != nil {
+		mgr.release()
 		return nil, err
 	}
-
-	mgr := &mgr{
-		c:     &c,
-		gate:  semaphore.NewWeighted(1),
-		model: model,
+	// Every open reads the file, also when another manager has it open. The
+	// file can have changed since the last operation, so check the proofs.
+	mgr.model, err = loadOrCreate(file)
+	mgr.reconcileStateNotices(err == nil)
+	if err != nil {
+		mgr.release()
+		mgr.gate.Release(1)
+		return nil, errors.Wrap(err, "error loading the file containing the shares")
 	}
-
+	mgr.gate.Release(1)
 	return mgr, nil
+}
+
+// Close releases this manager. The last manager of a file retires all
+// pending state notices, so a later New starts again from the file.
+func (m *mgr) Close() error {
+	if m.closed.Load() {
+		return nil
+	}
+	m.gate.Acquire(context.Background(), 1)
+	defer m.gate.Release(1)
+	if m.closed.Swap(true) {
+		return nil
+	}
+	m.release()
+	return nil
+}
+
+// release drops the reference of this manager. Call it while holding the
+// gate, or for a manager that has done no operation.
+func (m *mgr) release() {
+	paths.Lock()
+	defer paths.Unlock()
+	m.path.handles--
+	if m.path.handles > 0 {
+		return
+	}
+	delete(paths.byFile, m.c.File)
+	for i, notice := range m.path.stateNotices {
+		if notice.proof != nil {
+			notice.proof.Store(noticeRetired)
+		}
+		m.path.stateNotices[i] = stateNotice{}
+	}
 }
 
 func loadOrCreate(file string) (*shareModel, error) {
@@ -208,12 +273,11 @@ func (c *config) ApplyDefaults() {
 }
 
 type mgr struct {
-	c     *config
-	gate  *semaphore.Weighted
-	model *shareModel
-
-	// Match the async notifier budget, including producers yet to hand off.
-	stateNotices [64]stateNotice
+	c      *config
+	gate   *semaphore.Weighted
+	path   *pathState
+	closed atomic.Bool
+	model  *shareModel
 }
 
 const (
@@ -234,10 +298,12 @@ type stateNotice struct {
 	generation   uint64
 }
 
-// Reconcile under the manager gate. A failed file operation gives no usable
-// snapshot, so it retires every outstanding proof.
+// Reconcile under the file gate. The proofs of all managers of the file are
+// checked, so a change by one manager retires the stale proof of another.
+// A failed file operation gives no usable snapshot, so it retires every
+// outstanding proof.
 func (m *mgr) reconcileStateNotices(acknowledged bool) {
-	for i, notice := range m.stateNotices {
+	for i, notice := range m.path.stateNotices {
 		if notice.proof == nil {
 			continue
 		}
@@ -251,7 +317,7 @@ func (m *mgr) reconcileStateNotices(acknowledged bool) {
 			}
 		}
 		notice.proof.Store(noticeRetired)
-		m.stateNotices[i] = stateNotice{}
+		m.path.stateNotices[i] = stateNotice{}
 	}
 }
 
@@ -261,13 +327,13 @@ func (m *mgr) receivedUpdate(ctx context.Context, key string, before, rs *ocm.Re
 		(rs.State != ocm.ShareState_SHARE_STATE_ACCEPTED && rs.State != ocm.ShareState_SHARE_STATE_REJECTED) {
 		return update, false
 	}
-	for i, notice := range m.stateNotices {
+	for i, notice := range m.path.stateNotices {
 		if notice.proof != nil && notice.proof.Load() != noticeRetired {
 			continue
 		}
 		// The slot can be reused while the previous receipt is still held.
 		proof := new(atomic.Uint32)
-		m.stateNotices[i] = stateNotice{
+		m.path.stateNotices[i] = stateNotice{
 			proof:        proof,
 			key:          key,
 			id:           proto.CloneOf(rs.GetId()),
@@ -283,7 +349,6 @@ func (m *mgr) receivedUpdate(ctx context.Context, key string, before, rs *ocm.Re
 				return nil
 			}
 			return &share.StateNotice{
-				// Freshness checks require one manager per JSON file.
 				StillCurrent: func() bool { return proof.Load() == noticeClaimed },
 				Release:      func() { proof.Store(noticeRetired) },
 			}
@@ -296,6 +361,21 @@ func (m *mgr) receivedUpdate(ctx context.Context, key string, before, rs *ocm.Re
 
 func (m *mgr) Lock() {
 	m.gate.Acquire(context.Background(), 1)
+}
+
+var errClosed = errors.New("the OCM share repository is closed")
+
+// lock fails after Close, so a closed manager never uses a file whose
+// coordination was already removed.
+func (m *mgr) lock(ctx context.Context) error {
+	if err := m.gate.Acquire(ctx, 1); err != nil {
+		return err
+	}
+	if m.closed.Load() {
+		m.gate.Release(1)
+		return errClosed
+	}
+	return nil
 }
 
 func (m *mgr) Unlock() {
@@ -370,7 +450,9 @@ func (m *mgr) StoreShare(ctx context.Context, ocmshare *ocm.Share, resourceType 
 	if !share.SupportedResourceType(resourceType) {
 		return nil, share.ErrInvalidResourceType
 	}
-	m.Lock()
+	if err := m.lock(context.Background()); err != nil {
+		return nil, err
+	}
 	defer m.Unlock()
 
 	if err := m.load(); err != nil {
@@ -396,7 +478,7 @@ func (m *mgr) StoreShare(ctx context.Context, ocmshare *ocm.Share, resourceType 
 }
 
 func (m *mgr) GetShare(ctx context.Context, user *userpb.User, ref *ocm.ShareReference) (*ocm.Share, error) {
-	if err := m.gate.Acquire(ctx, 1); err != nil {
+	if err := m.lock(ctx); err != nil {
 		return nil, err
 	}
 	defer m.gate.Release(1)
@@ -469,7 +551,9 @@ func (m *mgr) getByKey(ctx context.Context, key *ocm.ShareKey) (*ocm.Share, erro
 // DeleteShare deletes the share and returns it as it was stored. Separate
 // processes writing the same file are not coordinated.
 func (m *mgr) DeleteShare(ctx context.Context, user *userpb.User, ref *ocm.ShareReference) ([]share.ShareRemoval, error) {
-	m.Lock()
+	if err := m.lock(context.Background()); err != nil {
+		return nil, err
+	}
 	defer m.Unlock()
 
 	if err := m.load(); err != nil {
@@ -516,7 +600,9 @@ func receivedShareEqual(ref *ocm.ShareReference, s *ocm.ReceivedShare) bool {
 }
 
 func (m *mgr) UpdateShare(ctx context.Context, user *userpb.User, ref *ocm.ShareReference, f ...*ocm.UpdateOCMShareRequest_UpdateField) (*share.ShareUpdate, error) {
-	m.Lock()
+	if err := m.lock(context.Background()); err != nil {
+		return nil, err
+	}
 	defer m.Unlock()
 
 	if err := m.load(); err != nil {
@@ -683,7 +769,9 @@ func validateImmutableAccessTypes(stored, incoming []ocm.AccessType) error {
 func (m *mgr) ListShares(ctx context.Context, user *userpb.User, filters []*ocm.ListOCMSharesRequest_Filter) ([]*ocm.Share, error) {
 	var ss []*ocm.Share
 
-	m.Lock()
+	if err := m.lock(context.Background()); err != nil {
+		return nil, err
+	}
 	defer m.Unlock()
 
 	if err := m.load(); err != nil {
@@ -715,7 +803,9 @@ func (m *mgr) StoreReceivedShare(ctx context.Context, rs *ocm.ReceivedShare) (*o
 	if _, err := share.ReceivedGrantOrigin(rs.GetCreator()); err != nil {
 		return nil, share.ErrInvalidGrantIdentity
 	}
-	m.Lock()
+	if err := m.lock(context.Background()); err != nil {
+		return nil, err
+	}
 	defer m.Unlock()
 
 	if err := m.load(); err != nil {
@@ -744,7 +834,9 @@ func (m *mgr) StoreReceivedShare(ctx context.Context, rs *ocm.ReceivedShare) (*o
 
 func (m *mgr) ListReceivedShares(ctx context.Context, user *userpb.User, filters []*ocm.ListReceivedOCMSharesRequest_Filter) ([]*ocm.ReceivedShare, error) {
 	var rss []*ocm.ReceivedShare
-	m.Lock()
+	if err := m.lock(context.Background()); err != nil {
+		return nil, err
+	}
 	defer m.Unlock()
 
 	if err := m.load(); err != nil {
@@ -765,7 +857,9 @@ func (m *mgr) ListReceivedShares(ctx context.Context, user *userpb.User, filters
 }
 
 func (m *mgr) GetReceivedShare(ctx context.Context, user *userpb.User, ref *ocm.ShareReference) (*ocm.ReceivedShare, error) {
-	m.Lock()
+	if err := m.lock(context.Background()); err != nil {
+		return nil, err
+	}
 	defer m.Unlock()
 
 	if err := m.load(); err != nil {
@@ -818,7 +912,9 @@ func touch(rs *ocm.ReceivedShare) {
 // UpdateReceivedShare updates the state under the lock and returns the values
 // before and after. A state change invalidates the running transfer attempt.
 func (m *mgr) UpdateReceivedShare(ctx context.Context, user *userpb.User, s *ocm.ReceivedShare, fieldMask *field_mask.FieldMask) (*share.ReceivedShareUpdate, error) {
-	m.Lock()
+	if err := m.lock(context.Background()); err != nil {
+		return nil, err
+	}
 	var refused bool
 	defer func() {
 		m.Unlock()
@@ -862,7 +958,9 @@ func (m *mgr) UpdateReceivedShare(ctx context.Context, user *userpb.User, s *ocm
 // StartReceivedShareTransfer moves a share that is not transferring to
 // TRANSFERRING and starts a new attempt.
 func (m *mgr) StartReceivedShareTransfer(ctx context.Context, user *userpb.User, s *ocm.ReceivedShare, fieldMask *field_mask.FieldMask) (*share.TransferStart, error) {
-	m.Lock()
+	if err := m.lock(context.Background()); err != nil {
+		return nil, err
+	}
 	defer m.Unlock()
 
 	if err := m.load(); err != nil {
@@ -898,7 +996,9 @@ func (m *mgr) StartReceivedShareTransfer(ctx context.Context, user *userpb.User,
 // CompleteReceivedShareTransfer writes the final state and mtime only, and
 // only while the same attempt is still running.
 func (m *mgr) CompleteReceivedShareTransfer(ctx context.Context, user *userpb.User, id *ocm.ShareId, attempt share.TransferAttempt, state ocm.ShareState) (*share.ReceivedShareUpdate, error) {
-	m.Lock()
+	if err := m.lock(context.Background()); err != nil {
+		return nil, err
+	}
 	var refused bool
 	defer func() {
 		m.Unlock()

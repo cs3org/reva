@@ -53,7 +53,6 @@ import (
 	"github.com/cs3org/reva/v3/pkg/ocm/embedded"
 	"github.com/cs3org/reva/v3/pkg/ocm/httpsig"
 	"github.com/cs3org/reva/v3/pkg/ocm/share"
-	jsonrepo "github.com/cs3org/reva/v3/pkg/ocm/share/repository/json"
 	"github.com/cs3org/reva/v3/pkg/permissions"
 	sqlmgr "github.com/cs3org/reva/v3/pkg/share/manager/sql"
 	model "github.com/cs3org/reva/v3/pkg/share/manager/sql/model"
@@ -1129,10 +1128,7 @@ func TestAsyncJSONPermissionNoticeChecksFreshnessDeadline(t *testing.T) {
 	for _, name := range []string{"current", "expired"} {
 		t.Run(name, func(t *testing.T) {
 			e := newEmitEnv(t)
-			repo, err := jsonrepo.New(t.Context(), map[string]any{"file": filepath.Join(t.TempDir(), "shares.json")})
-			if err != nil {
-				t.Fatal(err)
-			}
+			repo := openJSONRepo(t, filepath.Join(t.TempDir(), "shares.json"))
 			e.repo = repo
 			e.svc.conf.Driver = "json"
 			e.svc.conf.ClientTimeout = 10
@@ -1416,12 +1412,9 @@ func TestJSONReceivedStateNoticeKeepsSingleAttempt(t *testing.T) {
 func (e *emitEnv) useJSON(t *testing.T, rs *ocm.ReceivedShare) (*ocm.ReceivedShare, string) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "shares.json")
-	repo, err := jsonrepo.New(t.Context(), map[string]any{"file": path})
-	if err != nil {
-		t.Fatal(err)
-	}
+	repo := openJSONRepo(t, path)
 	rs.Grantee.GetUserId().Idp = appctx.ContextMustGetUser(e.recip).Id.Idp
-	rs, err = repo.StoreReceivedShare(e.recip, rs)
+	rs, err := repo.StoreReceivedShare(e.recip, rs)
 	if err != nil {
 		t.Fatal(err)
 	}
