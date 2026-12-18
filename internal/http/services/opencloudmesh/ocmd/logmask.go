@@ -19,12 +19,48 @@
 package ocmd
 
 import (
+	"bytes"
 	"encoding/json"
+	"net/url"
 	"slices"
 	"strings"
 )
 
 const secretLogPlaceholder = "***"
+
+// maskSharedSecrets masks the first JSON value and counts any bytes after it.
+func maskSharedSecrets(body []byte) (string, int) {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.UseNumber()
+	var payload any
+	if err := dec.Decode(&payload); err != nil {
+		return "[omitted]", 0
+	}
+	var mask func(any) any
+	mask = func(value any) any {
+		switch v := value.(type) {
+		case map[string]any:
+			for key, elem := range v {
+				if strings.EqualFold(key, "sharedSecret") {
+					v[key] = secretLogPlaceholder
+				} else {
+					v[key] = mask(elem)
+				}
+			}
+		case []any:
+			for i, elem := range v {
+				v[i] = mask(elem)
+			}
+		case string:
+			if u, err := url.Parse(v); err == nil && u.User != nil {
+				return u.Redacted()
+			}
+		}
+		return value
+	}
+	data, _ := json.Marshal(mask(payload))
+	return string(data), len(body) - int(dec.InputOffset())
+}
 
 func newShareRequestSecrets(r *NewShareRequest) []string {
 	if r == nil {

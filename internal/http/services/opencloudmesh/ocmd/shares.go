@@ -48,6 +48,7 @@ import (
 	"github.com/cs3org/reva/v3/internal/http/services/wellknown"
 	"github.com/cs3org/reva/v3/pkg/appctx"
 	"github.com/cs3org/reva/v3/pkg/ocm/client"
+	"github.com/cs3org/reva/v3/pkg/ocm/providerdomain"
 	"github.com/cs3org/reva/v3/pkg/service"
 	"github.com/cs3org/reva/v3/pkg/utils"
 	"github.com/go-playground/validator/v10"
@@ -57,8 +58,7 @@ import (
 
 var validate = validator.New()
 
-// errInvalidShareRequest is the fixed parser failure for an incoming share.
-// It is not wrapped around the decoder error, which can quote the body.
+// errInvalidShareRequest is the fixed response for an invalid incoming share.
 var errInvalidShareRequest = errors.New("invalid OCM share request")
 
 type sharesHandler struct {
@@ -180,14 +180,26 @@ func (h *sharesHandler) CreateShare(w http.ResponseWriter, r *http.Request) {
 	// Rejections happen at many places, so detect them from the response status.
 	sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
 	w = sw
+	req, reqErr := h.getCreateShareRequest(r)
 	defer func() {
 		if sw.status >= http.StatusBadRequest {
-			log.Info().Int("status", sw.status).Str("remote", r.RemoteAddr).Bytes("payload", body).Msg("OCM /shares request rejected, full payload")
+			event := log.Info().Err(reqErr).Int("status", sw.status).Str("remote", r.RemoteAddr).Int("length", len(body))
+			if req != nil {
+				event.Str("sender", req.Sender).Str("owner", req.Owner).Str("share_with", req.ShareWith).
+					Str("provider_id", req.ProviderID).Str("resource_type", req.ResourceType)
+			}
+			payload, trailing := maskSharedSecrets(body)
+			if req != nil {
+				payload = maskNewShareSecrets(req, payload)
+			}
+			if trailing > 0 {
+				event.Int("trailing_bytes", trailing)
+			}
+			event.Str("payload", payload).Msg("OCM /shares request rejected")
 		}
 	}()
-	req, err := h.getCreateShareRequest(r)
-	if err != nil {
-		rejectShare(w, r, err)
+	if reqErr != nil {
+		rejectShare(w, r, reqErr)
 		return
 	}
 	log.Info().
@@ -196,14 +208,21 @@ func (h *sharesHandler) CreateShare(w http.ResponseWriter, r *http.Request) {
 		Str("resource_type", req.ResourceType).
 		Msg("OCM /shares request received")
 
-	sender, err := parseOCMUser(req.Sender)
+	// All three addresses are parsed as received, before the provider policy
+	// or any lookup, so that nothing removes a scheme or part of an ID first.
+	sender, err := ocmUser(req.Sender)
 	if err != nil {
 		reqres.WriteError(w, r, reqres.APIErrorInvalidParameter, "error with remote sender", err)
 		return
 	}
-	owner, err := parseOCMUser(req.Owner)
+	owner, err := ocmUser(req.Owner)
 	if err != nil {
 		reqres.WriteError(w, r, reqres.APIErrorInvalidParameter, "error with remote owner", err)
+		return
+	}
+	shareWith, err := ocmUser(req.ShareWith)
+	if err != nil {
+		reqres.WriteError(w, r, reqres.APIErrorInvalidParameter, "error with shareWith user", err)
 		return
 	}
 
@@ -237,12 +256,6 @@ func (h *sharesHandler) CreateShare(w http.ResponseWriter, r *http.Request) {
 	}
 	if providerAllowedResp.Status.Code != rpc.Code_CODE_OK {
 		reqres.WriteError(w, r, reqres.APIErrorUnauthenticated, "provider not authorized", errors.New(providerAllowedResp.Status.Message))
-		return
-	}
-
-	shareWith, err := parseOCMUser(req.ShareWith)
-	if err != nil {
-		reqres.WriteError(w, r, reqres.APIErrorInvalidParameter, "error with shareWith user", err)
 		return
 	}
 
@@ -324,6 +337,10 @@ func (h *sharesHandler) CreateShare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if createShareResp.Status.Code == rpc.Code_CODE_INVALID_ARGUMENT {
+		reqres.WriteError(w, r, reqres.APIErrorInvalidParameter, "invalid providerId or sender", nil)
+		return
+	}
 	if createShareResp.Status.Code != rpc.Code_CODE_OK {
 		// TODO: define errors in the cs3apis
 		reqres.WriteError(w, r, reqres.APIErrorServerError, "could not create ocm share", errors.New(createShareResp.Status.Message))
@@ -420,30 +437,15 @@ func (h *sharesHandler) impersonate(ctx context.Context, user *userpb.User) (con
 	return userCtx, nil
 }
 
-// parseOCMUser parses an OCM address "<id>@<provider>" from an incoming share
-// request and cleans up the opaque id before we try to resolve it.
-//
-// We are the receiving side here. The remote server sends us three addresses:
-// shareWith is the recipient on our side, while sender and owner are the person
-// on the remote side who is sharing. The spec says the id part should be the bare
-// user id, with the host kept separate. Some peers do not follow that: oCIS tacks
-// the host onto the id ("id@host") and OpenCloud tacks on the host with a scheme
-// ("id@https://host"), and by the time it reaches us it is doubled up as
-// "id@host@host".
-//
-// GetUserIdFromOCMAddress only peels off the final "@host", so the id we get back
-// still has a leftover host glued to it. That leftover then makes the lookup miss:
-// for shareWith we cannot find the local recipient, and for sender/owner we cannot
-// match the remote user we already stored when the invitation was accepted (we
-// store that one bare). NormalizeRemoteUserID trims the leftover host, but only
-// when it matches the provider we just parsed, so a well-formed id is left alone.
-func parseOCMUser(addr string) (*userpb.UserId, error) {
-	u, err := GetUserIdFromOCMAddress(addr)
+// ocmUser validates the full address before removing a repeated provider
+// suffix so the sender and owner match the IDs stored by invitations.
+func ocmUser(addr string) (*userpb.UserId, error) {
+	id, host, err := providerdomain.ParseOCMAddress(addr)
 	if err != nil {
 		return nil, err
 	}
-	u.OpaqueId = NormalizeRemoteUserID(u.OpaqueId, u.Idp)
-	return u, nil
+	id = NormalizeRemoteUserID(id, host)
+	return &userpb.UserId{OpaqueId: id, Idp: host, Type: userpb.UserType_USER_TYPE_FEDERATED}, nil
 }
 
 func (h *sharesHandler) getCreateShareRequest(r *http.Request) (*NewShareRequest, error) {
@@ -451,22 +453,22 @@ func (h *sharesHandler) getCreateShareRequest(r *http.Request) (*NewShareRequest
 	contentType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err == nil && contentType == "application/json" {
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			return nil, errInvalidShareRequest
+			return nil, err
 		}
 	} else {
 		return nil, errInvalidShareRequest
 	}
 	// validate the request
 	if err := validate.Struct(req); err != nil {
-		return nil, err
+		return &req, err
 	}
 	// Protocols are interface-backed, so validate the decoded protocol payloads
 	// explicitly before we create or persist a received share.
 	if err := req.Protocols.Validate(); err != nil {
-		return nil, err
+		return &req, err
 	}
 	if err := ScreenIncomingWebapps(req.Protocols, h.receiverWebappTargets(), h.receiverAdmitMFA()); err != nil {
-		return nil, err
+		return &req, err
 	}
 	return &req, nil
 }
