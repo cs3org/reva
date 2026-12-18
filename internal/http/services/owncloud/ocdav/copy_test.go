@@ -66,6 +66,43 @@ func TestCopyFailsWhenUploadFails(t *testing.T) {
 	}
 }
 
+// A folder the storage could not create is not a copy that worked: the client gets the error of
+// the storage and the copy stops, where it used to answer 201 and go on.
+func TestCopyOfAFolderStopsWhenTheFolderCannotBeCreated(t *testing.T) {
+	tests := map[string]struct {
+		code   rpc.Code
+		status int
+	}{
+		"internal error":    {rpc.Code_CODE_INTERNAL, http.StatusInternalServerError},
+		"not found":         {rpc.Code_CODE_NOT_FOUND, http.StatusNotFound},
+		"permission denied": {rpc.Code_CODE_PERMISSION_DENIED, http.StatusForbidden},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			gw := mockgateway.NewMockGatewayAPIClient(t)
+			gw.EXPECT().CreateContainer(mock.Anything, mock.Anything).Return(
+				&provider.CreateContainerResponse{Status: &rpc.Status{Code: tt.code}}, nil).Once()
+			s := &svc{c: &Config{}}
+			cp := &copy{
+				sourceInfo:  &provider.ResourceInfo{Type: provider.ResourceType_RESOURCE_TYPE_CONTAINER, Path: "/src"},
+				destination: &provider.Reference{Path: "/dst"},
+				depth:       "infinity",
+			}
+			r := httptest.NewRequest(MethodCopy, "/src", nil)
+			w := httptest.NewRecorder()
+
+			err := s.executePathCopy(context.Background(), gw, w, r, cp)
+
+			if err == nil {
+				t.Fatal("the copy went on after a failed folder")
+			}
+			if w.Code != tt.status {
+				t.Fatalf("status %d, want %d", w.Code, tt.status)
+			}
+		})
+	}
+}
+
 func TestMoveAndCopyReportFailedStat(t *testing.T) {
 	tests := []struct {
 		name     string

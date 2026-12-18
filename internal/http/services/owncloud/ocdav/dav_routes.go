@@ -369,7 +369,7 @@ func (s *svc) ocm(base string) enterFunc {
 		ctx = appctx.ContextSetToken(ctx, authRes.Token)
 		ctx = appctx.ContextSetUser(ctx, authRes.User)
 		ctx = metadata.AppendToOutgoingContext(ctx, appctx.TokenHeader, authRes.Token)
-		ctx = context.WithValue(ctx, ctxOCM, true)
+		ctx = context.WithValue(ctx, ctxOCM, ocmRoute{authType: authType, token: token, shareID: ocmshare, shareInURL: mode == "bearer"})
 		ctx = context.WithValue(ctx, ctxKeyBaseURI, base)
 
 		log.Info().Str("mode", mode).Str("ocmshare", ocmshare).Interface("user", authRes.User).Msg("remote OCM access authenticated")

@@ -20,6 +20,7 @@ package ocdav
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"path"
@@ -69,7 +70,7 @@ func (s *svc) handlePathCopy(w http.ResponseWriter, r *http.Request, ns string) 
 	dst, err := extractDestination(r, ns)
 	if err != nil {
 		appctx.GetLogger(ctx).Warn().Msg("HTTP COPY: failed to extract destination")
-		w.WriteHeader(http.StatusBadRequest)
+		w.WriteHeader(destinationErrorStatus(err))
 		return
 	}
 
@@ -115,6 +116,10 @@ func (s *svc) handlePathCopy(w http.ResponseWriter, r *http.Request, ns string) 
 	}
 
 	err = s.executePathCopy(ctx, client, w, r, cp)
+	if errors.Is(err, errCopyAnswered) {
+		// the failure is already told to the client, and the copy stopped there
+		return
+	}
 	if err != nil {
 		sublog.Error().Err(err).Str("depth", cp.depth).Msg("error executing path copy")
 		w.WriteHeader(http.StatusInternalServerError)
@@ -123,6 +128,9 @@ func (s *svc) handlePathCopy(w http.ResponseWriter, r *http.Request, ns string) 
 		w.WriteHeader(cp.successCode)
 	}
 }
+
+// errCopyAnswered ends a copy whose failure was already written to the response.
+var errCopyAnswered = errors.New("copy stopped, the response is written")
 
 func (s *svc) executePathCopy(ctx context.Context, client gateway.GatewayAPIClient, w http.ResponseWriter, r *http.Request, cp *copy) error {
 	log := appctx.GetLogger(ctx)
@@ -146,8 +154,10 @@ func (s *svc) executePathCopy(ctx context.Context, client gateway.GatewayAPIClie
 					message: m,
 				}, "")
 				HandleWebdavError(log, w, b, err)
+				return errCopyAnswered
 			}
-			return nil
+			HandleErrorStatus(log, w, createRes.Status)
+			return errCopyAnswered
 		}
 
 		// TODO: also copy properties: https://tools.ietf.org/html/rfc4918#section-9.8.2
@@ -166,7 +176,7 @@ func (s *svc) executePathCopy(ctx context.Context, client gateway.GatewayAPIClie
 		}
 		if res.Status.Code != rpc.Code_CODE_OK {
 			w.WriteHeader(http.StatusInternalServerError)
-			return nil
+			return errCopyAnswered
 		}
 
 		for i := range res.Infos {
@@ -230,10 +240,10 @@ func (s *svc) executePathCopy(ctx context.Context, client gateway.GatewayAPIClie
 					message: m,
 				}, "")
 				HandleWebdavError(log, w, b, err)
-				return nil
+				return errCopyAnswered
 			}
 			HandleErrorStatus(log, w, uRes.Status)
-			return nil
+			return errCopyAnswered
 		}
 
 		var uploadEP, uploadToken string
@@ -382,7 +392,8 @@ func (s *svc) prepareCopy(ctx context.Context, w http.ResponseWriter, r *http.Re
 			return nil
 		}
 
-		if overwrite == "F" {
+		if overwrite == "F" || ctx.Value(ctxOCM) != nil {
+			// a share cannot replace a file in one step, and deleting first would lose it if the copy fails
 			log.Warn().Str("overwrite", overwrite).Msg("dst already exists")
 			w.WriteHeader(http.StatusPreconditionFailed)
 			m := fmt.Sprintf("Could not overwrite Resource %v", dstRef.Path)

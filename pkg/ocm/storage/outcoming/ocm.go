@@ -330,15 +330,29 @@ func resolveOCMSharePath(resourcePath string, isContainer bool, rel string) (str
 }
 
 func (d *driver) translateOCMShareResourceToCS3Ref(ctx context.Context, resID *provider.ResourceId, rel string) (*provider.Reference, error) {
+	refs, err := d.translateOCMShareResourceToCS3Refs(ctx, resID, rel)
+	if err != nil {
+		return nil, err
+	}
+	return refs[0], nil
+}
+
+// translateOCMShareResourceToCS3Refs reads the share root once and resolves every path against it,
+// so the references of one request cannot come from two different locations of the shared folder.
+func (d *driver) translateOCMShareResourceToCS3Refs(ctx context.Context, resID *provider.ResourceId, rels ...string) ([]*provider.Reference, error) {
 	info, err := d.stat(ctx, &provider.Reference{ResourceId: resID})
 	if err != nil {
 		return nil, err
 	}
-	p, ok := resolveOCMSharePath(info.Path, info.Type == provider.ResourceType_RESOURCE_TYPE_CONTAINER, rel)
-	if !ok {
-		return nil, errtypes.NotFound(rel)
+	refs := make([]*provider.Reference, 0, len(rels))
+	for _, rel := range rels {
+		p, ok := resolveOCMSharePath(info.Path, info.Type == provider.ResourceType_RESOURCE_TYPE_CONTAINER, rel)
+		if !ok {
+			return nil, errtypes.NotFound(rel)
+		}
+		refs = append(refs, &provider.Reference{Path: p})
 	}
-	return &provider.Reference{Path: p}, nil
+	return refs, nil
 }
 
 func (d *driver) CreateDir(ctx context.Context, ref *provider.Reference) error {
@@ -411,7 +425,46 @@ func (d *driver) Delete(ctx context.Context, ref *provider.Reference) error {
 }
 
 func (d *driver) Move(ctx context.Context, from, to *provider.Reference) error {
-	return errtypes.NotSupported("not yet implemented")
+	share, fromRel, err := d.shareAndRelativePathFromRef(ctx, from)
+	if err != nil {
+		return err
+	}
+	toShare, toRel, err := d.shareAndRelativePathFromRef(ctx, to)
+	if err != nil {
+		return err
+	}
+	if share.GetId().GetOpaqueId() != toShare.GetId().GetOpaqueId() {
+		return errtypes.PermissionDenied("a resource cannot be moved to another share")
+	}
+	// the root is what the share is: it can neither be moved nor replaced
+	if filepath.Clean(fromRel) == "." || filepath.Clean(toRel) == "." {
+		return errtypes.PermissionDenied("the share root cannot be moved")
+	}
+
+	return d.opFromUser(ctx, share.Creator, func(ctx context.Context) error {
+		refs, err := d.translateOCMShareResourceToCS3Refs(ctx, share.ResourceId, fromRel, toRel)
+		if err != nil {
+			return err
+		}
+		src, dst := refs[0], refs[1]
+		// every name in a share of one file is that file
+		if src.Path == dst.Path {
+			return errtypes.PermissionDenied("there is nothing to move inside this share")
+		}
+		gw, err := service.Gateway(ctx)
+		if err != nil {
+			return err
+		}
+		res, err := gw.Move(ctx, &provider.MoveRequest{Source: src, Destination: dst})
+		switch {
+		case err != nil:
+			return err
+		case res.Status.Code != rpcv1beta1.Code_CODE_OK:
+			// TODO: better error handling
+			return errtypes.InternalError(res.Status.Message)
+		}
+		return nil
+	})
 }
 
 func (d *driver) opFromUser(ctx context.Context, userID *userv1beta1.UserId, f func(ctx context.Context) error) error {
