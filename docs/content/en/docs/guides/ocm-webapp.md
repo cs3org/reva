@@ -58,6 +58,12 @@ existing share. The names must equal the app names of the app registry. The
 `write` permission of the share gives edit access, otherwise the app opens
 read-only.
 
+When the app provider asks for a frame, as the WOPI driver does, the app opens
+in a frame on this page. The app must allow the origin of `webapp_endpoint` as
+frame ancestor, for Collabora with `net.frame_ancestors`. A
+`Content-Security-Policy` added by a reverse proxy must allow the form, the
+frame and the script of this page.
+
 Invalid enabled configuration fails startup with a bad-request error rather
 than silently offering an incomplete webapp.
 

@@ -3,10 +3,12 @@ package appprovider
 import (
 	"maps"
 	"net/http"
+	"net/url"
 	"path"
 	"slices"
 	"strings"
 
+	apppb "github.com/cs3org/go-cs3apis/cs3/app/provider/v1beta1"
 	gateway "github.com/cs3org/go-cs3apis/cs3/gateway/v1beta1"
 	rpc "github.com/cs3org/go-cs3apis/cs3/rpc/v1beta1"
 	ocm "github.com/cs3org/go-cs3apis/cs3/sharing/ocm/v1beta1"
@@ -21,8 +23,8 @@ const maxOCMOpenBody = 64 << 10
 
 // handleOCMOpen opens a shared resource for a remote OCM user. The remote
 // server exchanged the share secret at /ocm/token, and its user's browser posts
-// the resulting token here. The page answers with the form that hands the
-// browser over to the app.
+// the resulting token here. A GET opens in a frame only when the provider
+// requests one and the launcher policy allows the app URL.
 func (s *svc) handleOCMOpen(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	log := appctx.GetLogger(ctx)
@@ -142,12 +144,20 @@ func (s *svc) handleOCMOpen(w http.ResponseWriter, r *http.Request) {
 	}
 
 	appURL := openRes.GetAppUrl()
-	if appURL.GetMethod() != http.MethodPost {
+	post := appURL.GetMethod() == http.MethodPost
+	framed := appURL.GetTarget() == apppb.Target_TARGET_IFRAME
+	action, origin, err := launcher.FormTarget(appURL.GetAppUrl())
+	if !post && (!framed || err != nil) {
+		u, parseErr := url.Parse(appURL.GetAppUrl())
+		if appURL.GetMethod() != http.MethodGet || parseErr != nil || u.Hostname() == "" ||
+			(u.Scheme != "http" && u.Scheme != "https") {
+			fail(http.StatusBadRequest, "The shared application cannot be launched.")
+			return
+		}
 		launcher.SetHeaders(w, "", "")
 		http.Redirect(w, r, appURL.GetAppUrl(), http.StatusSeeOther)
 		return
 	}
-	action, origin, err := launcher.FormTarget(appURL.GetAppUrl())
 	if err != nil {
 		log.Error().Err(err).Msg("ocm open: app URL refused")
 		fail(http.StatusBadRequest, "The shared application cannot be launched.")
@@ -158,7 +168,13 @@ func (s *svc) handleOCMOpen(w http.ResponseWriter, r *http.Request) {
 	for _, name := range slices.Sorted(maps.Keys(params)) {
 		fields = append(fields, launcher.Field{Name: name, Value: params[name]})
 	}
-	if err := launcher.WriteForm(w, nonce, action, origin, fields); err != nil {
+	if framed {
+		title := path.Base(path.Join(shareRes.GetShare().GetName(), rel))
+		err = launcher.WriteFrame(w, nonce, title, action, origin, post, fields)
+	} else {
+		err = launcher.WriteForm(w, nonce, action, origin, fields)
+	}
+	if err != nil {
 		log.Error().Msg("ocm open: error writing launcher page")
 	}
 }
