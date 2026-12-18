@@ -504,6 +504,17 @@ func TestResolveOCMSharePath(t *testing.T) {
 		{"dir root", dir, true, "", dir, true},
 		{"dir child", dir, true, "./notes.txt", dir + "/notes.txt", true},
 		{"dir nested child", dir, true, "./sub/notes.txt", dir + "/sub/notes.txt", true},
+		// Folder share: a path that leaves the folder is refused, one that dips below a name and returns is not.
+		{"dir parent rejected", dir, true, "..", "", false},
+		{"dir sibling rejected", dir, true, "../other/secret.txt", "", false},
+		{"dir sibling rejected after dot", dir, true, "./../other", "", false},
+		{"dir sibling rejected after a name", dir, true, "sub/../../other", "", false},
+		{"dir dot dot inside", dir, true, "sub/../notes.txt", dir + "/notes.txt", true},
+		{"dir back at the root", dir, true, "sub/..", dir, true},
+		{"dir dotted names", dir, true, "./a..b/..c/d..", dir + "/a..b/..c/d..", true},
+		// Single-file share: leaving the share is refused here too, instead of resolving to the file.
+		{"file parent rejected", file, false, "..", "", false},
+		{"file sibling rejected", file, false, "../other.txt", "", false},
 	}
 
 	for _, tc := range tests {

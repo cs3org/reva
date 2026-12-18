@@ -133,7 +133,11 @@ func checkStorageRefForOCMShare(s *ocmv1beta1.Share, r *provider.Reference, ns s
 	// Bare namespace root (e.g. "/ocm") is allowed for mount-point PROPFIND. Safety: empty-share
 	// exchanged-token auth requires exactly one OCM share scope, so multi-share ambiguity is
 	// rejected before reaching here.
+	// The path is cleaned first, as the driver does, so a later ".." cannot move it to another share.
 	refPath := r.GetPath()
+	if refPath != "" {
+		refPath = path.Clean(refPath)
+	}
 	if refPath == ns {
 		return true
 	}
