@@ -43,7 +43,7 @@ func (s *svc) handlePathMove(w http.ResponseWriter, r *http.Request, ns string) 
 	dstPath, err := extractDestination(r, ns)
 	if err != nil {
 		appctx.GetLogger(ctx).Warn().Msg("HTTP MOVE: failed to extract destination")
-		w.WriteHeader(http.StatusBadRequest)
+		w.WriteHeader(destinationErrorStatus(err))
 		return
 	}
 
@@ -154,7 +154,8 @@ func (s *svc) handleMove(ctx context.Context, w http.ResponseWriter, r *http.Req
 			return
 		}
 
-		if overwrite == "F" {
+		if overwrite == "F" || ctx.Value(ctxOCM) != nil {
+			// a share cannot replace a file in one step, and deleting first would lose it if the move fails
 			log.Warn().Str("overwrite", overwrite).Msg("dst already exists")
 			w.WriteHeader(http.StatusPreconditionFailed) // 412, see https://tools.ietf.org/html/rfc4918#section-9.9.4
 			return

@@ -186,3 +186,29 @@ func ocmInternalPath(authType, token, shareID, relPath string) (string, bool) {
 	}
 	return internalPath, false
 }
+
+// ocmRoute is how a remote request reached a share. The destination of a MOVE or
+// a COPY has to be routed like the source is, or it lands outside the share.
+type ocmRoute struct {
+	authType string
+	token    string
+	shareID  string
+	// shareInURL is set when the client puts the share id in the URL. The
+	// legacy Basic mode does not: its secret alone names the share.
+	shareInURL bool
+}
+
+// destination returns where the path of a Destination header, taken relative to
+// the base URI, lives in the share's namespace.
+func (o ocmRoute) destination(rel string) (string, error) {
+	if o.shareInURL {
+		share, rest := segment(rel)
+		if share != o.shareID {
+			return "", errDestinationOutsideShare
+		}
+		rel = rest
+	}
+	// anchoring the path at the root keeps dot-dot segments inside the share
+	internalPath, _ := ocmInternalPath(o.authType, o.token, o.shareID, path.Clean("/"+rel))
+	return internalPath, nil
+}

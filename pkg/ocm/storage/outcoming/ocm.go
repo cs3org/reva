@@ -192,6 +192,31 @@ func shareIDFromContextScopes(ctx context.Context) string {
 	return shares[0].Id.GetOpaqueId()
 }
 
+// candidateInContextScopes reports whether candidate may be served for this caller. A caller
+// whose token scope holds OCM shares reaches the id or token of those shares only, and one
+// whose OCM scope cannot be read reaches nothing. Without an OCM scope (the owner's own
+// services) any candidate is left to the repository lookup.
+func candidateInContextScopes(ctx context.Context, candidate string) bool {
+	scopes, ok := appctx.ContextGetScopes(ctx)
+	if !ok || len(scopes) == 0 {
+		return true
+	}
+	shares, err := authscope.GetOCMSharesFromScopes(scopes)
+	if err != nil {
+		// the caller is scoped to OCM shares but the scope cannot be read: nothing is served for it
+		return false
+	}
+	if len(shares) == 0 {
+		return true
+	}
+	for _, share := range shares {
+		if candidate == share.GetId().GetOpaqueId() || (share.GetToken() != "" && candidate == share.GetToken()) {
+			return true
+		}
+	}
+	return false
+}
+
 // Only use scoped shares that already carry enough metadata to execute
 // sender-side operations directly. Older or incomplete scope payloads fall back
 // to repository resolution. When candidate is empty, exactly one complete
@@ -243,8 +268,18 @@ func (d *driver) shareAndRelativePathFromRef(ctx context.Context, ref *provider.
 		// so root-mounted requests still resolve to the intended share.
 		candidate = shareIDFromContextScopes(ctx)
 	}
+	if candidate != "" && !candidateInContextScopes(ctx, candidate) {
+		// A caller scoped to OCM shares only reaches those shares, not another one that exists.
+		return nil, "", errtypes.NotFound(candidate)
+	}
 	if share := shareFromContextScopes(ctx, candidate); share != nil {
 		return share, relPath, nil
+	}
+
+	if candidate == "" && !candidateInContextScopes(ctx, "") {
+		// A request that names no share and does not pick out one complete scoped share is not the
+		// repository's to answer for a caller scoped to OCM shares.
+		return nil, "", errtypes.NotFound(candidate)
 	}
 
 	log := appctx.GetLogger(ctx)
@@ -262,34 +297,62 @@ func (d *driver) shareAndRelativePathFromRef(ctx context.Context, ref *provider.
 	return share, relPath, nil
 }
 
+// cleanShareRelativePath cleans a path relative to the share root. A path that would
+// leave the share, such as "../other", is refused: it never names anything in the share.
+func cleanShareRelativePath(rel string) (string, bool) {
+	clean := filepath.Clean(makeRelative(rel))
+	if clean == ".." || strings.HasPrefix(clean, "../") {
+		return "", false
+	}
+	return clean, true
+}
+
 // resolveOCMSharePath maps a relative path sent by a remote OCM receiver onto the
 // shared resource. A folder share nests the child beneath the shared container. A
 // single-file share has exactly one resource, so the receiver-supplied name carries no
 // routing information: both the share root and any single-segment child resolve to the
 // file itself. This avoids building "<file>/<file>" (which fails to stat and surfaces as
 // HTTP 500 to the receiver) and tolerates receivers whose appended name differs from the
-// storage path base. Nested paths under a file share are rejected as malformed.
+// storage path base. Nested paths under a file share are rejected as malformed, and so is
+// any path that leaves the share, for folder and file shares alike.
 func resolveOCMSharePath(resourcePath string, isContainer bool, rel string) (string, bool) {
+	rel, ok := cleanShareRelativePath(rel)
+	if !ok {
+		return "", false
+	}
 	if isContainer {
 		return filepath.Join(resourcePath, rel), true
 	}
-	child := strings.TrimPrefix(filepath.Clean("/"+rel), "/")
-	if child == "" || !strings.Contains(child, "/") {
+	if rel == "." || !strings.Contains(rel, "/") {
 		return resourcePath, true
 	}
 	return "", false
 }
 
 func (d *driver) translateOCMShareResourceToCS3Ref(ctx context.Context, resID *provider.ResourceId, rel string) (*provider.Reference, error) {
+	refs, err := d.translateOCMShareResourceToCS3Refs(ctx, resID, rel)
+	if err != nil {
+		return nil, err
+	}
+	return refs[0], nil
+}
+
+// translateOCMShareResourceToCS3Refs reads the share root once and resolves every path against it,
+// so the references of one request cannot come from two different locations of the shared folder.
+func (d *driver) translateOCMShareResourceToCS3Refs(ctx context.Context, resID *provider.ResourceId, rels ...string) ([]*provider.Reference, error) {
 	info, err := d.stat(ctx, &provider.Reference{ResourceId: resID})
 	if err != nil {
 		return nil, err
 	}
-	p, ok := resolveOCMSharePath(info.Path, info.Type == provider.ResourceType_RESOURCE_TYPE_CONTAINER, rel)
-	if !ok {
-		return nil, errtypes.NotFound(rel)
+	refs := make([]*provider.Reference, 0, len(rels))
+	for _, rel := range rels {
+		p, ok := resolveOCMSharePath(info.Path, info.Type == provider.ResourceType_RESOURCE_TYPE_CONTAINER, rel)
+		if !ok {
+			return nil, errtypes.NotFound(rel)
+		}
+		refs = append(refs, &provider.Reference{Path: p})
 	}
-	return &provider.Reference{Path: p}, nil
+	return refs, nil
 }
 
 func (d *driver) CreateDir(ctx context.Context, ref *provider.Reference) error {
@@ -362,7 +425,46 @@ func (d *driver) Delete(ctx context.Context, ref *provider.Reference) error {
 }
 
 func (d *driver) Move(ctx context.Context, from, to *provider.Reference) error {
-	return errtypes.NotSupported("not yet implemented")
+	share, fromRel, err := d.shareAndRelativePathFromRef(ctx, from)
+	if err != nil {
+		return err
+	}
+	toShare, toRel, err := d.shareAndRelativePathFromRef(ctx, to)
+	if err != nil {
+		return err
+	}
+	if share.GetId().GetOpaqueId() != toShare.GetId().GetOpaqueId() {
+		return errtypes.PermissionDenied("a resource cannot be moved to another share")
+	}
+	// the root is what the share is: it can neither be moved nor replaced
+	if filepath.Clean(fromRel) == "." || filepath.Clean(toRel) == "." {
+		return errtypes.PermissionDenied("the share root cannot be moved")
+	}
+
+	return d.opFromUser(ctx, share.Creator, func(ctx context.Context) error {
+		refs, err := d.translateOCMShareResourceToCS3Refs(ctx, share.ResourceId, fromRel, toRel)
+		if err != nil {
+			return err
+		}
+		src, dst := refs[0], refs[1]
+		// every name in a share of one file is that file
+		if src.Path == dst.Path {
+			return errtypes.PermissionDenied("there is nothing to move inside this share")
+		}
+		gw, err := service.Gateway(ctx)
+		if err != nil {
+			return err
+		}
+		res, err := gw.Move(ctx, &provider.MoveRequest{Source: src, Destination: dst})
+		switch {
+		case err != nil:
+			return err
+		case res.Status.Code != rpcv1beta1.Code_CODE_OK:
+			// TODO: better error handling
+			return errtypes.InternalError(res.Status.Message)
+		}
+		return nil
+	})
 }
 
 func (d *driver) opFromUser(ctx context.Context, userID *userv1beta1.UserId, f func(ctx context.Context) error) error {
