@@ -27,6 +27,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	gateway "github.com/cs3org/go-cs3apis/cs3/gateway/v1beta1"
 	userpb "github.com/cs3org/go-cs3apis/cs3/identity/user/v1beta1"
@@ -53,6 +54,7 @@ const (
 	EventDeepStart     = DeepJobName + ".start"
 	EventDeepChange    = DeepJobName + ".change"
 	EventDeepSkipSpace = DeepJobName + ".skipspace"
+	EventDeepSkipNode  = DeepJobName + ".skipnode"
 	EventDeepFail      = DeepJobName + ".fail"
 	EventDeepEnd       = DeepJobName + ".end"
 )
@@ -230,6 +232,9 @@ type DeepReport struct {
 	// could not be compared or because a share appeared while the run was
 	// comparing them.
 	SkippedSpaces []string
+	// SkippedNodes is the number of skipped nodes. Nodes may be skipped if
+	// their name contains invalid UTF-8.
+	SkippedNodes int
 	// Failed is the number of spaces where applying the changes stopped at a
 	// failure. The changes after that one are not on the storage.
 	Failed int
@@ -360,6 +365,7 @@ func (j *DeepJob) run(ctx context.Context, spaceID string, rep rjobs.Reporter) (
 		Int("updated", report.Updated).
 		Int("deleted", report.Deleted).
 		Int("skipped_spaces", len(report.SkippedSpaces)).
+		Int("skipped_nodes", report.SkippedNodes).
 		Int("failed", report.Failed).
 		Msg("reconciliation: run ended")
 
@@ -420,11 +426,18 @@ func (j *DeepJob) reconcileSpace(ctx context.Context, log *zerolog.Logger, repor
 		}
 	}
 
-	cs, seen, err := j.runAnalysis(ctx, gw, uids, p, controlChannel, rep)
+	cs, seen, skipped, err := j.runAnalysis(ctx, gw, uids, p, controlChannel, rep)
 	if err != nil {
 		return nil, err
 	}
 	report.Spaces++
+	report.SkippedNodes += len(skipped)
+	for _, s := range skipped {
+		log.Warn().
+			Str("event", EventDeepSkipNode).
+			Str("path", s).
+			Msg("reconciliation: path is not valid UTF-8, node left untouched")
+	}
 
 	if j.DryRun || len(cs) == 0 {
 		j.writeJournal(log, report, cs, nil)
@@ -455,11 +468,12 @@ func (j *DeepJob) reconcileSpace(ctx context.Context, log *zerolog.Logger, repor
 }
 
 // runAnalysis also returns the ids of the shares it compared, so the caller
-// can tell a share created after the listing.
-func (j *DeepJob) runAnalysis(ctx context.Context, gw gateway.GatewayAPIClient, uids uidCache, p RunParameters, storage ReconcileMethods, rep rjobs.Reporter) (ChangeSet, map[string]struct{}, error) {
+// can tell a share created after the listing, and the paths of the nodes it
+// did not compare.
+func (j *DeepJob) runAnalysis(ctx context.Context, gw gateway.GatewayAPIClient, uids uidCache, p RunParameters, storage ReconcileMethods, rep rjobs.Reporter) (ChangeSet, map[string]struct{}, []string, error) {
 	path, err := spaces.DecodeSpaceID(p.SpaceID)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 
 	// First, construct a tree which contains the "ideal" state
@@ -477,7 +491,7 @@ func (j *DeepJob) runAnalysis(ctx context.Context, gw gateway.GatewayAPIClient, 
 		},
 	})
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 
 	// Resolve the paths
@@ -497,11 +511,11 @@ func (j *DeepJob) runAnalysis(ctx context.Context, gw gateway.GatewayAPIClient, 
 			// the resource is gone, so it's safe to skip it
 			continue
 		} else if err != nil {
-			return nil, nil, errors.Wrapf(err, "reconciliation: resolving the path of share %q", s.GetId().GetOpaqueId())
+			return nil, nil, nil, errors.Wrapf(err, "reconciliation: resolving the path of share %q", s.GetId().GetOpaqueId())
 		}
 		e, err := shareToACL(ctx, gw, uids, s)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		if e != nil {
 			sharesWithPaths = append(sharesWithPaths, &ShareWithPath{
@@ -548,11 +562,19 @@ func (j *DeepJob) runAnalysis(ctx context.Context, gw gateway.GatewayAPIClient, 
 	// First some plumbing for the progress report
 	rep.Report(rjobs.Progress{Phase: "dump", Unit: "nodes"})
 	dump := storage.DumpNamespace(ctx, path)
+	var skipped []string
 	counted := func(yield func(NSDumpInfo, error) bool) {
 		var n int
 		for e, err := range dump {
 			if n++; n%10000 == 0 {
 				rep.Report(rjobs.Progress{Phase: "compare", Done: int64(n), Unit: "nodes"})
+			}
+			// The dump and the transport replace bytes that are not UTF-8 with
+			// U+FFFD. This means we have no valid path for that node and thus we
+			// skip it.
+			if err == nil && strings.ContainsRune(e.Path, utf8.RuneError) {
+				skipped = append(skipped, e.Path)
+				continue
 			}
 			if !yield(e, err) {
 				return
@@ -563,10 +585,10 @@ func (j *DeepJob) runAnalysis(ctx context.Context, gw gateway.GatewayAPIClient, 
 	// Now the actual calculation
 	changeSet, err := compare(tree, counted)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 
-	return changeSet, seen, nil
+	return changeSet, seen, skipped, nil
 }
 
 func (j *DeepJob) applyChangeSet(ctx context.Context, storage ReconcileMethods, cs ChangeSet, rep rjobs.Reporter) (int, error) {
@@ -838,6 +860,7 @@ func (r *deepRun) RunWithProgress(ctx context.Context, p rjobs.Params, rep rjobs
 		// the spaces left for the next run, named so that a run can be retried on
 		// exactly the ones it held back.
 		"skipped_spaces": report.SkippedSpaces,
+		"skipped_nodes":  report.SkippedNodes,
 		"failed":         report.Failed,
 	}, nil
 }
