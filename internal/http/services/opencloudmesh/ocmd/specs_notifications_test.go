@@ -223,7 +223,7 @@ func TestParseCollectionDeclineIsNotAFileGrant(t *testing.T) {
 	if err := reg.SetHandler(NotificationShareDeclined, h); err != nil {
 		t.Fatal(err)
 	}
-	n, err := reg.Parse([]byte(`{"notificationType":"SHARE_DECLINED","senderDomain":"b.example.org","resourceType":"collection","notification":{"file":{"providerId":"grant-1"}}}`))
+	n, err := reg.Parse([]byte(`{"notificationType":"SHARE_DECLINED","senderDomain":"b.example.org","resourceType":"collection","collectionId":"catalog-7","notification":{"collection":{"shareWith":"user@receiver.example.org"},"file":{"providerId":"grant-1"}}}`))
 	if code, ok := NotificationErrorCodeOf(err); !ok || code != NotificationErrNotImplemented || n.Class != NotificationClassRequest {
 		t.Fatalf("class %s: %v", n.Class, err)
 	}
@@ -399,5 +399,76 @@ func TestNotificationPayloadFormatting(t *testing.T) {
 		if strings.Contains(buf.String(), canary) {
 			t.Fatal("formatted notification exposed payload")
 		}
+	}
+}
+
+// Complete collection requests and declines are valid but unsupported.
+// Incomplete ones are malformed. Neither reaches the file grant handler.
+func TestParseCollectionCompleteVersusIncomplete(t *testing.T) {
+	const request = `{"notificationType":"REQUEST_SHARE","senderDomain":"b.example.org","resourceType":"collection"%s}`
+	const decline = `{"notificationType":"SHARE_DECLINED","senderDomain":"b.example.org","resourceType":"collection"%s}`
+	for _, tc := range []struct {
+		name, body string
+		class      NotificationClass
+	}{
+		{"complete request", fmt.Sprintf(request, `,"collectionId":"catalog-7","shareType":"user","notification":{"collection":{"owner":"owner@receiver.example.org","shareWith":"user@b.example.org","permissions":[]}}`), NotificationClassRequest},
+		{"incomplete request", fmt.Sprintf(request, ""), NotificationClassMalformed},
+		{"complete decline", fmt.Sprintf(decline, `,"collectionId":"catalog-7","notification":{"collection":{"shareWith":"user@receiver.example.org"},"file":{"providerId":"grant-1"}}`), NotificationClassRequest},
+		{"incomplete decline", fmt.Sprintf(decline, `,"notification":{"file":{"providerId":"grant-1"}}`), NotificationClassMalformed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reg := NewNotificationRegistry()
+			h := &recordingHandler{}
+			if err := reg.SetHandler(NotificationShareDeclined, h); err != nil {
+				t.Fatal(err)
+			}
+			n, err := reg.Parse([]byte(tc.body))
+			code, ok := NotificationErrorCodeOf(err)
+			if n.Class != tc.class || err == nil || (ok && code == NotificationErrNotImplemented) != (tc.class == NotificationClassRequest) {
+				t.Fatalf("class %s, error %v", n.Class, err)
+			}
+			if n.File != nil {
+				t.Fatalf("collection notice exposed a file grant: %#v", n.File)
+			}
+			if tc.class == NotificationClassRequest {
+				if out, err := reg.Dispatch(context.Background(), n); out != DispatchNotImplemented || err != nil {
+					t.Fatalf("dispatch %s, error %v", out, err)
+				}
+			}
+			if len(h.seen) != 0 {
+				t.Fatalf("file grant handler calls %d", len(h.seen))
+			}
+		})
+	}
+
+	reg := NewNotificationRegistry()
+	h := &recordingHandler{}
+	if err := reg.SetHandler(NotificationShareDeclined, h); err != nil {
+		t.Fatal(err)
+	}
+	n := mustParse(t, reg, `{"notificationType":"SHARE_DECLINED","senderDomain":"b.example.org","resourceType":"file","notification":{"file":{"providerId":"grant-1"}}}`)
+	if n.Class != NotificationClassSpec || n.File == nil || n.File.ProviderID != "grant-1" {
+		t.Fatalf("file decline %s %#v", n.Class, n.File)
+	}
+	if out, err := reg.Dispatch(context.Background(), n); out != DispatchHandled || err != nil || len(h.seen) != 1 {
+		t.Fatalf("file decline dispatch %s, error %v, handler calls %d", out, err, len(h.seen))
+	}
+}
+
+// collectionSize belongs to share creation and is refused on REQUEST_SHARE.
+// This extraction leaves a complete collection decline that carries it
+// unsupported rather than malformed.
+func TestParseCollectionDeclineWithCollectionSize(t *testing.T) {
+	reg := NewNotificationRegistry()
+	h := &recordingHandler{}
+	if err := reg.SetHandler(NotificationShareDeclined, h); err != nil {
+		t.Fatal(err)
+	}
+	n, err := reg.Parse([]byte(`{"notificationType":"SHARE_DECLINED","senderDomain":"b.example.org","resourceType":"collection","collectionId":"catalog-7","collectionSize":1,"notification":{"collection":{"shareWith":"user@receiver.example.org"}}}`))
+	if code, ok := NotificationErrorCodeOf(err); !ok || code != NotificationErrNotImplemented || n.Class != NotificationClassRequest {
+		t.Fatalf("class %s: %v", n.Class, err)
+	}
+	if out, err := reg.Dispatch(context.Background(), n); out != DispatchNotImplemented || err != nil || len(h.seen) != 0 {
+		t.Fatalf("dispatch %s, error %v, handler calls %d", out, err, len(h.seen))
 	}
 }

@@ -32,6 +32,7 @@ import (
 	rpc "github.com/cs3org/go-cs3apis/cs3/rpc/v1beta1"
 	"github.com/cs3org/reva/v3/internal/http/services/reqres"
 	"github.com/cs3org/reva/v3/pkg/appctx"
+	"github.com/cs3org/reva/v3/pkg/ocm/providerdomain"
 	"github.com/cs3org/reva/v3/pkg/service"
 	"github.com/cs3org/reva/v3/pkg/utils"
 	"github.com/rs/zerolog"
@@ -77,6 +78,18 @@ func (h *notifHandler) Notifications(w http.ResponseWriter, r *http.Request) {
 	// Check provider policy and signature requirements before dispatch.
 	if err := h.authenticate(ctx, w, r, body, n); err != nil {
 		return
+	}
+	if n.collectionLocalHost != "" {
+		endpoint, err := url.Parse(h.endpoint)
+		if err != nil {
+			reqres.WriteError(w, r, reqres.APIErrorServerError, "invalid local OCM endpoint", nil)
+			return
+		}
+		local, err := providerdomain.CanonicalOCMHost(endpoint.Host)
+		if err != nil || local != n.collectionLocalHost || (n.collectionSenderHost != "" && n.collectionSenderHost != n.SenderDomain) {
+			reqres.WriteError(w, r, reqres.APIErrorInvalidParameter, "invalid collection addressing", nil)
+			return
+		}
 	}
 	outcome, err := h.registry.Dispatch(ctx, n)
 	switch {
