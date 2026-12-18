@@ -21,14 +21,22 @@ package share
 import (
 	"context"
 	"errors"
+	"slices"
 
 	ocm "github.com/cs3org/go-cs3apis/cs3/sharing/ocm/v1beta1"
 	provider "github.com/cs3org/go-cs3apis/cs3/storage/provider/v1beta1"
 	"github.com/cs3org/reva/v3/pkg/errtypes"
+	"github.com/cs3org/reva/v3/pkg/permissions"
+	"google.golang.org/protobuf/proto"
 )
 
 // ParseWebDAVPermissions translates one explicit WebDAV wire permission set.
 func ParseWebDAVPermissions(names []string) (*ocm.SharePermissions, error) {
+	return ParseWebDAVPermissionsForResource(ocm.SharedResourceType_SHARE_RESOURCE_TYPE_INVALID, names)
+}
+
+// ParseWebDAVPermissionsForResource translates a wire snapshot for the given resource type.
+func ParseWebDAVPermissionsForResource(resourceType ocm.SharedResourceType, names []string) (*ocm.SharePermissions, error) {
 	var read, create, update, deleteResource, reshare bool
 	for _, name := range names {
 		switch name {
@@ -50,14 +58,13 @@ func ParseWebDAVPermissions(names []string) (*ocm.SharePermissions, error) {
 			return nil, errtypes.BadRequest("invalid WebDAV permission")
 		}
 	}
-	// CS3 upload cannot distinguish creation from overwrite.
-	if create != update {
+	if !WebDAVUploadRepresentable(resourceType, create, update) {
 		return nil, errtypes.NotSupported("asymmetric WebDAV file upload permissions")
 	}
 	return &ocm.SharePermissions{
 		Permissions: &provider.ResourcePermissions{
-			GetPath:              read || deleteResource || create,
-			Stat:                 read || deleteResource || create,
+			GetPath:              read || deleteResource || create || update,
+			Stat:                 read || deleteResource || create || update,
 			ListContainer:        read,
 			InitiateFileDownload: read,
 			InitiateFileUpload:   update,
@@ -67,6 +74,39 @@ func ParseWebDAVPermissions(names []string) (*ocm.SharePermissions, error) {
 		},
 		Reshare: reshare,
 	}, nil
+}
+
+// WebDAVUploadRepresentable distinguishes overwriting a single shared file
+// from folder upload, which cannot separate creating from overwriting children.
+func WebDAVUploadRepresentable(resourceType ocm.SharedResourceType, create, update bool) bool {
+	return create == update || resourceType == ocm.SharedResourceType_SHARE_RESOURCE_TYPE_FILE && update
+}
+
+// CheckWebDAVRepresentable refuses a WebDAV grant that the stores cannot keep
+// as asked. Create calls it before the peer hears of the share, update calls it
+// under the stored kind, and both stores call it before they write, so one rule
+// decides everywhere. Only the native roles may carry what a role mask holds
+// and the wire cannot say: Move and Uploader, and Manager with its share right.
+func CheckWebDAVRepresentable(resourceType ocm.SharedResourceType, p *provider.ResourcePermissions) error {
+	if p == nil {
+		return nil
+	}
+	names := WebDAVPermissionNames(p, false)
+	// A native role must match exactly: extra Move, container delete or share right is not the role.
+	native := func(r *permissions.Role) bool { return proto.Equal(p, r.CS3ResourcePermissions()) }
+	editor := permissions.NewEditorRole().CS3ResourcePermissions()
+	switch {
+	case p.GetAddGrant() && !native(permissions.NewManagerRole()):
+		return errtypes.BadRequest("a share cannot grant the share right")
+	case p.GetMove() && (!slices.Equal(names, WebDAVPermissionNames(editor, false)) || p.GetDeleteContainer() != editor.GetDeleteContainer()):
+		return errtypes.BadRequest("move belongs to the Editor and Manager roles only")
+	// Old rows can lack a type. They keep working as they did.
+	case resourceType == ocm.SharedResourceType_SHARE_RESOURCE_TYPE_INVALID,
+		WebDAVUploadRepresentable(resourceType, p.GetCreateContainer(), p.GetInitiateFileUpload()),
+		native(permissions.NewUploaderRole()):
+		return nil
+	}
+	return errtypes.BadRequest("a folder share must grant create and update together")
 }
 
 // WebDAVPermissionNames serializes WebDAV rights without promoting a subset to write.

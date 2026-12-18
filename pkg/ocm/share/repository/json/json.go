@@ -549,6 +549,11 @@ func (m *mgr) UpdateShare(ctx context.Context, user *userpb.User, ref *ocm.Share
 	before := proto.Clone(s).(*ocm.Share)
 
 	for _, field := range f {
+		if err := share.CheckWebDAVRepresentable(resourceType, field.GetAccessMethods().GetWebdavOptions().GetPermissions()); err != nil {
+			return nil, err
+		}
+	}
+	for _, field := range f {
 		switch u := field.Field.(type) {
 		case *ocm.UpdateOCMShareRequest_UpdateField_Expiration:
 			s.Expiration = u.Expiration

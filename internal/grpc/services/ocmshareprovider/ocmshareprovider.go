@@ -305,6 +305,18 @@ func (s *service) CreateOCMShare(ctx context.Context, req *ocm.CreateOCMShareReq
 			Status: status.NewInvalidArg(ctx, "unsupported resource type"),
 		}, nil
 	}
+	// A refusal after the peer accepted the share would leave it dangling there.
+	for _, m := range req.GetAccessMethods() {
+		// A typed nil method is rejected later, with the other malformed ones.
+		if w, ok := m.GetTerm().(*ocm.AccessMethod_WebdavOptions); !ok || w == nil {
+			continue
+		}
+		if err := share.CheckWebDAVRepresentable(resourceType, m.GetWebdavOptions().GetPermissions()); err != nil {
+			return &ocm.CreateOCMShareResponse{
+				Status: status.NewInvalidArg(ctx, err.Error()),
+			}, nil
+		}
+	}
 	// The grantee host is validated as received, before any peer is contacted.
 	grantee := req.GetGrantee().GetUserId()
 	granteeHost, err := providerdomain.CanonicalOCMHost(grantee.GetIdp())

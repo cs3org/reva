@@ -643,8 +643,11 @@ func TestOCSFilePermissionNotices(t *testing.T) {
 	}
 }
 
-func TestPermissionNoticeOmitsNormalizedWebDAVRights(t *testing.T) {
+// The SQL repository used to widen this update by itself. A repository that
+// still does must not have its widened rights announced as the requested ones.
+func TestPermissionNoticeOmitsRightsWidenedByStorage(t *testing.T) {
 	e := newEmitEnv(t)
+	e.svc.repo = widenedRepo{e.repo}
 	sh := e.outgoingOfType(t, ocm.SharedResourceType_SHARE_RESOURCE_TYPE_CONTAINER)
 	ref := &ocm.ShareReference{Spec: &ocm.ShareReference_Id{Id: sh.Id}}
 	requested, err := share.ParseWebDAVPermissions([]string{"read", "create", "update"})
@@ -895,6 +898,28 @@ func TestCommittedChangesAreNotifiedWithoutStat(t *testing.T) {
 	}
 }
 
+func TestFileEditorUpdateSendsOverwriteWithoutDelete(t *testing.T) {
+	e := newEmitEnv(t)
+	sh := e.outgoing(t)
+	ref := &ocm.ShareReference{Spec: &ocm.ShareReference_Id{Id: sh.Id}}
+	edit := permissions.NewFileEditorRole().CS3ResourcePermissions()
+	req := &ocm.UpdateOCMShareRequest{Ref: ref, Field: []*ocm.UpdateOCMShareRequest_UpdateField{{
+		Field: &ocm.UpdateOCMShareRequest_UpdateField_AccessMethods{AccessMethods: share.NewWebDavAccessMethod(edit, nil, nil)},
+	}}}
+	for range 2 {
+		res, err := e.svc.UpdateOCMShare(e.owner, req)
+		if err != nil || res.GetStatus().GetCode() != rpc.Code_CODE_OK {
+			t.Fatalf("update: %v, %v", res, err)
+		}
+	}
+	notices := requireNotices(t, e.peer, ocmd.NotificationShareChangePermission)
+	f := fileOf(notices[0])
+	got, ok := f["permissions"].([]any)
+	if !ok || !slices.Equal(got, []any{"read", "update"}) || notices[0]["resourceType"] != "file" || f["providerId"] != sh.Id.OpaqueId {
+		t.Fatalf("signed file permission notice: %v", notices[0])
+	}
+}
+
 func TestOldGrantMutationWithUnavailableResourceType(t *testing.T) {
 	for _, tc := range []struct {
 		name, itemType string
@@ -929,7 +954,7 @@ func TestOldGrantMutationWithUnavailableResourceType(t *testing.T) {
 			}
 			if tc.code == rpc.Code_CODE_OK {
 				got, err := e.repo.GetShare(e.owner, owner, ref)
-				if err != nil || proto.Equal(got, before) || len(changedWebDAVPermissionNames(got, nil)) != 2 {
+				if err != nil || proto.Equal(got, before) || len(changedWebDAVPermissionNames(got, nil, ocm.SharedResourceType_SHARE_RESOURCE_TYPE_INVALID)) != 2 {
 					t.Errorf("permissions not persisted: %v %v", got, err)
 				}
 			} else if got, err := e.repo.GetShare(e.owner, owner, ref); err != nil || !proto.Equal(got, before) {

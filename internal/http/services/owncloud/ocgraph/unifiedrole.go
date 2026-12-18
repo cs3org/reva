@@ -511,6 +511,10 @@ func UnifiedRoleIDToDefinition(unifiedRoleID string) (*libregraph.UnifiedRoleDef
 }
 
 func UnifiedRoleToOCMPermissions(unifiedRoleID string) *provider.ResourcePermissions {
+	// Editor would let the other server delete the shared file.
+	if unifiedRoleID == permissions.UnifiedRoleFileEditorID {
+		return permissions.NewFileEditorRole().CS3ResourcePermissions()
+	}
 	definition, exists := UnifiedRoleIDToDefinition(unifiedRoleID)
 	if !exists {
 		return nil

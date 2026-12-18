@@ -366,6 +366,10 @@ func (s *svc) share(w http.ResponseWriter, r *http.Request) {
 				handleBadRequest(ctx, errors.New("invalid remote recipient address, must be remote_user_id@remote_ocm_fqdn"), w)
 				return
 			}
+			if roles[0] == permissions.UnifiedRoleFileEditorID && statRes.Info.Type != provider.ResourceType_RESOURCE_TYPE_FILE {
+				handleBadRequest(ctx, errors.New("File Editor applies to files only"), w)
+				return
+			}
 			resp, err := s.createOCMShare(ctx, gw, resourceId, ocmUser, roles[0])
 			if err != nil {
 				log.Error().Err(err).Msg("")
