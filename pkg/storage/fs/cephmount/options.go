@@ -57,6 +57,24 @@ type Options struct {
 	// not be set in the driver configuration.
 	SpaceDepth int `mapstructure:"space_depth"`
 
+	// EnableRecycle makes Delete move items to the recycle bin of their space,
+	// instead of removing them. RecycleLevel sets where the bin is.
+	EnableRecycle bool `mapstructure:"enable_recycle"`
+
+	// RecycleDir is the name of the recycle bin folder, .recycle by default. The
+	// Samba VFS plugin must use the same name.
+	RecycleDir string `mapstructure:"recycle_dir"`
+
+	// RecycleLevel is how many folders above a space root the RecycleDir folder is,
+	// with the rest of the space path below it: the space c/proj has its bin in
+	// c/proj/.recycle with 0, the default, in c/.recycle/proj with 1, and in
+	// .recycle/c/proj with 2. With 0, deleted items count in the quota of the
+	// space. A higher level needs spaces without a CephFS quota, as CephFS clients
+	// refuse a rename between two quota realms. The bin must be on the same mount
+	// as the spaces, as rename(2) cannot move between mounts. With space_depth 0,
+	// the bin is in the only space.
+	RecycleLevel int `mapstructure:"recycle_level"`
+
 	// Simplified Ceph configuration - just paste the fstab entry
 	FstabEntry string `mapstructure:"fstabentry"` // Complete fstab line for Ceph mount
 	RootDir    string `mapstructure:"root_dir"`   // Root directory for the Ceph mount
@@ -71,6 +89,10 @@ type Options struct {
 func (c *Options) ApplyDefaults() {
 	if c.UploadFolder == "" {
 		c.UploadFolder = ".uploads"
+	}
+
+	if c.RecycleDir == "" {
+		c.RecycleDir = ".recycle"
 	}
 
 	// Nobody user/group defaults (commonly 65534 on Linux systems)
