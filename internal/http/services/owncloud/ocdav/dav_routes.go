@@ -20,10 +20,12 @@ package ocdav
 
 import (
 	"context"
+	"errors"
 	gstatus "google.golang.org/grpc/status"
 	"net/http"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	rpc "github.com/cs3org/go-cs3apis/cs3/rpc/v1beta1"
@@ -35,6 +37,7 @@ import (
 	"github.com/cs3org/reva/v3/pkg/service"
 	"github.com/cs3org/reva/v3/pkg/spaces"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/protobuf/proto"
 )
 
 // enterFunc prepares a request for the operation its method names: it strips
@@ -284,6 +287,29 @@ func (s *svc) spaces(base string) enterFunc {
 	}
 }
 
+const maskedOCMCredential = "***"
+
+// A third-party copy can use the entire URL userinfo as a bearer token.
+var ocmTransferUserinfo = regexp.MustCompile(`^([A-Za-z][A-Za-z0-9+.-]*:)?//[^/?#]*@`)
+
+func maskedOCMHeaders(headers http.Header) http.Header {
+	headers = headers.Clone()
+	for name, values := range headers {
+		switch strings.ToLower(name) {
+		case "authorization", "proxy-authorization", "cookie", appctx.TokenHeader,
+			"x-auth-token", "ocm-token", "public-token", "x-reva-transfer", "transferheaderauthorization":
+			for i := range values {
+				values[i] = maskedOCMCredential
+			}
+		case "destination", "source":
+			for i, value := range values {
+				values[i] = ocmTransferUserinfo.ReplaceAllString(value, "${1}//"+maskedOCMCredential+"@")
+			}
+		}
+	}
+	return headers
+}
+
 // ocm serves a share received from another provider. The request carries its
 // own credentials, either an exchanged JWT or the legacy shared secret, so it
 // is authenticated here rather than by the auth middleware.
@@ -321,7 +347,7 @@ func (s *svc) ocm(base string) enterFunc {
 			authType = "ocmshares"
 			mode = "legacy"
 		} else {
-			log.Info().Any("url", r.URL.Path).Any("headers", r.Header).Msg("unauthenticated remote OCM access")
+			log.Info().Any("url", r.URL.Path).Any("headers", maskedOCMHeaders(r.Header)).Msg("unauthenticated remote OCM access")
 			w.WriteHeader(http.StatusUnauthorized)
 			return nil, "", false
 		}
@@ -329,23 +355,36 @@ func (s *svc) ocm(base string) enterFunc {
 		authRes, err := handleOCMAuth(ctx, c, ocmshare, token, authType)
 		switch {
 		case err != nil:
+			if token != "" && strings.Contains(err.Error(), token) {
+				err = errors.New(strings.ReplaceAll(err.Error(), token, maskedOCMCredential))
+			}
 			log.Info().Err(err).Str("mode", mode).Msg("error authenticating remote OCM access")
 			w.WriteHeader(http.StatusInternalServerError)
 			return nil, "", false
 		case authRes.Status.Code == rpc.Code_CODE_PERMISSION_DENIED:
-			log.Info().Str("token", token).Str("mode", mode).Msg("permission denied in remote OCM access")
+			log.Info().Str("token", maskedOCMCredential).Str("mode", mode).Str("ocmshare", ocmshare).Str("remote", r.RemoteAddr).
+				Msg("permission denied in remote OCM access")
 			w.WriteHeader(http.StatusUnauthorized)
 			return nil, "", false
 		case authRes.Status.Code == rpc.Code_CODE_UNAUTHENTICATED:
-			log.Info().Str("token", token).Str("mode", mode).Msg("unauthorized token in remote OCM access")
+			log.Info().Str("token", maskedOCMCredential).Str("mode", mode).Str("ocmshare", ocmshare).Str("remote", r.RemoteAddr).
+				Msg("unauthorized token in remote OCM access")
 			w.WriteHeader(http.StatusUnauthorized)
 			return nil, "", false
 		case authRes.Status.Code == rpc.Code_CODE_NOT_FOUND:
-			log.Info().Str("token", token).Str("mode", mode).Msg("invalid token in remote OCM access")
+			log.Info().Str("token", maskedOCMCredential).Str("mode", mode).Str("ocmshare", ocmshare).Str("remote", r.RemoteAddr).
+				Msg("invalid token in remote OCM access")
 			w.WriteHeader(http.StatusUnauthorized)
 			return nil, "", false
 		case authRes.Status.Code != rpc.Code_CODE_OK:
-			log.Error().Str("token", token).Str("mode", mode).Interface("status", authRes.Status).Msg("grpc auth request failed in remote OCM access")
+			status := proto.CloneOf(authRes.Status)
+			if token != "" {
+				status.Message = strings.ReplaceAll(status.Message, token, maskedOCMCredential)
+				status.Trace = strings.ReplaceAll(status.Trace, token, maskedOCMCredential)
+				status.TargetUri = strings.ReplaceAll(status.TargetUri, token, maskedOCMCredential)
+			}
+			log.Error().Str("token", maskedOCMCredential).Str("mode", mode).Str("ocmshare", ocmshare).Str("remote", r.RemoteAddr).
+				Interface("status", status).Msg("grpc auth request failed in remote OCM access")
 			w.WriteHeader(http.StatusInternalServerError)
 			return nil, "", false
 		}

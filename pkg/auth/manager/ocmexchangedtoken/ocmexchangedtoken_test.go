@@ -41,7 +41,7 @@ func testJWTManager() *manager {
 
 func mintTestToken(mgr *manager, shareID string) string {
 	u := &userpb.User{
-		Id: &userpb.UserId{OpaqueId: "remote-user", Idp: "remote.example.com", Type: userpb.UserType_USER_TYPE_FEDERATED},
+		Id: holder(),
 	}
 	s := &ocmv1beta1.Share{
 		Id:         &ocmv1beta1.ShareId{OpaqueId: shareID},
@@ -104,7 +104,7 @@ func TestAuthenticateEmptyShareIDSingleScopeAllows(t *testing.T) {
 func TestAuthenticateEmptyShareIDMultiScopeRejects(t *testing.T) {
 	mgr := testJWTManager()
 	u := &userpb.User{
-		Id: &userpb.UserId{OpaqueId: "remote-user", Idp: "remote.example.com", Type: userpb.UserType_USER_TYPE_FEDERATED},
+		Id: holder(),
 	}
 	s1 := &ocmv1beta1.Share{
 		Id:         &ocmv1beta1.ShareId{OpaqueId: "share-one"},
@@ -136,6 +136,8 @@ func TestAuthenticateEmptyShareIDMultiScopeRejects(t *testing.T) {
 	if _, ok := err.(errtypes.InvalidCredentials); !ok {
 		t.Errorf("expected InvalidCredentials, got %T: %v", err, err)
 	}
+
+	t.Run("ambiguous named target", testAmbiguousTarget)
 }
 
 func TestAuthenticateInvalidToken(t *testing.T) {

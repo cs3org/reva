@@ -260,26 +260,26 @@ func (h *Handler) CreateShare(w http.ResponseWriter, r *http.Request) {
 	switch shareType {
 	case int(conversions.ShareTypeUser):
 		// user collaborations default to collab
-		if role, val, err := h.extractPermissions(w, r, statRes.Info, permissions.NewManagerRole()); err == nil {
+		if role, val, err := h.extractPermissions(w, r, statRes.Info, shareType, permissions.NewManagerRole()); err == nil {
 			h.createUserShare(w, r, statRes.Info, role, val)
 		}
 	case int(conversions.ShareTypeGroup):
 		// group collaborations default to collab
-		if role, val, err := h.extractPermissions(w, r, statRes.Info, permissions.NewManagerRole()); err == nil {
+		if role, val, err := h.extractPermissions(w, r, statRes.Info, shareType, permissions.NewManagerRole()); err == nil {
 			h.createGroupShare(w, r, statRes.Info, role, val)
 		}
 	case int(conversions.ShareTypePublicLink):
 		// public links default to read only
-		if _, _, err := h.extractPermissions(w, r, statRes.Info, permissions.NewViewerRole()); err == nil {
+		if _, _, err := h.extractPermissions(w, r, statRes.Info, shareType, permissions.NewViewerRole()); err == nil {
 			h.createPublicLinkShare(w, r, statRes.Info)
 		}
 	case int(conversions.ShareTypeFederatedCloudShare):
 		// federated shares default to read only
-		if role, val, err := h.extractPermissions(w, r, statRes.Info, permissions.NewViewerRole()); err == nil {
+		if role, val, err := h.extractPermissions(w, r, statRes.Info, shareType, permissions.NewViewerRole()); err == nil {
 			h.createFederatedCloudShare(w, r, statRes.Info, role, val)
 		}
 	case int(conversions.ShareTypeSpaceMembership):
-		if role, val, err := h.extractPermissions(w, r, statRes.Info, permissions.NewViewerRole()); err == nil {
+		if role, val, err := h.extractPermissions(w, r, statRes.Info, shareType, permissions.NewViewerRole()); err == nil {
 			switch role.Name {
 			case permissions.RoleManager, permissions.RoleEditor, permissions.RoleViewer:
 				h.addSpaceMember(w, r, statRes.Info, role, val)
@@ -474,9 +474,22 @@ func (h *Handler) SendShareNotification(ctx context.Context, client gateway.Gate
 	return recipientMail, nil
 }
 
-func (h *Handler) extractPermissions(w http.ResponseWriter, r *http.Request, ri *provider.ResourceInfo, defaultPermissions *permissions.Role) (*permissions.Role, []byte, error) {
+const folderOnlyPermissions = permissions.PermissionCreate | permissions.PermissionDelete
+
+// A file editor can be requested directly or result from removing create and delete.
+func roleFor(p permissions.OcsPermissions, federatedFile bool) *permissions.Role {
+	if federatedFile && p&^permissions.PermissionCreate == permissions.PermissionRead|permissions.PermissionWrite {
+		return permissions.NewFileEditorRole()
+	}
+	return permissions.RoleFromOCSPermissions(p)
+}
+
+func (h *Handler) extractPermissions(w http.ResponseWriter, r *http.Request, ri *provider.ResourceInfo, shareType int, defaultPermissions *permissions.Role) (*permissions.Role, []byte, error) {
 	reqRole, reqPermissions := r.FormValue("role"), r.FormValue("permissions")
 	var role *permissions.Role
+
+	isFile := ri.GetType() == provider.ResourceType_RESOURCE_TYPE_FILE
+	federatedFile := isFile && shareType == int(conversions.ShareTypeFederatedCloudShare)
 
 	// the share role overrides the requested permissions
 	if reqRole != "" {
@@ -501,15 +514,14 @@ func (h *Handler) extractPermissions(w http.ResponseWriter, r *http.Request, ri 
 				}
 				return nil, nil, err
 			}
-			role = permissions.RoleFromOCSPermissions(perm)
+			role = roleFor(perm, federatedFile)
 		}
 	}
 
 	perms := role.OCSPermissions()
-	if ri != nil && ri.Type == provider.ResourceType_RESOURCE_TYPE_FILE {
+	if isFile {
 		// Single file shares should never have delete or create permissions
-		perms &^= permissions.PermissionCreate
-		perms &^= permissions.PermissionDelete
+		perms &^= folderOnlyPermissions
 		if perms == permissions.PermissionInvalid {
 			response.WriteOCSError(w, r, response.MetaBadRequest.StatusCode, "Cannot set the requested share permissions", nil)
 			return nil, nil, errors.New("cannot set the requested share permissions")
@@ -520,6 +532,7 @@ func (h *Handler) extractPermissions(w http.ResponseWriter, r *http.Request, ri 
 	if perms == permissions.PermissionNone {
 		if !ri.PermissionSet.DenyGrant {
 			response.WriteOCSError(w, r, http.StatusNotFound, "Cannot set the requested share permissions: no deny grant on resource", nil)
+			return nil, nil, errors.New("cannot set the requested share permissions")
 		}
 	} else {
 		existingPermissions := permissions.RoleFromResourcePermissions(ri.PermissionSet).OCSPermissions()
@@ -529,7 +542,7 @@ func (h *Handler) extractPermissions(w http.ResponseWriter, r *http.Request, ri 
 		}
 	}
 
-	role = permissions.RoleFromOCSPermissions(perms)
+	role = roleFor(perms, federatedFile)
 	roleMap := map[string]string{"name": role.Name}
 	val, err := json.Marshal(roleMap)
 	if err != nil {
@@ -667,8 +680,8 @@ func (h *Handler) UpdateShare(w http.ResponseWriter, r *http.Request) {
 		h.updatePublicShare(w, r, shareID)
 		return
 	}
-	if h.isFederatedShare(r, shareID) {
-		h.updateFederatedShare(w, r, shareID)
+	if federated := h.lookupFederatedShare(r, shareID); federated != nil {
+		h.updateFederatedShare(w, r, shareID, federated.GetResourceId())
 		return
 	}
 	h.updateShare(w, r, shareID) // TODO PUT is used with incomplete data to update a share}
@@ -770,7 +783,7 @@ func (h *Handler) updateShare(w http.ResponseWriter, r *http.Request, shareID st
 	response.WriteOCSSuccess(w, r, share)
 }
 
-func (h *Handler) updateFederatedShare(w http.ResponseWriter, r *http.Request, shareID string) {
+func (h *Handler) updateFederatedShare(w http.ResponseWriter, r *http.Request, shareID string, resourceID *provider.ResourceId) {
 	ctx := r.Context()
 
 	pval := r.FormValue("permissions")
@@ -796,6 +809,28 @@ func (h *Handler) updateFederatedShare(w http.ResponseWriter, r *http.Request, s
 		return
 	}
 
+	role := permissions.RoleFromOCSPermissions(perms)
+	// OCS replies include create for a file editor's upload right.
+	// Only strip delete from a recognized editor role.
+	filePerms := perms &^ permissions.PermissionCreate
+	if role.Name == permissions.RoleEditor {
+		filePerms = role.OCSPermissions() &^ folderOnlyPermissions
+	}
+	if fileRole := roleFor(filePerms, true); fileRole.Name == permissions.RoleFileEditor {
+		if resourceID == nil {
+			response.WriteOCSError(w, r, response.MetaServerError.StatusCode, "missing shared resource ID", nil)
+			return
+		}
+		info, status, err := h.getResourceInfoByID(ctx, client, resourceID)
+		if err != nil || status.GetCode() != rpc.Code_CODE_OK || info == nil {
+			response.WriteOCSError(w, r, response.MetaServerError.StatusCode, "error getting shared resource information", err)
+			return
+		}
+		if info.GetType() == provider.ResourceType_RESOURCE_TYPE_FILE {
+			role = fileRole
+		}
+	}
+
 	updateRes, err := client.UpdateOCMShare(ctx, &ocmv1beta1.UpdateOCMShareRequest{
 		Ref: &ocmv1beta1.ShareReference{
 			Spec: &ocmv1beta1.ShareReference_Id{
@@ -810,7 +845,7 @@ func (h *Handler) updateFederatedShare(w http.ResponseWriter, r *http.Request, s
 					AccessMethods: &ocmv1beta1.AccessMethod{
 						Term: &ocmv1beta1.AccessMethod_WebdavOptions{
 							WebdavOptions: &ocmv1beta1.WebDAVAccessMethod{
-								Permissions: permissions.RoleFromOCSPermissions(perms).CS3ResourcePermissions(),
+								Permissions: role.CS3ResourcePermissions(),
 							},
 						},
 					},
@@ -821,7 +856,7 @@ func (h *Handler) updateFederatedShare(w http.ResponseWriter, r *http.Request, s
 					AccessMethods: &ocmv1beta1.AccessMethod{
 						Term: &ocmv1beta1.AccessMethod_WebappOptions{
 							WebappOptions: &ocmv1beta1.WebappAccessMethod{
-								Permissions: permissions.RoleFromOCSPermissions(perms).CS3ResourcePermissions(),
+								Permissions: role.CS3ResourcePermissions(),
 							},
 						},
 					},
@@ -854,7 +889,7 @@ func (h *Handler) RemoveShare(w http.ResponseWriter, r *http.Request) {
 		h.removePublicShare(w, r, shareID)
 	case h.isUserShare(r, shareID):
 		h.removeUserShare(w, r, shareID)
-	case h.isFederatedShare(r, shareID):
+	case h.lookupFederatedShare(r, shareID) != nil:
 		h.removeFederatedShare(w, r, shareID)
 	default:
 		// The request is a remove space member request.
@@ -1486,6 +1521,9 @@ func (h *Handler) getResourceInfo(ctx context.Context, client gateway.GatewayAPI
 			return nil, nil, err
 		}
 
+		if statRes.GetStatus() == nil {
+			return nil, nil, errors.New("missing status in stat response")
+		}
 		if statRes.Status.Code != rpc.Code_CODE_OK {
 			return nil, statRes.Status, nil
 		}

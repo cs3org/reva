@@ -21,11 +21,14 @@ package ocdav
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"encoding/xml"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	gatewayv1beta1 "github.com/cs3org/go-cs3apis/cs3/gateway/v1beta1"
@@ -41,6 +44,7 @@ import (
 	"github.com/cs3org/reva/v3/pkg/storage"
 	"github.com/cs3org/reva/v3/pkg/storage/utils/localfs"
 	"github.com/cs3org/reva/v3/pkg/utils/resourceid"
+	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/mock"
 	"google.golang.org/grpc"
 )
@@ -515,5 +519,122 @@ func TestOCMInternalPathExchangedTokenUsesShareID(t *testing.T) {
 	}
 	if !updateIncomingURL {
 		t.Fatal("exchanged-token path should request ctxKeyIncomingURL update")
+	}
+}
+
+type ocmAuthGateway struct {
+	gatewayv1beta1.GatewayAPIClient
+	status *rpc.Status
+	err    error
+}
+
+func (g *ocmAuthGateway) Authenticate(context.Context, *gatewayv1beta1.AuthenticateRequest, ...grpc.CallOption) (*gatewayv1beta1.AuthenticateResponse, error) {
+	return &gatewayv1beta1.AuthenticateResponse{Status: g.status}, g.err
+}
+
+func TestOCMBearerAuthentication(t *testing.T) {
+	for name, tc := range map[string]struct {
+		header string
+		code   rpc.Code
+		err    error
+		want   int
+	}{
+		"refused":         {"Bearer aaa.bbb.secret", rpc.Code_CODE_PERMISSION_DENIED, nil, http.StatusUnauthorized},
+		"unauthenticated": {"Bearer aaa.bbb.secret", rpc.Code_CODE_UNAUTHENTICATED, nil, http.StatusUnauthorized},
+		"not found":       {"Bearer aaa.bbb.secret", rpc.Code_CODE_NOT_FOUND, nil, http.StatusUnauthorized},
+		"server fault":    {"Bearer aaa.bbb.secret", rpc.Code_CODE_INTERNAL, nil, http.StatusInternalServerError},
+		"direct bearer":   {"Bearer direct-secret", rpc.Code_CODE_PERMISSION_DENIED, nil, http.StatusUnauthorized},
+		"basic":           {"Basic", rpc.Code_CODE_UNAUTHENTICATED, nil, http.StatusUnauthorized},
+		"transport":       {"Bearer direct-secret", 0, errors.New("checking direct-secret failed"), http.StatusInternalServerError},
+	} {
+		t.Run(name, func(t *testing.T) {
+			status := &rpc.Status{Code: tc.code, Message: "refused aaa.bbb.secret", Trace: "trace-one"}
+			stampGateway(&ocmAuthGateway{status: status, err: tc.err})
+			var logs bytes.Buffer
+			logger := zerolog.New(&logs)
+			r := httptest.NewRequest(http.MethodGet, "/dav/ocm/share-one/file", nil)
+			r = r.WithContext(appctx.WithLogger(r.Context(), &logger))
+			mode, share := "bearer", "share-one"
+			if tc.header == "Basic" {
+				r.SetBasicAuth("basic-secret", "unused")
+				mode, share = "legacy", ""
+			} else {
+				r.Header.Set("Authorization", tc.header)
+			}
+			w := httptest.NewRecorder()
+
+			if _, _, ok := (&svc{}).ocm("/dav/ocm")(w, r); ok || w.Code != tc.want {
+				t.Errorf("status check: got %d (continued %t), want %d", w.Code, ok, tc.want)
+			}
+			line := logs.String()
+			if strings.Contains(line, "secret") || strings.Contains(line, r.Header.Get("Authorization")) {
+				t.Fatal("refusal log contains a credential")
+			}
+			if !strings.Contains(line, `"mode":"`+mode+`"`) {
+				t.Error("missing authentication mode")
+			}
+			if tc.err != nil {
+				if !strings.Contains(line, `"error":"checking *** failed"`) {
+					t.Error("missing transport error")
+				}
+				return
+			}
+			if !strings.Contains(line, `"token":"***"`) || !strings.Contains(line, `"ocmshare":"`+share+`"`) ||
+				!strings.Contains(line, `"remote":"`+r.RemoteAddr+`"`) {
+				t.Error("missing masked token, share or remote address")
+			}
+			if tc.code == rpc.Code_CODE_INTERNAL && (!strings.Contains(line, `"status":`) ||
+				!strings.Contains(line, "refused ***") || !strings.Contains(line, "trace-one") || status.Message != "refused aaa.bbb.secret") {
+				t.Error("missing status details or modified gateway response")
+			}
+		})
+	}
+}
+
+func TestOCMUnauthenticatedHeaders(t *testing.T) {
+	stampGateway(&ocmAuthGateway{})
+	for _, scheme := range []string{"missing", "unsupported"} {
+		t.Run(scheme, func(t *testing.T) {
+			var logs bytes.Buffer
+			logger := zerolog.New(&logs)
+			r := httptest.NewRequestWithContext(appctx.WithLogger(t.Context(), &logger), http.MethodGet, "/dav/ocm/share-one/file", nil)
+			r.Header = http.Header{
+				"Signature": {"signature-one"}, "Signature-Input": {"input-one"},
+				"Content-Digest": {"digest-one"}, "X-Other": {"one", "two"},
+			}
+			want := r.Header.Clone()
+			r.Header["Destination"] = []string{"https://push-secret@dest.example:8443/path%20one?keep=1", "https://dest.example/a@b"}
+			want["Destination"] = []string{"https://***@dest.example:8443/path%20one?keep=1", "https://dest.example/a@b"}
+			r.Header["sOuRcE"] = []string{"https://user-secret:p%40ss-secret@src.example/file", "//next-secret@peer.example/file"}
+			want["sOuRcE"] = []string{"https://***@src.example/file", "//***@peer.example/file"}
+			for _, key := range []string{
+				"Authorization", "Proxy-Authorization", "Cookie", "x-access-token",
+				"X-Auth-Token", "OCM-Token", "Public-Token", "X-Reva-Transfer", HeaderTransferAuth,
+			} {
+				if key == "Authorization" && scheme == "missing" {
+					continue
+				}
+				r.Header[key] = []string{"Digest first-secret", "second-secret"}
+				want[key] = []string{"***", "***"}
+			}
+			before := r.Header.Clone()
+			w := httptest.NewRecorder()
+			if _, _, ok := (&svc{}).ocm("/dav/ocm")(w, r); ok || w.Code != http.StatusUnauthorized {
+				t.Fatalf("got status %d (continued %t), want 401", w.Code, ok)
+			}
+			if strings.Contains(logs.String(), "secret") {
+				t.Fatal("refusal log contains a credential header value")
+			}
+			var entry struct {
+				URL     string
+				Headers http.Header
+			}
+			if err := json.Unmarshal(logs.Bytes(), &entry); err != nil {
+				t.Fatal(err)
+			}
+			if entry.URL != r.URL.Path || !reflect.DeepEqual(entry.Headers, want) || !reflect.DeepEqual(r.Header, before) {
+				t.Error("incorrect path, masked headers or original request headers")
+			}
+		})
 	}
 }

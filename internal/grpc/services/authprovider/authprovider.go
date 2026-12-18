@@ -172,6 +172,12 @@ func (s *service) Authenticate(ctx context.Context, req *provider.AuthenticateRe
 		}, nil
 	default:
 		err = errors.Wrap(err, "authsvc: error in Authenticate")
+		// The share is read on each login, and a failed read says nothing about the token.
+		if s.conf.AuthManager == "ocmexchangedtoken" {
+			return &provider.AuthenticateResponse{
+				Status: status.NewInternal(ctx, err, "error authenticating user"),
+			}, nil
+		}
 		return &provider.AuthenticateResponse{
 			Status: status.NewUnauthenticated(ctx, err, "error authenticating user"),
 		}, nil

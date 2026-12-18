@@ -27,6 +27,7 @@ import (
 	rpc "github.com/cs3org/go-cs3apis/cs3/rpc/v1beta1"
 	ocm "github.com/cs3org/go-cs3apis/cs3/sharing/ocm/v1beta1"
 	"github.com/cs3org/reva/v3/pkg/errtypes"
+	ocmshareutil "github.com/cs3org/reva/v3/pkg/ocm/share"
 	"google.golang.org/grpc"
 )
 
@@ -165,6 +166,42 @@ func TestAuthenticateResponseAndGranteeGuards(t *testing.T) {
 				t.Fatalf("calls: share=%d accepted=%d, want share=%d accepted=0", gw.shareCalls, gw.acceptedCalls, tt.wantShareHit)
 			}
 			assertAuthError(t, err, tt.wantClass, tt.wantMessage)
+		})
+	}
+
+	t.Run("rights at issuance", testRightsAtIssuance)
+}
+
+func testRightsAtIssuance(t *testing.T) {
+	for name, methods := range map[string][]*ocm.AccessMethod{
+		"no methods":            nil,
+		"nil method":            {nil},
+		"no term":               {{}},
+		"no webdav options":     {{Term: &ocm.AccessMethod_WebdavOptions{}}},
+		"no webdav permissions": {ocmshareutil.NewWebDavAccessMethod(nil, nil, nil)},
+		"no webapp options":     {{Term: &ocm.AccessMethod_WebappOptions{}}},
+		"no webapp permissions": {ocmshareutil.NewWebappAccessMethod(nil, nil)},
+		"malformed second method": {
+			testShare("share-abc", "code123").AccessMethods[0],
+			ocmshareutil.NewWebappAccessMethod(nil, nil),
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			share := testShare("share-abc", "code123")
+			share.AccessMethods = methods
+			gw := &mockGW{share: share, shareErr: rpc.Code_CODE_OK, remoteErr: rpc.Code_CODE_OK}
+			stampGateway(gw)
+
+			user, scopes, err := (&manager{c: &config{}}).Authenticate(context.Background(), "remote.example.com", "code123")
+			if user != nil || scopes != nil {
+				t.Errorf("rights check: a share without valid access methods must not give a user (%t) or scopes (%d)", user != nil, len(scopes))
+			}
+			if gw.acceptedCalls != 0 {
+				t.Errorf("rights check: got %d accepted user lookups, want none", gw.acceptedCalls)
+			}
+			if _, ok := err.(errtypes.InvalidCredentials); !ok {
+				t.Errorf("rights check: got error %T, want InvalidCredentials", err)
+			}
 		})
 	}
 }
