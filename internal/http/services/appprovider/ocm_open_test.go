@@ -178,7 +178,11 @@ func TestOCMOpenLaunchToken(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, shares, 1)
 		require.Len(t, shares[0].GetAccessMethods(), 1)
-		require.True(t, proto.Equal(app, shares[0].GetAccessMethods()[0]))
+		// The viewer WebDAV method leaves the app editor without delete, create and move.
+		limited := proto.CloneOf(app)
+		p := limited.GetWebappOptions().GetPermissions()
+		p.Delete, p.CreateContainer, p.Move = false, false, false
+		require.True(t, proto.Equal(limited, shares[0].GetAccessMethods()[0]))
 	}).Return(okOpen(), nil).Once()
 	rec := postOCMOpen(t, gw, "/app/ocm-open", url.Values{"access_token": {bearer}, "appname": {"notes"}})
 	require.Equal(t, http.StatusOK, rec.Code)

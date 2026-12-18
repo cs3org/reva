@@ -35,7 +35,6 @@ import (
 	registry "github.com/cs3org/go-cs3apis/cs3/storage/registry/v1beta1"
 	types "github.com/cs3org/go-cs3apis/cs3/types/v1beta1"
 	"github.com/cs3org/reva/v3/pkg/auth/scope/ocmshare"
-	"github.com/cs3org/reva/v3/pkg/permissions"
 	"github.com/cs3org/reva/v3/pkg/utils"
 	"github.com/rs/zerolog"
 )
@@ -114,23 +113,37 @@ func ocmShareScope(_ context.Context, scope *authpb.Scope, resource any, _ *zero
 }
 
 // OCMSharePermitsOperation checks the scoped access method before direct or expanded reference checks.
+// The role is only a ceiling. Each operation also needs its own right from the grant.
+// WebDAV is the method in use when the scope holds it, else the Webapp method is.
 func OCMSharePermitsOperation(share *ocmv1beta1.Share, request any) bool {
+	var perms *provider.ResourcePermissions
+	var webdav bool
+	for _, method := range share.GetAccessMethods() {
+		if o := method.GetWebdavOptions(); o != nil {
+			perms, webdav = o.GetPermissions(), true
+			break
+		}
+		if o := method.GetWebappOptions(); o != nil && perms == nil {
+			perms = o.GetPermissions()
+		}
+	}
 	switch request.(type) {
 	case *appprovider.OpenInAppRequest, *gateway.OpenInAppRequest:
 		return slices.ContainsFunc(share.GetAccessMethods(), func(m *ocmv1beta1.AccessMethod) bool {
 			return m.GetWebappOptions() != nil
 		})
-	case *provider.CreateContainerRequest, *provider.TouchFileRequest, *provider.DeleteRequest, *provider.MoveRequest:
-		for _, method := range share.GetAccessMethods() {
-			if webdav := method.GetWebdavOptions(); webdav != nil {
-				return !permissions.IsExactFileEditor(webdav.GetPermissions())
-			}
-		}
-		for _, method := range share.GetAccessMethods() {
-			if webapp := method.GetWebappOptions(); webapp != nil {
-				return !permissions.IsExactFileEditor(webapp.GetPermissions())
-			}
-		}
+	case *provider.CreateContainerRequest, *provider.TouchFileRequest:
+		return perms.GetCreateContainer()
+	case *provider.DeleteRequest:
+		return perms.GetDelete()
+	case *provider.MoveRequest:
+		return perms.GetMove()
+	case *provider.InitiateFileUploadRequest, *provider.SetArbitraryMetadataRequest, *provider.UnsetArbitraryMetadataRequest,
+		*provider.SetLockRequest, *provider.RefreshLockRequest, *provider.UnlockRequest:
+		return perms.GetInitiateFileUpload()
+	case *provider.InitiateFileDownloadRequest:
+		// A Webapp view grant has no download right, but the app still has to fetch the file.
+		return len(share.GetAccessMethods()) != 0 && (!webdav || perms.GetInitiateFileDownload())
 	}
 	return len(share.GetAccessMethods()) != 0
 }

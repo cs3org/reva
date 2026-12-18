@@ -20,6 +20,7 @@ package scope
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	appprovider "github.com/cs3org/go-cs3apis/cs3/app/provider/v1beta1"
@@ -32,6 +33,7 @@ import (
 	ocmshare "github.com/cs3org/reva/v3/pkg/ocm/share"
 	"github.com/cs3org/reva/v3/pkg/permissions"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/proto"
 )
 
 func TestCheckStorageRefForOCMShareWithShareID(t *testing.T) {
@@ -411,6 +413,67 @@ func TestOCMShareScopeMethods(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestOCMShareScopeRights(t *testing.T) {
+	viewer := permissions.NewViewerRole().CS3ResourcePermissions()
+	editor := permissions.NewEditorRole().CS3ResourcePermissions()
+	fileEditor := permissions.NewFileEditorRole().CS3ResourcePermissions()
+	uploader := permissions.NewUploaderRole().CS3ResourcePermissions()
+	// A folder grant with read, create and update, which has no role.
+	createUpdate := proto.CloneOf(viewer)
+	createUpdate.InitiateFileUpload = true
+	createUpdate.CreateContainer = true
+
+	share := &ocmv1beta1.Share{
+		Id:         &ocmv1beta1.ShareId{OpaqueId: "share-abc"},
+		ResourceId: &provider.ResourceId{StorageId: "stor", OpaqueId: "res-1"},
+	}
+	ref := &provider.Reference{ResourceId: share.ResourceId}
+	requests := map[string]any{
+		"download": &provider.InitiateFileDownloadRequest{Ref: ref},
+		"upload":   &provider.InitiateFileUploadRequest{Ref: ref},
+		"metadata": &provider.SetArbitraryMetadataRequest{Ref: ref},
+		"lock":     &provider.SetLockRequest{Ref: ref},
+		"mkdir":    &provider.CreateContainerRequest{Ref: ref},
+		"touch":    &provider.TouchFileRequest{Ref: ref},
+		"delete":   &provider.DeleteRequest{Ref: ref},
+		"move":     &provider.MoveRequest{Source: ref, Destination: ref},
+	}
+	for _, tc := range []struct {
+		name    string
+		perms   *provider.ResourcePermissions
+		allowed []string
+	}{
+		{"viewer", viewer, []string{"download"}},
+		{"editor", editor, []string{"download", "upload", "metadata", "lock", "mkdir", "touch", "delete", "move"}},
+		{"file editor", fileEditor, []string{"download", "upload", "metadata", "lock"}},
+		{"read, create and update", createUpdate, []string{"download", "upload", "metadata", "lock", "mkdir", "touch"}},
+		{"uploader", uploader, []string{"upload", "metadata", "lock"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			share.AccessMethods = []*ocmv1beta1.AccessMethod{ocmshare.NewWebDavAccessMethod(tc.perms, nil, nil)}
+			role, _ := ocmshare.GetRole(share)
+			scopes, err := AddCodeFlowOCMShareScope(share, role, nil)
+			require.NoError(t, err)
+			for name, req := range requests {
+				ok, err := VerifyScope(t.Context(), scopes, req)
+				require.NoError(t, err)
+				require.Equal(t, slices.Contains(tc.allowed, name), ok, name)
+			}
+		})
+	}
+
+	t.Run("webapp download is not a WebDAV right", func(t *testing.T) {
+		share.AccessMethods = []*ocmv1beta1.AccessMethod{
+			ocmshare.NewWebappAccessMethod(&provider.ResourcePermissions{GetPath: true, ListContainer: true, Stat: true}, nil),
+		}
+		scopes, err := AddCodeFlowOCMShareScope(share, authpb.Role_ROLE_VIEWER, nil)
+		require.NoError(t, err)
+		ok, err := VerifyScope(t.Context(), scopes, requests["download"])
+		require.NoError(t, err)
+		require.True(t, ok)
+	})
 }
 
 func TestVerifyScopeHTTPDAVPaths(t *testing.T) {

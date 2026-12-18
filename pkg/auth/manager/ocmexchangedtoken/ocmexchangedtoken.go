@@ -28,6 +28,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 
 	authpb "github.com/cs3org/go-cs3apis/cs3/auth/provider/v1beta1"
@@ -185,6 +186,18 @@ func currentShare(ctx context.Context, bearerToken string, user *userpb.User, sc
 				scoped.AccessMethods[0].GetWebappOptions().Permissions = permissions.NewFileEditorRole().CS3ResourcePermissions()
 				break
 			}
+		}
+		// The Webapp rows have no delete, create or move right. The scope signs them
+		// as the app method alone: from the WebDAV method when there is one, else as
+		// an app editor had them before. The File Editor has none of them.
+		app := scoped.AccessMethods[0].GetWebappOptions().GetPermissions()
+		switch i := slices.IndexFunc(live.GetAccessMethods(), func(m *ocm.AccessMethod) bool { return m.GetWebdavOptions() != nil }); {
+		case permissions.IsExactFileEditor(app):
+		case i >= 0:
+			dav := live.GetAccessMethods()[i].GetWebdavOptions().GetPermissions()
+			app.Delete, app.CreateContainer, app.Move = dav.GetDelete(), dav.GetCreateContainer(), dav.GetMove()
+		default:
+			app.Delete, app.CreateContainer, app.Move = true, true, true
 		}
 	}
 	current, err := scope.AddCodeFlowOCMShareScope(scoped, role, maps.Clone(scopes))
