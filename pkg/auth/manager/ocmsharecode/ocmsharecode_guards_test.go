@@ -23,11 +23,9 @@ import (
 	"errors"
 	"testing"
 
-	ocminvite "github.com/cs3org/go-cs3apis/cs3/ocm/invite/v1beta1"
 	rpc "github.com/cs3org/go-cs3apis/cs3/rpc/v1beta1"
 	ocm "github.com/cs3org/go-cs3apis/cs3/sharing/ocm/v1beta1"
 	"github.com/cs3org/reva/v3/pkg/errtypes"
-	"google.golang.org/grpc"
 )
 
 func TestAuthenticateResponseAndGranteeGuards(t *testing.T) {
@@ -146,10 +144,10 @@ func TestAuthenticateResponseAndGranteeGuards(t *testing.T) {
 				shareCode = rpc.Code_CODE_OK
 			}
 			gw := &mockGW{
-				share:       share,
-				shareErr:    shareCode,
-				shareMsg:    tt.statusMsg,
-				remoteErr:   rpc.Code_CODE_OK,
+				share:    share,
+				shareErr: shareCode,
+				shareMsg: tt.statusMsg,
+
 				shareRPCErr: tt.gatewayErr,
 				nilResponse: tt.nilResponse,
 				nilStatus:   tt.nilStatus,
@@ -161,98 +159,12 @@ func TestAuthenticateResponseAndGranteeGuards(t *testing.T) {
 			if user != nil || scopes != nil {
 				t.Fatalf("auth result: user=%v scopes=%v, want no token inputs", user, scopes)
 			}
-			if gw.shareCalls != tt.wantShareHit || gw.acceptedCalls != 0 {
-				t.Fatalf("calls: share=%d accepted=%d, want share=%d accepted=0", gw.shareCalls, gw.acceptedCalls, tt.wantShareHit)
+			if gw.shareCalls != tt.wantShareHit {
+				t.Fatalf("calls: share=%d, want share=%d", gw.shareCalls, tt.wantShareHit)
 			}
 			assertAuthError(t, err, tt.wantClass, tt.wantMessage)
 		})
 	}
-}
-
-func TestAuthenticateAcceptedUserResponseGuards(t *testing.T) {
-	tests := []struct {
-		name                string
-		nilAcceptedResponse bool
-		nilAcceptedStatus   bool
-	}{
-		{
-			name:                "nil accepted user response",
-			nilAcceptedResponse: true,
-		},
-		{
-			name:              "nil accepted user status",
-			nilAcceptedStatus: true,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			share := testShare("share-abc", "code123")
-			gw := &mockGW{
-				share:               share,
-				shareErr:            rpc.Code_CODE_OK,
-				remoteErr:           rpc.Code_CODE_OK,
-				nilAcceptedResponse: tt.nilAcceptedResponse,
-				nilAcceptedStatus:   tt.nilAcceptedStatus,
-			}
-			stampGateway(gw)
-			mgr := &manager{c: &config{}}
-
-			user, scopes, err := mgr.Authenticate(context.Background(), "remote.example.com", "code123")
-			if user != nil || scopes != nil {
-				t.Fatalf("auth result: user=%v scopes=%v, want no token inputs", user, scopes)
-			}
-			if gw.shareCalls != 1 || gw.acceptedCalls != 1 {
-				t.Fatalf("calls: share=%d accepted=%d, want share=1 accepted=1", gw.shareCalls, gw.acceptedCalls)
-			}
-			if gw.lastToken != "code123" {
-				t.Fatalf("lookup key: got %q, want code123", gw.lastToken)
-			}
-			assertAuthError(t, err, "internal", "missing accepted user response")
-		})
-	}
-}
-
-// nilRemoteUserGW returns a non-nil accepted-user status with no user payload.
-type nilRemoteUserGW struct {
-	*mockGW
-}
-
-func (m *nilRemoteUserGW) GetAcceptedUser(
-	ctx context.Context,
-	req *ocminvite.GetAcceptedUserRequest,
-	opts ...grpc.CallOption,
-) (*ocminvite.GetAcceptedUserResponse, error) {
-	res, err := m.mockGW.GetAcceptedUser(ctx, req, opts...)
-	if res != nil {
-		res.RemoteUser = nil
-	}
-	return res, err
-}
-
-func TestAuthenticateNilAcceptedRemoteUser(t *testing.T) {
-	share := testShare("share-abc", "code123")
-	gw := &nilRemoteUserGW{
-		mockGW: &mockGW{
-			share:     share,
-			shareErr:  rpc.Code_CODE_OK,
-			remoteErr: rpc.Code_CODE_OK,
-		},
-	}
-	stampGateway(gw)
-	mgr := &manager{c: &config{}}
-
-	user, scopes, err := mgr.Authenticate(context.Background(), "remote.example.com", "code123")
-	if user != nil || scopes != nil {
-		t.Fatalf("auth result: user=%v scopes=%v, want no token inputs", user, scopes)
-	}
-	if gw.shareCalls != 1 || gw.acceptedCalls != 1 {
-		t.Fatalf("calls: share=%d accepted=%d, want share=1 accepted=1", gw.shareCalls, gw.acceptedCalls)
-	}
-	if gw.lastToken != "code123" {
-		t.Fatalf("lookup key: got %q, want code123", gw.lastToken)
-	}
-	assertAuthError(t, err, "credentials", "ocm share is missing grantee")
 }
 
 func assertAuthError(t *testing.T, err error, class, message string) {

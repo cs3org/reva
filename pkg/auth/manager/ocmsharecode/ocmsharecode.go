@@ -17,8 +17,8 @@
 // or submit itself to any jurisdiction.
 
 // Package ocmsharecode validates OCM exchange codes for the /ocm/token endpoint.
-// It resolves the accepted user and returns a shareId/resource-only scope
-// suitable for minting exchanged JWTs (no long-lived shared secret in scope).
+// It derives the recipient from the stored grant and returns a shareId/resource-only scope.
+// This scope is suitable for minting exchanged JWTs (no long-lived shared secret in scope).
 package ocmsharecode
 
 import (
@@ -27,7 +27,6 @@ import (
 
 	authpb "github.com/cs3org/go-cs3apis/cs3/auth/provider/v1beta1"
 	userpb "github.com/cs3org/go-cs3apis/cs3/identity/user/v1beta1"
-	ocminvite "github.com/cs3org/go-cs3apis/cs3/ocm/invite/v1beta1"
 	rpc "github.com/cs3org/go-cs3apis/cs3/rpc/v1beta1"
 	ocm "github.com/cs3org/go-cs3apis/cs3/sharing/ocm/v1beta1"
 	types "github.com/cs3org/go-cs3apis/cs3/types/v1beta1"
@@ -40,7 +39,6 @@ import (
 	ocmshareutil "github.com/cs3org/reva/v3/pkg/ocm/share"
 	"github.com/cs3org/reva/v3/pkg/service"
 	"github.com/cs3org/reva/v3/pkg/sharedconf"
-	"github.com/cs3org/reva/v3/pkg/utils"
 	"github.com/cs3org/reva/v3/pkg/utils/cfg"
 	"github.com/pkg/errors"
 )
@@ -122,50 +120,14 @@ func (m *manager) Authenticate(
 		return nil, nil, errtypes.InvalidCredentials("ocm share is missing provider id")
 	}
 
-	// The stored recipient must match clientID; sender and creator are not compared.
-	grantee := share.GetGrantee().GetUserId()
-	if grantee == nil {
-		return nil, nil, errtypes.InvalidCredentials("ocm share is missing grantee")
-	}
-	recipient := grantee.GetIdp()
-	recipientInvalid := providerdomain.Validate(recipient) != nil
-	recipientMismatch := !strings.EqualFold(clientID, recipient)
-	if recipientInvalid || recipientMismatch {
-		return nil, nil, errtypes.InvalidCredentials("ocm share receiver does not match client_id")
-	}
-
-	// Resolve the accepted user (same pattern as ocmshares)
-	u := grantee
-	d, err := utils.MarshalProtoV1ToJSON(shareRes.GetShare().Creator)
+	user, err := ocmshareutil.GrantPrincipal(share, func(recipient string) error {
+		if providerdomain.Validate(recipient) != nil || !strings.EqualFold(clientID, recipient) {
+			return errtypes.InvalidCredentials("ocm share receiver does not match client_id")
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, nil, err
-	}
-
-	o := &types.Opaque{
-		Map: map[string]*types.OpaqueEntry{
-			"user-filter": {
-				Decoder: "json",
-				Value:   d,
-			},
-		},
-	}
-
-	userRes, err := gw.GetAcceptedUser(ctx, &ocminvite.GetAcceptedUserRequest{
-		RemoteUserId: u,
-		Opaque:       o,
-	})
-
-	switch {
-	case err != nil:
-		return nil, nil, err
-	case userRes == nil || userRes.Status == nil:
-		return nil, nil, errtypes.InternalError("missing accepted user response")
-	case userRes.Status.Code == rpc.Code_CODE_NOT_FOUND:
-		return nil, nil, errtypes.NotFound(userRes.Status.Message)
-	case userRes.Status.Code != rpc.Code_CODE_OK:
-		return nil, nil, errtypes.InternalError(userRes.Status.Message)
-	case userRes.RemoteUser == nil:
-		return nil, nil, errtypes.InvalidCredentials("ocm share is missing grantee")
 	}
 
 	role, roleStr := ocmshareutil.GetRole(shareRes.Share)
@@ -176,7 +138,6 @@ func (m *manager) Authenticate(
 		return nil, nil, err
 	}
 
-	user := userRes.RemoteUser
 	user.Opaque = &types.Opaque{
 		Map: map[string]*types.OpaqueEntry{
 			"ocm-share-role": {
