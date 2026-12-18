@@ -24,6 +24,7 @@ import (
 	"strings"
 	"testing"
 
+	authpb "github.com/cs3org/go-cs3apis/cs3/auth/provider/v1beta1"
 	gateway "github.com/cs3org/go-cs3apis/cs3/gateway/v1beta1"
 	grouppb "github.com/cs3org/go-cs3apis/cs3/identity/group/v1beta1"
 	userpb "github.com/cs3org/go-cs3apis/cs3/identity/user/v1beta1"
@@ -33,12 +34,15 @@ import (
 	provider "github.com/cs3org/go-cs3apis/cs3/storage/provider/v1beta1"
 	"github.com/cs3org/reva/v3/pkg/auth/scope"
 	"github.com/cs3org/reva/v3/pkg/errtypes"
+	ocmshare "github.com/cs3org/reva/v3/pkg/ocm/share"
 	"github.com/cs3org/reva/v3/pkg/permissions"
 	"github.com/cs3org/reva/v3/pkg/token"
 	jwtpkg "github.com/cs3org/reva/v3/pkg/token/manager/jwt"
 	"github.com/cs3org/reva/v3/pkg/utils"
 	jwtv5 "github.com/golang-jwt/jwt/v5"
+	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
+	"google.golang.org/protobuf/proto"
 )
 
 // testJWTSigningKey is a local HS256 fixture, not a deployed credential.
@@ -167,6 +171,57 @@ func TestAuthenticateValidCode(t *testing.T) {
 	}
 	if _, ok := scopes["user"]; ok {
 		t.Error("code-flow token must not contain 'user' scope key")
+	}
+}
+
+func TestExchangedShareMethods(t *testing.T) {
+	dav := testShare("share-abc", "code123").AccessMethods[0]
+	app := ocmshare.NewWebappAccessMethod(permissions.NewEditorRole().CS3ResourcePermissions(), nil)
+	for _, tc := range []struct {
+		name     string
+		methods  []*ocm.AccessMethod
+		role     authpb.Role
+		roleName string
+	}{
+		{"app", []*ocm.AccessMethod{app}, authpb.Role_ROLE_INVALID, "invalid"},
+		{"dav first", []*ocm.AccessMethod{dav, app}, authpb.Role_ROLE_VIEWER, "viewer"},
+		{"app first", []*ocm.AccessMethod{app, dav}, authpb.Role_ROLE_VIEWER, "viewer"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			share := testShare("share-abc", "code123")
+			share.AccessMethods = tc.methods
+			stampGateway(&mockGW{share: share, shareErr: rpc.Code_CODE_OK, remoteErr: rpc.Code_CODE_OK})
+			user, scopes, err := (&manager{}).Authenticate(t.Context(), "remote.example.com", share.Token)
+			require.NoError(t, err)
+			minter := newTestMinter(t)
+			raw, err := minter.MintToken(t.Context(), user, scopes)
+			require.NoError(t, err)
+			require.Equal(t, "share-abc", signedClientID(t, minter, raw))
+			user, scopes, err = minter.DismantleToken(t.Context(), raw)
+			require.NoError(t, err)
+			require.Equal(t, "share-abc", string(user.GetOpaque().GetMap()["ocm-share-id"].GetValue()))
+			require.Equal(t, tc.roleName, string(user.GetOpaque().GetMap()["ocm-share-role"].GetValue()))
+			require.Equal(t, tc.role, scopes["ocmshare:share-abc"].GetRole())
+			shares, err := scope.GetOCMSharesFromScopes(scopes)
+			require.NoError(t, err)
+			require.Len(t, shares, 1)
+			require.Empty(t, shares[0].GetToken())
+			if tc.role == authpb.Role_ROLE_INVALID {
+				require.Empty(t, shares[0].GetAccessMethods())
+			} else {
+				require.Len(t, shares[0].GetAccessMethods(), 1)
+				require.True(t, proto.Equal(dav, shares[0].GetAccessMethods()[0]))
+			}
+			ref := &provider.Reference{ResourceId: share.ResourceId}
+			for _, req := range []any{&provider.StatRequest{Ref: ref}, &provider.InitiateFileDownloadRequest{Ref: ref}} {
+				ok, err := scope.VerifyScope(t.Context(), scopes, req)
+				require.NoError(t, err)
+				require.Equal(t, tc.role == authpb.Role_ROLE_VIEWER, ok)
+			}
+			ok, err := scope.VerifyScope(t.Context(), scopes, &provider.InitiateFileUploadRequest{Ref: ref})
+			require.NoError(t, err)
+			require.False(t, ok)
+		})
 	}
 }
 

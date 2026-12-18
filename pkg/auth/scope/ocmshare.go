@@ -22,6 +22,7 @@ import (
 	"context"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	appprovider "github.com/cs3org/go-cs3apis/cs3/app/provider/v1beta1"
@@ -34,6 +35,7 @@ import (
 	registry "github.com/cs3org/go-cs3apis/cs3/storage/registry/v1beta1"
 	types "github.com/cs3org/go-cs3apis/cs3/types/v1beta1"
 	"github.com/cs3org/reva/v3/pkg/auth/scope/ocmshare"
+	"github.com/cs3org/reva/v3/pkg/permissions"
 	"github.com/cs3org/reva/v3/pkg/utils"
 	"github.com/rs/zerolog"
 )
@@ -46,6 +48,16 @@ func ocmShareScope(_ context.Context, scope *authpb.Scope, resource any, _ *zero
 	var share ocmv1beta1.Share
 	if err := utils.UnmarshalJSONToProtoV1(scope.Resource.Value, &share); err != nil {
 		return false, err
+	}
+
+	switch v := resource.(type) {
+	case *userv1beta1.GetUserByClaimRequest:
+		return true, nil
+	case *ocmv1beta1.GetOCMShareRequest:
+		return checkOCMShareRef(&share, v.GetRef()), nil
+	}
+	if !OCMSharePermitsOperation(&share, resource) {
+		return false, nil
 	}
 
 	switch v := resource.(type) {
@@ -91,11 +103,6 @@ func ocmShareScope(_ context.Context, scope *authpb.Scope, resource any, _ *zero
 	case *appregistry.GetDefaultAppProviderForMimeTypeRequest:
 		return true, nil
 
-	case *userv1beta1.GetUserByClaimRequest:
-		return true, nil
-
-	case *ocmv1beta1.GetOCMShareRequest:
-		return checkOCMShareRef(&share, v.GetRef()), nil
 	case string:
 		// Apps are launched through /app/ocm-open, which authenticates by itself.
 		if !strings.HasPrefix(v, "/app/") && checkResourcePath(v) {
@@ -104,6 +111,28 @@ func ocmShareScope(_ context.Context, scope *authpb.Scope, resource any, _ *zero
 		return checkDAVOCMPath(v, &share), nil
 	}
 	return false, nil
+}
+
+// OCMSharePermitsOperation checks the scoped access method before direct or expanded reference checks.
+func OCMSharePermitsOperation(share *ocmv1beta1.Share, request any) bool {
+	switch request.(type) {
+	case *appprovider.OpenInAppRequest, *gateway.OpenInAppRequest:
+		return slices.ContainsFunc(share.GetAccessMethods(), func(m *ocmv1beta1.AccessMethod) bool {
+			return m.GetWebappOptions() != nil
+		})
+	case *provider.CreateContainerRequest, *provider.TouchFileRequest, *provider.DeleteRequest, *provider.MoveRequest:
+		for _, method := range share.GetAccessMethods() {
+			if webdav := method.GetWebdavOptions(); webdav != nil {
+				return !permissions.IsExactFileEditor(webdav.GetPermissions())
+			}
+		}
+		for _, method := range share.GetAccessMethods() {
+			if webapp := method.GetWebappOptions(); webapp != nil {
+				return !permissions.IsExactFileEditor(webapp.GetPermissions())
+			}
+		}
+	}
+	return len(share.GetAccessMethods()) != 0
 }
 
 // checkStorageRefForOCMShare reports whether ref refers to a resource inside this OCM share.

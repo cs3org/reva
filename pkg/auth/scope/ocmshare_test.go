@@ -22,10 +22,16 @@ import (
 	"context"
 	"testing"
 
+	appprovider "github.com/cs3org/go-cs3apis/cs3/app/provider/v1beta1"
+	appregistry "github.com/cs3org/go-cs3apis/cs3/app/registry/v1beta1"
 	authpb "github.com/cs3org/go-cs3apis/cs3/auth/provider/v1beta1"
+	gateway "github.com/cs3org/go-cs3apis/cs3/gateway/v1beta1"
 	userpb "github.com/cs3org/go-cs3apis/cs3/identity/user/v1beta1"
 	ocmv1beta1 "github.com/cs3org/go-cs3apis/cs3/sharing/ocm/v1beta1"
 	provider "github.com/cs3org/go-cs3apis/cs3/storage/provider/v1beta1"
+	ocmshare "github.com/cs3org/reva/v3/pkg/ocm/share"
+	"github.com/cs3org/reva/v3/pkg/permissions"
+	"github.com/stretchr/testify/require"
 )
 
 func TestCheckStorageRefForOCMShareWithShareID(t *testing.T) {
@@ -349,6 +355,59 @@ func TestVerifyScopeGRPCRequests(t *testing.T) {
 			}
 			if ok != tt.allowed {
 				t.Errorf("VerifyScope = %v, want %v", ok, tt.allowed)
+			}
+		})
+	}
+}
+
+func TestOCMShareScopeMethods(t *testing.T) {
+	share := &ocmv1beta1.Share{
+		Id:         &ocmv1beta1.ShareId{OpaqueId: "share-abc"},
+		ResourceId: &provider.ResourceId{StorageId: "stor", OpaqueId: "res-1"},
+	}
+	ref := &provider.Reference{ResourceId: share.ResourceId}
+	lookup := &ocmv1beta1.GetOCMShareRequest{Ref: &ocmv1beta1.ShareReference{Spec: &ocmv1beta1.ShareReference_Id{Id: share.Id}}}
+	dav := ocmshare.NewWebDavAccessMethod(permissions.NewFileEditorRole().CS3ResourcePermissions(), nil, nil)
+	app := ocmshare.NewWebappAccessMethod(permissions.NewEditorRole().CS3ResourcePermissions(), nil)
+	app.GetWebappOptions().AppNames = []string{"Collabora"}
+	for _, tc := range []struct {
+		name    string
+		role    authpb.Role
+		methods []*ocmv1beta1.AccessMethod
+		open    bool
+	}{
+		{"no method", authpb.Role_ROLE_INVALID, nil, false},
+		{"editor without a method", authpb.Role_ROLE_EDITOR, nil, false},
+		{"WebDAV file editor", authpb.Role_ROLE_EDITOR, []*ocmv1beta1.AccessMethod{dav}, false},
+		{"Webapp editor", authpb.Role_ROLE_EDITOR, []*ocmv1beta1.AccessMethod{app}, true},
+		{"both methods", authpb.Role_ROLE_EDITOR, []*ocmv1beta1.AccessMethod{dav, app}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			share.AccessMethods = tc.methods
+			scopes, err := AddCodeFlowOCMShareScope(share, tc.role, nil)
+			require.NoError(t, err)
+			ok, err := VerifyScope(t.Context(), scopes, lookup)
+			require.NoError(t, err)
+			require.True(t, ok)
+			for _, req := range []any{
+				&appprovider.OpenInAppRequest{ResourceInfo: &provider.ResourceInfo{Id: share.ResourceId}},
+				&gateway.OpenInAppRequest{Ref: ref, App: "Collabora"},
+			} {
+				ok, err := VerifyScope(t.Context(), scopes, req)
+				require.NoError(t, err)
+				require.Equal(t, tc.open, ok, "request %T", req)
+			}
+			for _, req := range []any{
+				&provider.StatRequest{Ref: ref},
+				&provider.ListContainerRequest{Ref: ref},
+				&provider.InitiateFileDownloadRequest{Ref: ref},
+				&provider.InitiateFileUploadRequest{Ref: ref},
+				&appregistry.GetDefaultAppProviderForMimeTypeRequest{},
+				"/dav/ocm/share-abc", "/data", "/archiver", "/thumbnails",
+			} {
+				ok, err := VerifyScope(t.Context(), scopes, req)
+				require.NoError(t, err)
+				require.Equal(t, len(tc.methods) != 0, ok, "request %T %v", req, req)
 			}
 		})
 	}

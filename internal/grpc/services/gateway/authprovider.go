@@ -35,6 +35,7 @@ import (
 
 	"github.com/cs3org/reva/v3/pkg/appctx"
 	"github.com/cs3org/reva/v3/pkg/errtypes"
+	ocmshare "github.com/cs3org/reva/v3/pkg/ocm/share"
 	"github.com/cs3org/reva/v3/pkg/rgrpc/status"
 	"github.com/cs3org/reva/v3/pkg/service"
 	"github.com/cs3org/reva/v3/pkg/sharedconf"
@@ -55,9 +56,12 @@ func (s *svc) Authenticate(ctx context.Context, req *gateway.AuthenticateRequest
 	// find auth provider
 	c, err := s.findAuthProvider(ctx, req.Type)
 	if err != nil {
-		return &gateway.AuthenticateResponse{
-			Status: status.NewRedactedStatusFromErrType(ctx, "error finding auth provider for type: "+req.Type, err),
-		}, nil
+		st := status.NewRedactedStatusFromErrType(ctx, "error finding auth provider for type: "+req.Type, err)
+		// The OCM launcher reserves NOT_FOUND for a verified share without a webapp method.
+		if st.Code == rpc.Code_CODE_NOT_FOUND && req.Type == "ocmexchangedtoken" && req.ClientId == ocmshare.WebappClientID {
+			st.Code = rpc.Code_CODE_UNAUTHENTICATED
+		}
+		return &gateway.AuthenticateResponse{Status: st}, nil
 	}
 
 	authProviderReq := &authpb.AuthenticateRequest{

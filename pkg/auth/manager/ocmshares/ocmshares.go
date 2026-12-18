@@ -151,6 +151,11 @@ func (m *manager) Authenticate(ctx context.Context, ocmshare, token string) (*us
 		}
 	}
 
+	role, roleStr, found := ocmshareutil.MethodRole(share, ocmshareutil.WebDAV)
+	if !found {
+		return nil, nil, errtypes.InvalidCredentials("ocm share has no WebDAV method")
+	}
+
 	// the user authenticated using the ocmshares authentication method
 	// is the recipient of the share
 	u := granteeUserID(share.Grantee)
@@ -196,9 +201,7 @@ func (m *manager) Authenticate(ctx context.Context, ocmshare, token string) (*us
 		return nil, nil, errtypes.InternalError("malformed accepted user response")
 	}
 
-	role, roleStr := ocmshareutil.GetRole(share)
-
-	scope, err := scope.AddOCMShareScope(share, role, nil)
+	scope, err := scope.AddOCMShareScope(ocmshareutil.ForMethod(share, ocmshareutil.WebDAV), role, nil)
 	if err != nil {
 		return nil, nil, err
 	}

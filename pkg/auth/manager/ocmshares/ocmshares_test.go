@@ -37,9 +37,12 @@ import (
 	"github.com/cs3org/reva/v3/pkg/appctx"
 	"github.com/cs3org/reva/v3/pkg/auth/scope"
 	"github.com/cs3org/reva/v3/pkg/errtypes"
+	ocmshare "github.com/cs3org/reva/v3/pkg/ocm/share"
 	"github.com/cs3org/reva/v3/pkg/permissions"
 	"github.com/rs/zerolog"
+	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
+	"google.golang.org/protobuf/proto"
 )
 
 // fakeGW is a minimal gateway mock with call counters and independent
@@ -206,6 +209,31 @@ func TestAuthenticateValidViewerShare(t *testing.T) {
 	}
 	if len(got.AccessMethods) != 1 {
 		t.Errorf("scope access methods: got %d, want 1", len(got.AccessMethods))
+	}
+}
+
+func TestAuthenticateWebDAVMethod(t *testing.T) {
+	dav := validShare("share-abc").AccessMethods[0]
+	app := ocmshare.NewWebappAccessMethod(permissions.NewEditorRole().CS3ResourcePermissions(), nil)
+	for name, methods := range map[string][]*ocm.AccessMethod{
+		"dav first": {dav, app},
+		"app first": {app, dav},
+	} {
+		t.Run(name, func(t *testing.T) {
+			share := validShare("share-abc")
+			share.AccessMethods = methods
+			stampOK(share)
+			user, scopes, err := authenticate(t.Context(), "share-abc")
+			require.NoError(t, err)
+			require.Equal(t, "viewer", string(user.GetOpaque().GetMap()["ocm-share-role"].GetValue()))
+			require.Equal(t, authpb.Role_ROLE_VIEWER, scopes["ocmshare:share-abc"].GetRole())
+			shares, err := scope.GetOCMSharesFromScopes(scopes)
+			require.NoError(t, err)
+			require.Len(t, shares, 1)
+			require.Equal(t, share.Token, shares[0].GetToken())
+			require.Len(t, shares[0].GetAccessMethods(), 1)
+			require.True(t, proto.Equal(dav, shares[0].GetAccessMethods()[0]))
+		})
 	}
 }
 
@@ -575,7 +603,8 @@ func TestAuthenticateRejectsMalformedAccessMethods(t *testing.T) {
 
 func TestAuthenticateRefusesShareWithoutValidMethods(t *testing.T) {
 	for name, methods := range map[string][]*ocm.AccessMethod{
-		"no methods": nil,
+		"no methods":  nil,
+		"webapp only": {ocmshare.NewWebappAccessMethod(permissions.NewEditorRole().CS3ResourcePermissions(), nil)},
 		"malformed second method": {
 			{Term: &ocm.AccessMethod_WebdavOptions{WebdavOptions: &ocm.WebDAVAccessMethod{Permissions: permissions.NewViewerRole().CS3ResourcePermissions()}}},
 			{Term: &ocm.AccessMethod_WebappOptions{WebappOptions: &ocm.WebappAccessMethod{}}},

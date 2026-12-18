@@ -26,9 +26,10 @@ import (
 	provider "github.com/cs3org/go-cs3apis/cs3/storage/provider/v1beta1"
 	ocmshare "github.com/cs3org/reva/v3/pkg/ocm/share"
 	"github.com/cs3org/reva/v3/pkg/permissions"
+	"google.golang.org/protobuf/proto"
 )
 
-func TestGetRoleTreatsWebappUploadAsEditor(t *testing.T) {
+func TestMethodRoleTreatsWebappUploadAsEditor(t *testing.T) {
 	share := &ocm.Share{
 		AccessMethods: []*ocm.AccessMethod{
 			{
@@ -41,16 +42,16 @@ func TestGetRoleTreatsWebappUploadAsEditor(t *testing.T) {
 		},
 	}
 
-	role, roleStr := ocmshare.GetRole(share)
-	if role != authpb.Role_ROLE_EDITOR {
-		t.Fatalf("GetRole() role = %v, want %v", role, authpb.Role_ROLE_EDITOR)
+	role, roleStr, found := ocmshare.MethodRole(share, ocmshare.Webapp)
+	if !found || role != authpb.Role_ROLE_EDITOR {
+		t.Fatalf("Webapp role = %v, want %v", role, authpb.Role_ROLE_EDITOR)
 	}
 	if roleStr != "editor" {
-		t.Fatalf("GetRole() roleStr = %q, want %q", roleStr, "editor")
+		t.Fatalf("Webapp role name = %q, want %q", roleStr, "editor")
 	}
 }
 
-func TestGetRoleTreatsWebappReadAsViewer(t *testing.T) {
+func TestMethodRoleTreatsWebappReadAsViewer(t *testing.T) {
 	share := &ocm.Share{
 		AccessMethods: []*ocm.AccessMethod{
 			{
@@ -63,12 +64,12 @@ func TestGetRoleTreatsWebappReadAsViewer(t *testing.T) {
 		},
 	}
 
-	role, roleStr := ocmshare.GetRole(share)
-	if role != authpb.Role_ROLE_VIEWER {
-		t.Fatalf("GetRole() role = %v, want %v", role, authpb.Role_ROLE_VIEWER)
+	role, roleStr, found := ocmshare.MethodRole(share, ocmshare.Webapp)
+	if !found || role != authpb.Role_ROLE_VIEWER {
+		t.Fatalf("Webapp role = %v, want %v", role, authpb.Role_ROLE_VIEWER)
 	}
 	if roleStr != "viewer" {
-		t.Fatalf("GetRole() roleStr = %q, want %q", roleStr, "viewer")
+		t.Fatalf("Webapp role name = %q, want %q", roleStr, "viewer")
 	}
 }
 
@@ -131,7 +132,7 @@ func TestGetRoleKeepsUsableMethods(t *testing.T) {
 	}{
 		"webdav viewer":        {[]*ocm.AccessMethod{ocmshare.NewWebDavAccessMethod(viewer, nil, nil)}, authpb.Role_ROLE_VIEWER, "viewer"},
 		"webdav editor":        {[]*ocm.AccessMethod{ocmshare.NewWebDavAccessMethod(editor, nil, nil)}, authpb.Role_ROLE_EDITOR, "editor"},
-		"app-only view":        {[]*ocm.AccessMethod{ocmshare.NewWebappAccessMethod(viewOnly, nil)}, authpb.Role_ROLE_VIEWER, "viewer"},
+		"app-only view":        {[]*ocm.AccessMethod{ocmshare.NewWebappAccessMethod(viewOnly, nil)}, authpb.Role_ROLE_INVALID, "invalid"},
 		"equal webdav and app": {[]*ocm.AccessMethod{ocmshare.NewWebDavAccessMethod(editor, nil, nil), ocmshare.NewWebappAccessMethod(editor, nil)}, authpb.Role_ROLE_EDITOR, "editor"},
 		"other protocol first": {[]*ocm.AccessMethod{generic, ocmshare.NewWebDavAccessMethod(viewer, nil, nil)}, authpb.Role_ROLE_VIEWER, "viewer"},
 	} {
@@ -139,6 +140,51 @@ func TestGetRoleKeepsUsableMethods(t *testing.T) {
 			role, roleStr := ocmshare.GetRole(&ocm.Share{AccessMethods: tc.methods})
 			if role != tc.role || roleStr != tc.roleStr {
 				t.Errorf("role check: got %v %q, want %v %q", role, roleStr, tc.role, tc.roleStr)
+			}
+		})
+	}
+}
+
+func TestShareForMethod(t *testing.T) {
+	dav := ocmshare.NewWebDavAccessMethod(&provider.ResourcePermissions{InitiateFileDownload: true}, nil, []string{"must-exchange-token"})
+	app := ocmshare.NewWebappAccessMethod(&provider.ResourcePermissions{InitiateFileUpload: true}, nil)
+	app.GetWebappOptions().AppNames = []string{"notes"}
+	empty := ocmshare.NewWebDavAccessMethod(&provider.ResourcePermissions{}, nil, nil)
+	view := ocmshare.NewWebappAccessMethod(&provider.ResourcePermissions{Stat: true}, nil)
+	for _, tc := range []struct {
+		name     string
+		methods  []*ocm.AccessMethod
+		kind     ocmshare.MethodKind
+		want     *ocm.AccessMethod
+		role     authpb.Role
+		roleName string
+	}{
+		{"dav", []*ocm.AccessMethod{dav}, ocmshare.WebDAV, dav, authpb.Role_ROLE_VIEWER, "viewer"},
+		{"app", []*ocm.AccessMethod{view}, ocmshare.Webapp, view, authpb.Role_ROLE_VIEWER, "viewer"},
+		{"dav first", []*ocm.AccessMethod{dav, app}, ocmshare.WebDAV, dav, authpb.Role_ROLE_VIEWER, "viewer"},
+		{"dav last", []*ocm.AccessMethod{app, dav}, ocmshare.WebDAV, dav, authpb.Role_ROLE_VIEWER, "viewer"},
+		{"app first", []*ocm.AccessMethod{app, dav}, ocmshare.Webapp, app, authpb.Role_ROLE_EDITOR, "editor"},
+		{"app last", []*ocm.AccessMethod{dav, app}, ocmshare.Webapp, app, authpb.Role_ROLE_EDITOR, "editor"},
+		{"empty rights", []*ocm.AccessMethod{empty, app}, ocmshare.WebDAV, empty, authpb.Role_ROLE_INVALID, "invalid"},
+		{"missing app", []*ocm.AccessMethod{dav}, ocmshare.Webapp, nil, authpb.Role_ROLE_INVALID, "invalid"},
+		{"missing", []*ocm.AccessMethod{app}, ocmshare.WebDAV, nil, authpb.Role_ROLE_INVALID, "invalid"},
+		{"malformed", []*ocm.AccessMethod{ocmshare.NewWebappAccessMethod(nil, nil)}, ocmshare.Webapp, nil, authpb.Role_ROLE_INVALID, "invalid"},
+		{"none", nil, ocmshare.Webapp, nil, authpb.Role_ROLE_INVALID, "invalid"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			share := &ocm.Share{Id: &ocm.ShareId{OpaqueId: "one"}, Token: "token", AccessMethods: tc.methods}
+			original := proto.CloneOf(share)
+			role, name, found := ocmshare.MethodRole(share, tc.kind)
+			if role != tc.role || name != tc.roleName || found != (tc.want != nil) {
+				t.Fatalf("got role %v, name %q, found %t", role, name, found)
+			}
+			got := ocmshare.ForMethod(share, tc.kind)
+			want := &ocm.Share{Id: original.Id, Token: original.Token}
+			if tc.want != nil {
+				want.AccessMethods = []*ocm.AccessMethod{tc.want}
+			}
+			if got == share || !proto.Equal(got, want) || !proto.Equal(share, original) {
+				t.Fatal("expected a separate copy with the selected methods")
 			}
 		})
 	}
