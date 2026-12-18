@@ -29,7 +29,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
+	userpb "github.com/cs3org/go-cs3apis/cs3/identity/user/v1beta1"
 	"github.com/cs3org/reva/v3/pkg/appctx"
 	"github.com/cs3org/reva/v3/pkg/ocm/client"
 	"github.com/cs3org/reva/v3/pkg/ocm/httpsig"
@@ -45,6 +47,7 @@ type OutgoingNotification struct {
 	ShareType    string
 	Message      string
 	File         *NotificationFile
+	User         *NotificationUser
 
 	// StillCurrent can skip a superseded share snapshot before delivery.
 	StillCurrent func(context.Context) bool
@@ -61,6 +64,7 @@ func (n OutgoingNotification) GoString() string { return n.String() }
 type wireNotificationBody struct {
 	Message string                `json:"message,omitempty"`
 	File    *wireNotificationFile `json:"file,omitempty"`
+	User    *NotificationUser     `json:"user,omitempty"`
 }
 
 type wireNotificationFile struct {
@@ -90,6 +94,7 @@ func (n *OutgoingNotification) wireBody() ([]byte, error) {
 		ShareType:        n.ShareType,
 		Notification: wireNotificationBody{
 			Message: n.Message,
+			User:    n.User,
 		},
 	}
 	if f := n.File; f != nil {
@@ -149,6 +154,28 @@ func (s ShareStateNotification) Build() (*OutgoingNotification, error) {
 		ShareType:    s.ShareType,
 		File:         &NotificationFile{ProviderID: s.ProviderID, Permissions: s.Permissions},
 		StateNotice:  s.StateNotice,
+	}, nil
+}
+
+// BuildContactRemoved creates the canonical contact-only notification.
+func BuildContactRemoved(local, remote *userpb.UserId, localHost string) (*OutgoingNotification, error) {
+	localID, remoteID := local.GetOpaqueId(), remote.GetOpaqueId()
+	if localID == "" || remoteID == "" || !utf8.ValidString(localID) || !utf8.ValidString(remoteID) {
+		return nil, errors.New("invalid contact identity")
+	}
+	sender, err := providerdomain.CanonicalOCMHost(localHost)
+	if err != nil {
+		return nil, errors.New("invalid local provider")
+	}
+	target, err := providerdomain.CanonicalOCMHost(remote.GetIdp())
+	if err != nil {
+		return nil, errors.New("invalid remote provider")
+	}
+	return &OutgoingNotification{
+		Type:         NotificationContactRemoved,
+		SenderDomain: sender,
+		ShareType:    "user",
+		User:         &NotificationUser{UserID: localID + "@" + sender, TargetUserID: remoteID + "@" + target},
 	}, nil
 }
 

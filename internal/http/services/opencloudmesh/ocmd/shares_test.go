@@ -287,6 +287,37 @@ func TestCreateShareOpenCloudContact(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("mixed case provider", func(t *testing.T) {
+		stored := &userpb.UserId{OpaqueId: "uuid-1", Idp: "Cloud.Example.org", Type: userpb.UserType_USER_TYPE_FEDERATED}
+		if err := contacts.AddRemoteUser(t.Context(), local, &userpb.User{Id: proto.CloneOf(stored)}); err != nil {
+			t.Fatal(err)
+		}
+		gw := &contactSharesGateway{contacts: contacts, local: local}
+		gw.createResp = &ocmincoming.CreateOCMIncomingShareResponse{Status: &rpc.Status{Code: rpc.Code_CODE_OK}}
+		stampGateway(gw)
+		h := initSharesHandler(t, nil)
+		h.ocmClient.client.Transport = roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+			rr := httptest.NewRecorder()
+			disco.Config.Handler.ServeHTTP(rr, r)
+			return rr.Result(), nil
+		})
+		body := shareBody(stored.Idp, "file", map[string]any{"webdav": map[string]any{
+			"sharedSecret": "secret", "permissions": []string{"read"}, "uri": "https://cloud.example.org/dav/ocm/1",
+		}})
+		addr := stored.OpaqueId + "@https://" + stored.Idp + "@" + stored.Idp
+		body["owner"], body["sender"] = addr, addr
+		rr := postShare(t, h, body)
+		want := proto.CloneOf(stored)
+		want.Idp = "cloud.example.org"
+		if rr.Code != http.StatusCreated || gw.createCalls != 1 || !proto.Equal(gw.created.GetOwner(), want) || !proto.Equal(gw.created.GetSender(), want) {
+			t.Fatalf("HTTP %d, creates %d, owner %v, sender %v, want %v", rr.Code, gw.createCalls, gw.created.GetOwner(), gw.created.GetSender(), want)
+		}
+		got, err := contacts.GetRemoteUser(t.Context(), local, stored)
+		if err != nil || !proto.Equal(got.GetId(), stored) {
+			t.Fatalf("stored contact %v, want %v, error %v", got.GetId(), stored, err)
+		}
+	})
 }
 
 // Check the final host before removing a matching provider suffix from the ID.

@@ -297,6 +297,10 @@ func (h *tokenHandler) DeleteAccepted(w http.ResponseWriter, r *http.Request) {
 		reqres.WriteError(w, r, reqres.APIErrorServerError, "error sending a grpc get invite by domain info request", err)
 		return
 	}
+	if res.Status.Code == rpc.Code_CODE_INVALID_ARGUMENT {
+		reqres.WriteError(w, r, reqres.APIErrorInvalidParameter, "invalid contact selector", nil)
+		return
+	}
 	if res.Status.Code != rpc.Code_CODE_OK {
 		reqres.WriteError(w, r, reqres.APIErrorServerError, "grpc forward invite request failed", errors.New(res.Status.Message))
 		return
@@ -317,6 +321,14 @@ func getDeleteAcceptedRequest(r *http.Request) (*deleteAcceptedRequest, error) {
 			return nil, err
 		}
 	} else {
+		if r.Method == http.MethodDelete && contentType == "application/x-www-form-urlencoded" {
+			// ParseForm skips DELETE bodies. Use its bounded POST parser without
+			// changing the method seen by the rest of the handler.
+			r = &http.Request{Method: http.MethodPost, URL: r.URL, Header: r.Header, Body: r.Body}
+			if err := r.ParseForm(); err != nil {
+				return nil, err
+			}
+		}
 		req.Idp, req.UserID = r.FormValue("idp"), r.FormValue("user_id")
 	}
 	return &req, nil

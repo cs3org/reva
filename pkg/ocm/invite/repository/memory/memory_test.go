@@ -435,7 +435,7 @@ func TestMemoryMalformedStoredInviteTokenMatrix(t *testing.T) {
 	}
 }
 
-func assertOneSkippedRowWarning(t *testing.T, data, want string) {
+func assertOneSkippedRowWarning(t *testing.T, data, want, op string) {
 	t.Helper()
 	decoder := stdjson.NewDecoder(strings.NewReader(data))
 	count := 0
@@ -447,6 +447,13 @@ func assertOneSkippedRowWarning(t *testing.T, data, want string) {
 		}
 		if err != nil {
 			t.Fatal("invalid captured warning JSON")
+		}
+		switch op {
+		case "add", "duplicate", "delete", "noop":
+			if entry["error"] != invite.ValidateRemoteUser(nil).Error() {
+				t.Fatal("skipped contact warning lacks the validation error")
+			}
+			delete(entry, "error")
 		}
 		if len(entry) != 2 || entry["level"] != "warn" || entry["message"] != want {
 			t.Fatal("unexpected skipped-row diagnostic fields")
@@ -727,7 +734,7 @@ func TestMemorySkippedRowDiagnostics(t *testing.T) {
 			if !tc.userWarn {
 				want = tokenWarn
 			}
-			assertOneSkippedRowWarning(t, logBuf.String(), want)
+			assertOneSkippedRowWarning(t, logBuf.String(), want, tc.name)
 			assertMemoryLogOmitsSentinels(t, logBuf.String())
 			tc.check(t, repo, owner, goodUser, beforeOrder, beforeKeys)
 			if !bytes.Equal(expectedState, snapshotMemorySkippedRowState(t, repo)) {

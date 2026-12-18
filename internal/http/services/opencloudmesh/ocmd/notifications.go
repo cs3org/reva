@@ -71,7 +71,7 @@ func (h *notifHandler) init(c *config) error {
 	if err := h.registry.SetHandler(NotificationShareChangePermission, TypeHandlerFunc(handleGrantNotification)); err != nil {
 		return err
 	}
-	return nil
+	return h.registry.SetHandler(NotificationContactRemoved, TypeHandlerFunc(h.handleContactRemoval))
 }
 
 // Notifications receives OCM notifications and returns an empty 201 on success.
