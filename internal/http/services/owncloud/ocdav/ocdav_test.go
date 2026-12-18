@@ -31,21 +31,31 @@ import (
 	"strings"
 	"testing"
 
+	authpb "github.com/cs3org/go-cs3apis/cs3/auth/provider/v1beta1"
 	gatewayv1beta1 "github.com/cs3org/go-cs3apis/cs3/gateway/v1beta1"
 	userv1beta1 "github.com/cs3org/go-cs3apis/cs3/identity/user/v1beta1"
 	rpc "github.com/cs3org/go-cs3apis/cs3/rpc/v1beta1"
 	collaborationv1beta1 "github.com/cs3org/go-cs3apis/cs3/sharing/collaboration/v1beta1"
 	linkv1beta1 "github.com/cs3org/go-cs3apis/cs3/sharing/link/v1beta1"
+	ocm "github.com/cs3org/go-cs3apis/cs3/sharing/ocm/v1beta1"
 	providerv1beta1 "github.com/cs3org/go-cs3apis/cs3/storage/provider/v1beta1"
 	mockgateway "github.com/cs3org/go-cs3apis/mocks/github.com/cs3org/go-cs3apis/cs3/gateway/v1beta1"
+	"github.com/cs3org/reva/v3/internal/grpc/services/authprovider"
 	"github.com/cs3org/reva/v3/pkg/appctx"
+	_ "github.com/cs3org/reva/v3/pkg/auth/manager/ocmexchangedtoken"
+	_ "github.com/cs3org/reva/v3/pkg/auth/manager/ocmshares"
+	"github.com/cs3org/reva/v3/pkg/auth/scope"
 	"github.com/cs3org/reva/v3/pkg/errtypes"
+	ocmshare "github.com/cs3org/reva/v3/pkg/ocm/share"
+	"github.com/cs3org/reva/v3/pkg/permissions"
 	"github.com/cs3org/reva/v3/pkg/rhttp/router"
 	"github.com/cs3org/reva/v3/pkg/storage"
 	"github.com/cs3org/reva/v3/pkg/storage/utils/localfs"
+	"github.com/cs3org/reva/v3/pkg/token/manager/jwt"
 	"github.com/cs3org/reva/v3/pkg/utils/resourceid"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 )
 
@@ -806,6 +816,63 @@ type ocmAuthGateway struct {
 
 func (g *ocmAuthGateway) Authenticate(context.Context, *gatewayv1beta1.AuthenticateRequest, ...grpc.CallOption) (*gatewayv1beta1.AuthenticateResponse, error) {
 	return &gatewayv1beta1.AuthenticateResponse{Status: g.status}, g.err
+}
+
+func TestOCMWebappShare(t *testing.T) {
+	cfg := map[string]any{"secret": "dav-test-key"}
+	signer, err := jwt.New(cfg)
+	require.NoError(t, err)
+	user := &userv1beta1.User{Id: &userv1beta1.UserId{
+		OpaqueId: "guest", Idp: "remote.example", Type: userv1beta1.UserType_USER_TYPE_FEDERATED,
+	}}
+	share := &ocm.Share{
+		Id:         &ocm.ShareId{OpaqueId: "share-one"},
+		ResourceId: &providerv1beta1.ResourceId{StorageId: "stor", OpaqueId: "res"},
+		Creator:    &userv1beta1.UserId{OpaqueId: "owner", Idp: "local.example"},
+		Grantee: &providerv1beta1.Grantee{
+			Type: providerv1beta1.GranteeType_GRANTEE_TYPE_USER, Id: &providerv1beta1.Grantee_UserId{UserId: user.Id},
+		},
+		AccessMethods: []*ocm.AccessMethod{ocmshare.NewWebappAccessMethod(permissions.NewEditorRole().CS3ResourcePermissions(), nil)},
+	}
+	scopes, err := scope.AddCodeFlowOCMShareScope(ocmshare.ForMethod(share, ocmshare.WebDAV), authpb.Role_ROLE_INVALID, nil)
+	require.NoError(t, err)
+	bearer, err := signer.MintToken(t.Context(), user, scopes)
+	require.NoError(t, err)
+	handler := davRouter(t, &svc{c: &Config{}})
+	for authType, token := range map[string]string{"ocmexchangedtoken": bearer, "ocmshares": "legacy"} {
+		t.Run(authType, func(t *testing.T) {
+			srv, err := authprovider.New(t.Context(), map[string]any{
+				"auth_manager": authType,
+				"auth_managers": map[string]map[string]any{"ocmexchangedtoken": {
+					"token_managers": map[string]map[string]any{"jwt": cfg},
+				}},
+			})
+			require.NoError(t, err)
+			gw := mockgateway.NewMockGatewayAPIClient(t)
+			stampGateway(gw)
+			ok := &rpc.Status{Code: rpc.Code_CODE_OK}
+			if authType == "ocmexchangedtoken" {
+				gw.EXPECT().GetOCMShare(mock.Anything, mock.Anything).Return(&ocm.GetOCMShareResponse{Status: ok, Share: share}, nil).Times(3)
+			} else {
+				gw.EXPECT().GetOCMShareByToken(mock.Anything, mock.Anything).Return(&ocm.GetOCMShareByTokenResponse{Status: ok, Share: share}, nil).Times(3)
+			}
+			gw.EXPECT().Authenticate(mock.Anything, mock.Anything).RunAndReturn(func(ctx context.Context, req *gatewayv1beta1.AuthenticateRequest, _ ...grpc.CallOption) (*gatewayv1beta1.AuthenticateResponse, error) {
+				require.Equal(t, authType, req.Type)
+				require.Equal(t, "share-one", req.ClientId)
+				res, err := srv.(authpb.ProviderAPIServer).Authenticate(ctx, &authpb.AuthenticateRequest{ClientId: req.ClientId, ClientSecret: req.ClientSecret})
+				require.NoError(t, err)
+				require.Equal(t, rpc.Code_CODE_PERMISSION_DENIED, res.GetStatus().GetCode())
+				return &gatewayv1beta1.AuthenticateResponse{Status: res.Status}, nil
+			}).Times(3)
+			for _, method := range []string{MethodPropfind, http.MethodGet, http.MethodPut} {
+				r := httptest.NewRequest(method, "/dav/ocm/share-one/file", nil)
+				r.Header.Set("Authorization", "Bearer "+token)
+				rec := httptest.NewRecorder()
+				handler.ServeHTTP(rec, r)
+				require.Equal(t, http.StatusUnauthorized, rec.Code, "method %s", method)
+			}
+		})
+	}
 }
 
 func TestOCMBearerAuthentication(t *testing.T) {

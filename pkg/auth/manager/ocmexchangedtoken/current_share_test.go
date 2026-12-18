@@ -25,6 +25,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -116,6 +118,65 @@ func defaultShare() *ocmv1beta1.Share {
 	return liveShare("share-abc", "res", permissions.NewViewerRole())
 }
 
+func TestWebappScopeRights(t *testing.T) {
+	// The Webapp rows of the SQL store have no delete, create or move right.
+	appWrite := &provider.ResourcePermissions{GetPath: true, ListContainer: true, Stat: true, InitiateFileUpload: true}
+	appView := &provider.ResourcePermissions{GetPath: true, ListContainer: true, Stat: true}
+	viewer := permissions.NewViewerRole().CS3ResourcePermissions()
+	createUpdate := proto.CloneOf(viewer)
+	createUpdate.InitiateFileUpload = true
+	createUpdate.CreateContainer = true
+	editor := permissions.NewEditorRole().CS3ResourcePermissions()
+	const all, upload, none = "all", "upload", "none"
+	for _, tc := range []struct {
+		name     string
+		dav, app *provider.ResourcePermissions
+		allowed  string
+	}{
+		{"Webapp only", nil, appWrite, all},
+		{"WebDAV editor", editor, appWrite, all},
+		{"WebDAV read, create and update", createUpdate, appWrite, "upload mkdir touch"},
+		{"WebDAV viewer", viewer, appWrite, upload},
+		{"WebDAV uploader", permissions.NewUploaderRole().CS3ResourcePermissions(), appWrite, upload},
+		{"Webapp view", editor, appView, none},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app := ocmshare.NewWebappAccessMethod(tc.app, ocmshare.DefaultWebappRequirements)
+			live := defaultShare()
+			live.AccessMethods = []*ocmv1beta1.AccessMethod{app}
+			if tc.dav != nil {
+				live.AccessMethods = append(live.AccessMethods, ocmshare.NewWebDavAccessMethod(tc.dav, nil, nil))
+			}
+			mgr := testJWTManager()
+			useGateway(t, live)
+			tok := mintFor(t, mgr, ocmshare.ForMethod(live, ocmshare.WebDAV))
+			user, scopes, err := authenticate(t, mgr, ocmshare.WebappClientID, tok)
+			require.NoError(t, err)
+			require.NotNil(t, user)
+			shares, err := scope.GetOCMSharesFromScopes(scopes)
+			require.NoError(t, err)
+			require.Len(t, shares[0].GetAccessMethods(), 1)
+			require.NotNil(t, shares[0].GetAccessMethods()[0].GetWebappOptions())
+			ref := &provider.Reference{ResourceId: live.ResourceId}
+			for name, req := range map[string]any{
+				"upload": &provider.InitiateFileUploadRequest{Ref: ref},
+				"mkdir":  &provider.CreateContainerRequest{Ref: ref},
+				"touch":  &provider.TouchFileRequest{Ref: ref},
+				"delete": &provider.DeleteRequest{Ref: ref},
+				"move":   &provider.MoveRequest{Source: ref, Destination: ref},
+			} {
+				ok, err := scope.VerifyScope(t.Context(), scopes, req)
+				require.NoError(t, err)
+				want := tc.allowed == all || slices.Contains(strings.Fields(tc.allowed), name)
+				require.Equal(t, want, ok, name)
+			}
+			ok, err := scope.VerifyScope(t.Context(), scopes, &provider.InitiateFileDownloadRequest{Ref: ref})
+			require.NoError(t, err)
+			require.True(t, ok, "WOPI must still fetch the file")
+		})
+	}
+}
+
 func TestMain(m *testing.M) {
 	service.SetGlobal(clients)
 	setGateway(defaultShare())
@@ -189,6 +250,170 @@ func TestAuthenticateUsesCurrentRole(t *testing.T) {
 	t.Run("binding variants", testBindingVariants)
 	t.Run("live rights", testLiveRights)
 	t.Run("reopened json store", testReopenedJSONStore)
+}
+
+func TestAuthenticateShareMethods(t *testing.T) {
+	viewer := permissions.NewViewerRole().CS3ResourcePermissions()
+	editor := permissions.NewEditorRole().CS3ResourcePermissions()
+	davRead := ocmshare.NewWebDavAccessMethod(viewer, nil, nil)
+	davWrite := ocmshare.NewWebDavAccessMethod(editor, nil, nil)
+	appView := ocmshare.NewWebappAccessMethod(&provider.ResourcePermissions{Stat: true}, nil)
+	appRead := ocmshare.NewWebappAccessMethod(viewer, nil)
+	appWrite := ocmshare.NewWebappAccessMethod(editor, nil)
+	const (
+		read    = authpb.Role_ROLE_VIEWER
+		write   = authpb.Role_ROLE_EDITOR
+		invalid = authpb.Role_ROLE_INVALID
+	)
+	roleNames := map[authpb.Role]string{read: "viewer", write: "editor", invalid: "invalid"}
+	for _, tc := range []struct {
+		name             string
+		dav, app         *ocmv1beta1.AccessMethod
+		davRole, appRole authpb.Role
+	}{
+		{"app write", nil, appWrite, invalid, write},
+		{"app view", nil, appView, invalid, read},
+		{"dav read and app write", davRead, appWrite, read, write},
+		{"dav write and app view", davWrite, appView, write, read},
+		{"dav read", davRead, nil, read, invalid},
+		{"dav write", davWrite, nil, write, invalid},
+		{"both read", davRead, appRead, read, read},
+		{"both write", davWrite, appWrite, write, write},
+		{"empty dav", ocmshare.NewWebDavAccessMethod(&provider.ResourcePermissions{}, nil, nil), appWrite, invalid, write},
+		{"empty app", davWrite, ocmshare.NewWebappAccessMethod(&provider.ResourcePermissions{}, nil), write, invalid},
+	} {
+		for order, pair := range map[string][]*ocmv1beta1.AccessMethod{
+			"dav first": {tc.dav, tc.app},
+			"app first": {tc.app, tc.dav},
+		} {
+			t.Run(tc.name+"/"+order, func(t *testing.T) {
+				mgr := testJWTManager()
+				live := defaultShare()
+				live.AccessMethods = slices.DeleteFunc(pair, func(m *ocmv1beta1.AccessMethod) bool { return m == nil })
+				useGateway(t, live)
+				tok := mintFor(t, mgr, ocmshare.ForMethod(live, ocmshare.WebDAV))
+				for _, entry := range []struct {
+					clientID string
+					method   *ocmv1beta1.AccessMethod
+					role     authpb.Role
+				}{
+					{"share-abc", tc.dav, tc.davRole},
+					{"", tc.dav, tc.davRole},
+					{ocmshare.WebappClientID, tc.app, tc.appRole},
+				} {
+					user, scopes, err := authenticate(t, mgr, entry.clientID, tok)
+					if entry.method == nil {
+						if entry.clientID == ocmshare.WebappClientID {
+							require.ErrorAs(t, err, new(errtypes.NotFound))
+							require.Nil(t, user)
+							require.Nil(t, scopes)
+						} else {
+							wantRefused(t, user, scopes, err)
+						}
+						continue
+					}
+					method := entry.method
+					if entry.clientID == ocmshare.WebappClientID && entry.role == write && tc.dav != nil && tc.dav != davWrite {
+						// The Webapp scope takes delete, create and move from the WebDAV method.
+						method = proto.CloneOf(method)
+						p := method.GetWebappOptions().GetPermissions()
+						p.Delete, p.CreateContainer, p.Move = false, false, false
+					}
+					want := &ocmv1beta1.Share{Id: live.Id, AccessMethods: []*ocmv1beta1.AccessMethod{method}}
+					wantCurrent(t, want, entry.role, roleNames[entry.role], user, scopes, err)
+					ref := &provider.Reference{ResourceId: live.ResourceId}
+					if entry.clientID != ocmshare.WebappClientID && entry.role != invalid {
+						ok, err := scope.VerifyScope(t.Context(), scopes, &provider.InitiateFileDownloadRequest{Ref: ref})
+						require.NoError(t, err)
+						require.True(t, ok)
+					}
+					ok, err := scope.VerifyScope(t.Context(), scopes, &provider.InitiateFileUploadRequest{Ref: ref})
+					require.NoError(t, err)
+					require.Equal(t, entry.role == write, ok)
+				}
+			})
+		}
+	}
+}
+
+func TestWebappFileEditorScope(t *testing.T) {
+	file := permissions.NewFileEditorRole().CS3ResourcePermissions()
+	dav := ocmshare.NewWebDavAccessMethod(file, nil, nil)
+	write := &provider.ResourcePermissions{Stat: true, InitiateFileDownload: true, InitiateFileUpload: true}
+	folderWrite := proto.CloneOf(write)
+	folderWrite.Delete, folderWrite.CreateContainer, folderWrite.Move = true, true, true
+	read := permissions.NewViewerRole().CS3ResourcePermissions()
+	for _, tc := range []struct {
+		name      string
+		dav       *ocmv1beta1.AccessMethod
+		app, want *provider.ResourcePermissions
+		role      authpb.Role
+		roleName  string
+		folder    bool
+	}{
+		{"file editor", dav, write, file, authpb.Role_ROLE_EDITOR, "editor", false},
+		{"Webapp file editor", nil, file, file, authpb.Role_ROLE_EDITOR, "editor", false},
+		{"Webapp viewer", dav, read, read, authpb.Role_ROLE_VIEWER, "viewer", false},
+		{"folder editor", ocmshare.NewWebDavAccessMethod(permissions.NewEditorRole().CS3ResourcePermissions(), nil, nil), write, folderWrite, authpb.Role_ROLE_EDITOR, "editor", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app := ocmshare.NewWebappAccessMethod(tc.app, ocmshare.DefaultWebappRequirements)
+			app.GetWebappOptions().AppNames = []string{"Collabora"}
+			want := proto.CloneOf(app)
+			want.GetWebappOptions().Permissions = tc.want
+			live := defaultShare()
+			live.AccessMethods = []*ocmv1beta1.AccessMethod{app}
+			if tc.dav != nil {
+				live.AccessMethods = append(live.AccessMethods, tc.dav)
+			}
+			mgr := testJWTManager()
+			useGateway(t, live)
+			tok := mintFor(t, mgr, ocmshare.ForMethod(live, ocmshare.WebDAV))
+			for range len(live.AccessMethods) {
+				before := proto.CloneOf(live)
+				user, scopes, err := authenticate(t, mgr, ocmshare.WebappClientID, tok)
+				wantCurrent(t, &ocmv1beta1.Share{Id: live.Id, AccessMethods: []*ocmv1beta1.AccessMethod{want}}, tc.role, tc.roleName, user, scopes, err)
+				require.True(t, proto.Equal(before, live))
+				ref := &provider.Reference{ResourceId: live.ResourceId}
+				ok, err := scope.VerifyScope(t.Context(), scopes, &provider.InitiateFileUploadRequest{Ref: ref})
+				require.NoError(t, err)
+				require.Equal(t, tc.role == authpb.Role_ROLE_EDITOR, ok)
+				for _, req := range []any{
+					&provider.CreateContainerRequest{Ref: ref}, &provider.TouchFileRequest{Ref: ref},
+					&provider.DeleteRequest{Ref: ref}, &provider.MoveRequest{Source: ref, Destination: ref},
+				} {
+					ok, err := scope.VerifyScope(t.Context(), scopes, req)
+					require.NoError(t, err)
+					require.Equal(t, tc.folder, ok, "%T", req)
+				}
+				slices.Reverse(live.AccessMethods)
+			}
+		})
+	}
+}
+
+func TestAuthenticateAfterWebappUpdate(t *testing.T) {
+	mgr := testJWTManager()
+	dav := defaultShare()
+	live := defaultShare()
+	live.AccessMethods = []*ocmv1beta1.AccessMethod{
+		ocmshare.NewWebappAccessMethod(permissions.NewViewerRole().CS3ResourcePermissions(), nil),
+		dav.AccessMethods[0],
+	}
+	tok := mintFor(t, mgr, live)
+	useGateway(t, live)
+	user, scopes, err := authenticate(t, mgr, "share-abc", tok)
+	wantCurrent(t, dav, authpb.Role_ROLE_VIEWER, "viewer", user, scopes, err)
+
+	live.AccessMethods[0] = ocmshare.NewWebappAccessMethod(permissions.NewEditorRole().CS3ResourcePermissions(), nil)
+	user, scopes, err = authenticate(t, mgr, "share-abc", tok)
+	wantCurrent(t, dav, authpb.Role_ROLE_VIEWER, "viewer", user, scopes, err)
+	user, scopes, err = authenticate(t, mgr, ocmshare.WebappClientID, tok)
+	app := proto.CloneOf(live.AccessMethods[0])
+	app.GetWebappOptions().Permissions.Delete, app.GetWebappOptions().Permissions.CreateContainer, app.GetWebappOptions().Permissions.Move = false, false, false
+	wantCurrent(t, &ocmv1beta1.Share{Id: live.Id, AccessMethods: []*ocmv1beta1.AccessMethod{app}}, authpb.Role_ROLE_EDITOR, "editor", user, scopes, err)
+	user, scopes, err = authenticate(t, mgr, "share-abc", tok)
+	wantCurrent(t, dav, authpb.Role_ROLE_VIEWER, "viewer", user, scopes, err)
 }
 
 func TestOCSFileEditorUpdate(t *testing.T) {
@@ -553,7 +778,7 @@ func testLiveRights(t *testing.T) {
 	}{
 		{"webdav viewer", methods(ocmshare.NewWebDavAccessMethod(viewer, nil, nil)), authpb.Role_ROLE_VIEWER, "viewer"},
 		{"webdav editor", methods(ocmshare.NewWebDavAccessMethod(editor, nil, nil)), authpb.Role_ROLE_EDITOR, "editor"},
-		{"app-only view", methods(ocmshare.NewWebappAccessMethod(viewOnly, nil)), authpb.Role_ROLE_VIEWER, "viewer"},
+		{name: "app-only view", methods: methods(ocmshare.NewWebappAccessMethod(viewOnly, nil))},
 
 		{name: "no methods"},
 		{name: "nil method", methods: methods(nil)},

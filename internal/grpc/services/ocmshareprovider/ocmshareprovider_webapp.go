@@ -303,8 +303,7 @@ func validateRetainedWebDAV(m *ocm.AccessMethod) error {
 	return nil
 }
 
-// The offered app names are stored on the share. The exchanged token carries
-// them, and the launch endpoint accepts only these names.
+// The launch token carries the offered app names stored on the share.
 func (s *service) normalizeAttachedWebapp(m *ocm.AccessMethod, apps []webapp) (*ocm.AccessMethod, error) {
 	cloned, err := cloneAccessMethod(m)
 	if err != nil {

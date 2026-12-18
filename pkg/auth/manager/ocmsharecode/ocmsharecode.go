@@ -177,10 +177,10 @@ func (m *manager) Authenticate(
 		return nil, nil, errtypes.InvalidCredentials("ocm share is missing grantee")
 	}
 
-	role, roleStr := ocmshareutil.GetRole(shareRes.Share)
+	role, roleStr, _ := ocmshareutil.MethodRole(share, ocmshareutil.WebDAV)
 
-	// Use code-flow scope: shareId/resource-only, no embedded shared secret
-	s, err := scope.AddCodeFlowOCMShareScope(shareRes.Share, role, nil)
+	// The same token identifies the share for a later web app launch.
+	s, err := scope.AddCodeFlowOCMShareScope(ocmshareutil.ForMethod(share, ocmshareutil.WebDAV), role, nil)
 	if err != nil {
 		return nil, nil, err
 	}

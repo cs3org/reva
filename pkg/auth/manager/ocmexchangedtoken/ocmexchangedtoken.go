@@ -28,6 +28,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 
 	authpb "github.com/cs3org/go-cs3apis/cs3/auth/provider/v1beta1"
@@ -41,6 +42,7 @@ import (
 	"github.com/cs3org/reva/v3/pkg/auth/scope"
 	"github.com/cs3org/reva/v3/pkg/errtypes"
 	ocmshare "github.com/cs3org/reva/v3/pkg/ocm/share"
+	"github.com/cs3org/reva/v3/pkg/permissions"
 	"github.com/cs3org/reva/v3/pkg/service"
 	"github.com/cs3org/reva/v3/pkg/token"
 	tokenregistry "github.com/cs3org/reva/v3/pkg/token/manager/registry"
@@ -93,7 +95,7 @@ func (m *manager) Configure(ml map[string]any) error {
 // a scope made from the current share. The owner can change or remove a share
 // while the token is valid, thus each request reads the share again.
 // It does NOT call GetAcceptedUser -- the user is already in the JWT claims.
-func (m *manager) Authenticate(ctx context.Context, shareID, bearerToken string) (*userpb.User, map[string]*authpb.Scope, error) {
+func (m *manager) Authenticate(ctx context.Context, clientID, bearerToken string) (*userpb.User, map[string]*authpb.Scope, error) {
 	user, scopes, err := m.tokenmgr.DismantleToken(ctx, bearerToken)
 	if err != nil {
 		return nil, nil, errtypes.InvalidCredentials("invalid exchanged token")
@@ -112,18 +114,21 @@ func (m *manager) Authenticate(ctx context.Context, shareID, bearerToken string)
 	if _, ok := scopes["ocmshare:"+id]; !ok || strings.TrimSpace(id) == "" {
 		return nil, nil, errtypes.InvalidCredentials("malformed OCM share scope in exchanged token")
 	}
-	if shareID != "" && shareID != id {
-		return nil, nil, errtypes.InvalidCredentials("scope mismatch for share " + shareID)
+	kind := ocmshare.WebDAV
+	if clientID == ocmshare.WebappClientID {
+		kind = ocmshare.Webapp
+	} else if clientID != "" && clientID != id {
+		return nil, nil, errtypes.InvalidCredentials("scope mismatch for share " + clientID)
 	}
 	// An app launch opens the share that the user entry names.
 	if launch, ok := user.GetOpaque().GetMap()["ocm-share-id"]; ok && string(launch.GetValue()) != id {
 		return nil, nil, errtypes.InvalidCredentials("launch share does not match the OCM share scope")
 	}
 
-	return currentShare(ctx, bearerToken, user, scopes, granted)
+	return currentShare(ctx, bearerToken, user, scopes, granted, kind)
 }
 
-func currentShare(ctx context.Context, bearerToken string, user *userpb.User, scopes map[string]*authpb.Scope, granted *ocm.Share) (*userpb.User, map[string]*authpb.Scope, error) {
+func currentShare(ctx context.Context, bearerToken string, user *userpb.User, scopes map[string]*authpb.Scope, granted *ocm.Share, kind ocmshare.MethodKind) (*userpb.User, map[string]*authpb.Scope, error) {
 	gw, err := service.Gateway(ctx)
 	if err != nil {
 		return nil, nil, err
@@ -165,9 +170,37 @@ func currentShare(ctx context.Context, bearerToken string, user *userpb.User, sc
 			return nil, nil, err
 		}
 	}
-	role, roleStr := ocmshare.GetRole(live)
+	role, roleStr, found := ocmshare.MethodRole(live, kind)
+	if !found {
+		if kind == ocmshare.Webapp {
+			return nil, nil, errtypes.NotFound("ocm share has no webapp method")
+		}
+		return nil, nil, errtypes.InvalidCredentials("ocm share has no WebDAV method")
+	}
 
-	current, err := scope.AddCodeFlowOCMShareScope(live, role, maps.Clone(scopes))
+	scoped := ocmshare.ForMethod(live, kind)
+	if kind == ocmshare.Webapp && role == authpb.Role_ROLE_EDITOR {
+		for _, method := range live.GetAccessMethods() {
+			if permissions.IsExactFileEditor(method.GetWebdavOptions().GetPermissions()) ||
+				permissions.IsExactFileEditor(method.GetWebappOptions().GetPermissions()) {
+				scoped.AccessMethods[0].GetWebappOptions().Permissions = permissions.NewFileEditorRole().CS3ResourcePermissions()
+				break
+			}
+		}
+		// The Webapp rows have no delete, create or move right. The scope signs them
+		// as the app method alone: from the WebDAV method when there is one, else as
+		// an app editor had them before. The File Editor has none of them.
+		app := scoped.AccessMethods[0].GetWebappOptions().GetPermissions()
+		switch i := slices.IndexFunc(live.GetAccessMethods(), func(m *ocm.AccessMethod) bool { return m.GetWebdavOptions() != nil }); {
+		case permissions.IsExactFileEditor(app):
+		case i >= 0:
+			dav := live.GetAccessMethods()[i].GetWebdavOptions().GetPermissions()
+			app.Delete, app.CreateContainer, app.Move = dav.GetDelete(), dav.GetCreateContainer(), dav.GetMove()
+		default:
+			app.Delete, app.CreateContainer, app.Move = true, true, true
+		}
+	}
+	current, err := scope.AddCodeFlowOCMShareScope(scoped, role, maps.Clone(scopes))
 	if err != nil {
 		return nil, nil, err
 	}

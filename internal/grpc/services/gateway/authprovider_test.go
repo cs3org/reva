@@ -26,6 +26,8 @@ import (
 	"testing"
 	"time"
 
+	appprovider "github.com/cs3org/go-cs3apis/cs3/app/provider/v1beta1"
+	appregistry "github.com/cs3org/go-cs3apis/cs3/app/registry/v1beta1"
 	authpb "github.com/cs3org/go-cs3apis/cs3/auth/provider/v1beta1"
 	authregistry "github.com/cs3org/go-cs3apis/cs3/auth/registry/v1beta1"
 	gateway "github.com/cs3org/go-cs3apis/cs3/gateway/v1beta1"
@@ -46,6 +48,7 @@ import (
 	"github.com/cs3org/reva/v3/pkg/token/manager/jwt"
 	gojwt "github.com/golang-jwt/jwt/v5"
 	"github.com/rs/zerolog"
+	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 	"google.golang.org/protobuf/proto"
 )
@@ -99,6 +102,9 @@ type exchangeRegistry struct {
 }
 
 func (r *exchangeRegistry) GetAuthProviders(context.Context, *authregistry.GetAuthProvidersRequest, ...grpc.CallOption) (*authregistry.GetAuthProvidersResponse, error) {
+	if r.address == "" {
+		return &authregistry.GetAuthProvidersResponse{Status: &rpc.Status{Code: rpc.Code_CODE_NOT_FOUND}}, nil
+	}
 	return &authregistry.GetAuthProvidersResponse{
 		Status:    &rpc.Status{Code: rpc.Code_CODE_OK},
 		Providers: []*authregistry.ProviderInfo{{Address: r.address}},
@@ -198,6 +204,88 @@ func exchangedToken(t *testing.T, ids ...string) string {
 	return tkn
 }
 
+const launchAddress = "test-ocm-launch"
+
+type launchRegistry struct{ appregistry.RegistryAPIClient }
+
+func (launchRegistry) GetAppProviders(context.Context, *appregistry.GetAppProvidersRequest, ...grpc.CallOption) (*appregistry.GetAppProvidersResponse, error) {
+	return &appregistry.GetAppProvidersResponse{
+		Status: &rpc.Status{Code: rpc.Code_CODE_OK},
+		Providers: []*appregistry.ProviderInfo{
+			{Name: "Collabora", Address: launchAddress},
+			{Name: "CodiMD", Address: launchAddress},
+		},
+	}, nil
+}
+
+type launchProvider struct {
+	appprovider.ProviderAPIClient
+	tokens []string
+}
+
+func (p *launchProvider) OpenInApp(_ context.Context, req *appprovider.OpenInAppRequest, _ ...grpc.CallOption) (*appprovider.OpenInAppResponse, error) {
+	p.tokens = append(p.tokens, req.AccessToken)
+	return &appprovider.OpenInAppResponse{Status: &rpc.Status{Code: rpc.Code_CODE_OK}}, nil
+}
+
+func TestOCMLaunchAuthStatus(t *testing.T) {
+	const invalid = "not-a-real-token"
+	for _, tt := range []struct {
+		name, authType, clientID, token string
+		registered                      bool
+		want                            rpc.Code
+	}{
+		{"missing provider", "ocmexchangedtoken", ocmshare.WebappClientID, invalid, false, rpc.Code_CODE_UNAUTHENTICATED},
+		{"invalid token", "ocmexchangedtoken", ocmshare.WebappClientID, invalid, true, rpc.Code_CODE_PERMISSION_DENIED},
+		{"no webapp method", "ocmexchangedtoken", ocmshare.WebappClientID, exchangedToken(t, "share-one"), true, rpc.Code_CODE_NOT_FOUND},
+		{"missing DAV provider", "ocmexchangedtoken", "share-one", invalid, false, rpc.Code_CODE_NOT_FOUND},
+		{"other missing provider", "basic", ocmshare.WebappClientID, invalid, false, rpc.Code_CODE_NOT_FOUND},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			gw, signer := useExchange(t, exchangeShare("share-one", permissions.NewViewerRole().CS3ResourcePermissions()))
+			if !tt.registered {
+				stampAuthPeers(&exchangeRegistry{}, nil)
+			}
+			res, err := gw.Authenticate(t.Context(), &gateway.AuthenticateRequest{
+				Type: tt.authType, ClientId: tt.clientID, ClientSecret: tt.token,
+			})
+			require.NoError(t, err)
+			require.Equal(t, tt.want, res.GetStatus().GetCode())
+			require.Zero(t, signer.mints)
+		})
+	}
+}
+
+func TestOCMLaunchOfferedApp(t *testing.T) {
+	stampAppPeers(t, nil, launchRegistry{})
+	live := exchangeShare("share-one", permissions.NewViewerRole().CS3ResourcePermissions())
+	app := ocmshare.NewWebappAccessMethod(permissions.NewEditorRole().CS3ResourcePermissions(), nil)
+	app.GetWebappOptions().AppNames = []string{"Collabora"}
+	live.AccessMethods = append(live.AccessMethods, app)
+	gw, signer := useExchange(t, live)
+	res, err := gw.Authenticate(t.Context(), &gateway.AuthenticateRequest{
+		Type: "ocmexchangedtoken", ClientId: ocmshare.WebappClientID, ClientSecret: exchangedToken(t, "share-one"),
+	})
+	require.NoError(t, err)
+	require.Equal(t, rpc.Code_CODE_OK, res.GetStatus().GetCode())
+	_, scopes, err := signer.DismantleToken(t.Context(), res.GetToken())
+	require.NoError(t, err)
+	ctx := appctx.ContextSetToken(appctx.ContextSetScopes(t.Context(), scopes), res.GetToken())
+	client := &launchProvider{}
+	revaservice.SetClientAt(launchAddress, client)
+	t.Cleanup(func() { revaservice.SetClientAt(launchAddress, nil) })
+	for name, want := range map[string]rpc.Code{"Collabora": rpc.Code_CODE_OK, "CodiMD": rpc.Code_CODE_PERMISSION_DENIED} {
+		req := &gateway.OpenInAppRequest{Ref: &provider.Reference{ResourceId: live.ResourceId}, App: name}
+		ok, err := scope.VerifyScope(ctx, scopes, req)
+		require.NoError(t, err)
+		require.True(t, ok)
+		opened, err := gw.openLocalResources(ctx, &provider.ResourceInfo{Id: live.ResourceId}, req)
+		require.NoError(t, err)
+		require.Equal(t, want, opened.GetStatus().GetCode(), name)
+	}
+	require.Equal(t, []string{res.GetToken()}, client.tokens)
+}
+
 func TestOCMExchangeMint(t *testing.T) {
 	t.Run("current grant", testExchangeMintsCurrentGrant)
 	t.Run("server fault", testExchangeServerFault)
@@ -220,6 +308,7 @@ func testExchangeMintsCurrentGrant(t *testing.T) {
 
 	t.Run("downgrade", func(t *testing.T) {
 		live := exchangeShare("share-one", viewer)
+		dav := live.AccessMethods[0]
 		app := ocmshare.NewWebappAccessMethod(viewer, ocmshare.DefaultWebappRequirements)
 		app.GetWebappOptions().AppNames = []string{"editor-app"}
 		live.AccessMethods = append(live.AccessMethods, app)
@@ -244,9 +333,9 @@ func testExchangeMintsCurrentGrant(t *testing.T) {
 		if scopes["ocmshare:share-one"].GetRole() != authpb.Role_ROLE_VIEWER || shares[0].GetToken() != "" || !proto.Equal(shares[0].GetResourceId(), live.GetResourceId()) {
 			t.Error("remint check: the scope must be a viewer scope on the share resource without the secret")
 		}
-		want := &ocm.Share{Id: live.GetId(), ResourceId: live.GetResourceId(), Creator: live.GetCreator(), AccessMethods: live.GetAccessMethods()}
+		want := &ocm.Share{Id: live.GetId(), ResourceId: live.GetResourceId(), Creator: live.GetCreator(), AccessMethods: []*ocm.AccessMethod{dav}}
 		if !proto.Equal(shares[0], want) {
-			t.Error("remint check: the final token must carry the id and all access methods of the live share")
+			t.Error("remint check: the final token must carry the id and WebDAV method of the live share")
 		}
 
 		ref := &provider.Reference{Path: "/ocm/share-one/file"}

@@ -212,6 +212,11 @@ func NewFileEditorRole() *Role {
 	}
 }
 
+// IsExactFileEditor matches the native File Editor permission set.
+func IsExactFileEditor(p *provider.ResourcePermissions) bool {
+	return grants.PermissionsEqual(p, NewFileEditorRole().CS3ResourcePermissions())
+}
+
 // NewUploaderRole creates an uploader role.
 func NewUploaderRole() *Role {
 	return &Role{

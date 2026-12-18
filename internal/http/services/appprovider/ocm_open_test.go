@@ -9,13 +9,24 @@ import (
 	"testing"
 
 	apppb "github.com/cs3org/go-cs3apis/cs3/app/provider/v1beta1"
+	authpb "github.com/cs3org/go-cs3apis/cs3/auth/provider/v1beta1"
 	gateway "github.com/cs3org/go-cs3apis/cs3/gateway/v1beta1"
 	userpb "github.com/cs3org/go-cs3apis/cs3/identity/user/v1beta1"
 	rpc "github.com/cs3org/go-cs3apis/cs3/rpc/v1beta1"
 	ocm "github.com/cs3org/go-cs3apis/cs3/sharing/ocm/v1beta1"
 	provider "github.com/cs3org/go-cs3apis/cs3/storage/provider/v1beta1"
 	typespb "github.com/cs3org/go-cs3apis/cs3/types/v1beta1"
+	mockgateway "github.com/cs3org/go-cs3apis/mocks/github.com/cs3org/go-cs3apis/cs3/gateway/v1beta1"
+	"github.com/cs3org/reva/v3/pkg/appctx"
+	"github.com/cs3org/reva/v3/pkg/auth/manager/ocmexchangedtoken"
+	"github.com/cs3org/reva/v3/pkg/auth/scope"
+	ocmshare "github.com/cs3org/reva/v3/pkg/ocm/share"
+	"github.com/cs3org/reva/v3/pkg/permissions"
+	"github.com/cs3org/reva/v3/pkg/token/manager/jwt"
+	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
+	"google.golang.org/protobuf/proto"
 )
 
 type ocmOpenGateway struct {
@@ -57,7 +68,7 @@ func (g *ocmOpenGateway) OpenInApp(_ context.Context, req *gateway.OpenInAppRequ
 	return g.openRes, nil
 }
 
-func postOCMOpen(t *testing.T, gw *ocmOpenGateway, target string, form url.Values) *httptest.ResponseRecorder {
+func postOCMOpen(t *testing.T, gw gateway.GatewayAPIClient, target string, form url.Values) *httptest.ResponseRecorder {
 	t.Helper()
 	stampGateway(gw)
 	req := httptest.NewRequest(http.MethodPost, target, strings.NewReader(form.Encode()))
@@ -116,6 +127,67 @@ func TestHandleOCMOpenLaunchesAppForShareRole(t *testing.T) {
 	}
 }
 
+func TestOCMOpenLaunchToken(t *testing.T) {
+	cfg := map[string]any{"secret": "launch-test-key"}
+	signer, err := jwt.New(cfg)
+	require.NoError(t, err)
+	manager, err := ocmexchangedtoken.New(t.Context(), map[string]any{
+		"token_managers": map[string]map[string]any{"jwt": cfg},
+	})
+	require.NoError(t, err)
+	user := &userpb.User{
+		Id: &userpb.UserId{OpaqueId: "guest", Idp: "remote.example", Type: userpb.UserType_USER_TYPE_FEDERATED},
+		Opaque: &typespb.Opaque{Map: map[string]*typespb.OpaqueEntry{
+			"ocm-share-id":   {Decoder: "plain", Value: []byte("share1")},
+			"ocm-share-role": {Decoder: "plain", Value: []byte("viewer")},
+		}},
+	}
+	dav := ocmshare.NewWebDavAccessMethod(permissions.NewViewerRole().CS3ResourcePermissions(), nil, nil)
+	app := ocmshare.NewWebappAccessMethod(permissions.NewEditorRole().CS3ResourcePermissions(), nil)
+	app.GetWebappOptions().AppNames = []string{"notes"}
+	share := &ocm.Share{
+		Id:            &ocm.ShareId{OpaqueId: "share1"},
+		ResourceId:    &provider.ResourceId{StorageId: "stor", OpaqueId: "res"},
+		Grantee:       &provider.Grantee{Type: provider.GranteeType_GRANTEE_TYPE_USER, Id: &provider.Grantee_UserId{UserId: user.Id}},
+		AccessMethods: []*ocm.AccessMethod{dav, app},
+	}
+	scopes, err := scope.AddCodeFlowOCMShareScope(ocmshare.ForMethod(share, ocmshare.WebDAV), authpb.Role_ROLE_VIEWER, nil)
+	require.NoError(t, err)
+	bearer, err := signer.MintToken(t.Context(), user, scopes)
+	require.NoError(t, err)
+
+	ok := &rpc.Status{Code: rpc.Code_CODE_OK}
+	gw := mockgateway.NewMockGatewayAPIClient(t)
+	gw.EXPECT().GetOCMShare(mock.Anything, mock.Anything).Return(&ocm.GetOCMShareResponse{Status: ok, Share: share}, nil).Twice()
+	gw.EXPECT().Authenticate(mock.Anything, mock.Anything).RunAndReturn(func(ctx context.Context, req *gateway.AuthenticateRequest, _ ...grpc.CallOption) (*gateway.AuthenticateResponse, error) {
+		require.Equal(t, "ocmexchangedtoken", req.Type)
+		require.Equal(t, ocmshare.WebappClientID, req.ClientId)
+		u, grants, err := manager.Authenticate(ctx, req.ClientId, req.ClientSecret)
+		require.NoError(t, err)
+		token, err := signer.MintToken(ctx, u, grants)
+		require.NoError(t, err)
+		return &gateway.AuthenticateResponse{Status: ok, User: u, Token: token}, nil
+	}).Once()
+	gw.EXPECT().OpenInApp(mock.Anything, mock.Anything).Run(func(ctx context.Context, req *gateway.OpenInAppRequest, _ ...grpc.CallOption) {
+		require.Equal(t, gateway.OpenInAppRequest_VIEW_MODE_READ_WRITE, req.ViewMode)
+		u, grants, err := signer.DismantleToken(ctx, appctx.ContextMustGetToken(ctx))
+		require.NoError(t, err)
+		require.Equal(t, "editor", string(u.GetOpaque().GetMap()["ocm-share-role"].GetValue()))
+		require.Equal(t, authpb.Role_ROLE_EDITOR, grants["ocmshare:share1"].GetRole())
+		shares, err := scope.GetOCMSharesFromScopes(grants)
+		require.NoError(t, err)
+		require.Len(t, shares, 1)
+		require.Len(t, shares[0].GetAccessMethods(), 1)
+		// The viewer WebDAV method leaves the app editor without delete, create and move.
+		limited := proto.CloneOf(app)
+		p := limited.GetWebappOptions().GetPermissions()
+		p.Delete, p.CreateContainer, p.Move = false, false, false
+		require.True(t, proto.Equal(limited, shares[0].GetAccessMethods()[0]))
+	}).Return(okOpen(), nil).Once()
+	rec := postOCMOpen(t, gw, "/app/ocm-open", url.Values{"access_token": {bearer}, "appname": {"notes"}})
+	require.Equal(t, http.StatusOK, rec.Code)
+}
+
 func TestHandleOCMOpenRejectsBadRequests(t *testing.T) {
 	good := url.Values{"access_token": {"exchanged.jwt.token"}}
 	tests := []struct {
@@ -128,6 +200,7 @@ func TestHandleOCMOpenRejectsBadRequests(t *testing.T) {
 		{"missing token", "/app/ocm-open", url.Values{}, &ocmOpenGateway{}, http.StatusUnauthorized},
 		{"token refused", "/app/ocm-open", url.Values{"access_token": {"other"}}, &ocmOpenGateway{}, http.StatusUnauthorized},
 		{"share removed", "/app/ocm-open", good, &ocmOpenGateway{authCode: rpc.Code_CODE_PERMISSION_DENIED}, http.StatusUnauthorized},
+		{"webapp not offered", "/app/ocm-open", good, &ocmOpenGateway{authCode: rpc.Code_CODE_NOT_FOUND}, http.StatusForbidden},
 		{"server fault", "/app/ocm-open", good, &ocmOpenGateway{authCode: rpc.Code_CODE_INTERNAL}, http.StatusInternalServerError},
 		{"path traversal", "/app/ocm-open/a/../b", good, &ocmOpenGateway{perms: &provider.ResourcePermissions{Stat: true}}, http.StatusBadRequest},
 		{"app not offered", "/app/ocm-open", good, &ocmOpenGateway{perms: &provider.ResourcePermissions{Stat: true}, openRes: &apppb.OpenInAppResponse{Status: &rpc.Status{Code: rpc.Code_CODE_PERMISSION_DENIED}}}, http.StatusForbidden},

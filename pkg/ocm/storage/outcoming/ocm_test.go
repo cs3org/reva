@@ -29,7 +29,10 @@ import (
 	provider "github.com/cs3org/go-cs3apis/cs3/storage/provider/v1beta1"
 	"github.com/cs3org/reva/v3/pkg/appctx"
 	authscope "github.com/cs3org/reva/v3/pkg/auth/scope"
+	ocmshare "github.com/cs3org/reva/v3/pkg/ocm/share"
 	"github.com/cs3org/reva/v3/pkg/permissions"
+	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/proto"
 )
 
 func TestMakeRelative(t *testing.T) {
@@ -194,6 +197,39 @@ func TestGetPermissionsFromShare_Empty(t *testing.T) {
 	got := getPermissionsFromShare(share)
 	if got != nil {
 		t.Errorf("expected nil permissions for empty methods, got %v", got)
+	}
+}
+
+func TestScopedSharePermissionSet(t *testing.T) {
+	viewer := permissions.NewViewerRole().CS3ResourcePermissions()
+	editor := permissions.NewEditorRole().CS3ResourcePermissions()
+	share := &ocmv1beta1.Share{
+		Id:         &ocmv1beta1.ShareId{OpaqueId: "share-1"},
+		ResourceId: &provider.ResourceId{StorageId: "stor", OpaqueId: "res"},
+		Creator:    &userpb.UserId{OpaqueId: "creator"},
+		AccessMethods: []*ocmv1beta1.AccessMethod{
+			ocmshare.NewWebappAccessMethod(editor, nil),
+			ocmshare.NewWebDavAccessMethod(viewer, nil, nil),
+		},
+	}
+	for _, tc := range []struct {
+		name string
+		kind ocmshare.MethodKind
+		want *provider.ResourcePermissions
+	}{
+		{"dav", ocmshare.WebDAV, viewer},
+		{"app", ocmshare.Webapp, editor},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			role, _, _ := ocmshare.MethodRole(share, tc.kind)
+			scopes, err := authscope.AddCodeFlowOCMShareScope(ocmshare.ForMethod(share, tc.kind), role, nil)
+			require.NoError(t, err)
+			scoped := shareFromContextScopes(appctx.ContextSetScopes(t.Context(), scopes), "share-1")
+			require.NotNil(t, scoped)
+			info := &provider.ResourceInfo{Path: "/notes"}
+			fixResourceInfo(info, &provider.ResourceInfo{Path: "/"}, scoped, getPermissionsFromShare(scoped))
+			require.True(t, proto.Equal(info.GetPermissionSet(), tc.want))
+		})
 	}
 }
 
