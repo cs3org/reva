@@ -276,6 +276,12 @@ func (d *driver) shareAndRelativePathFromRef(ctx context.Context, ref *provider.
 		return share, relPath, nil
 	}
 
+	if candidate == "" && !candidateInContextScopes(ctx, "") {
+		// A request that names no share and does not pick out one complete scoped share is not the
+		// repository's to answer for a caller scoped to OCM shares.
+		return nil, "", errtypes.NotFound(candidate)
+	}
+
 	log := appctx.GetLogger(ctx)
 	log.Info().Str("path", relPath).Bool("has_candidate", candidate != "").Msg("Accessing OCM share via repository fallback")
 
