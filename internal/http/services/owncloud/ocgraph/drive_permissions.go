@@ -328,7 +328,7 @@ func (s *svc) updateSharePermissions(ctx context.Context, w http.ResponseWriter,
 
 	switch genericShare.shareType {
 	case ShareTypeOCMShare:
-		OCMShareRequest, err := s.getOCMShareUpdateRequest(ctx, lgPerm, statRes.Info.Type, genericShare.ocmshare.Id.OpaqueId)
+		OCMShareRequest, err := s.getOCMShareUpdateRequest(ctx, lgPerm, statRes.Info.Type, genericShare.ocmshare.Id.OpaqueId, genericShare.ocmshare.GetAccessMethods())
 		if err != nil {
 			w.WriteHeader(http.StatusBadRequest)
 			return
@@ -975,7 +975,7 @@ func (s *svc) getShareUpdate(ctx context.Context, permission *libregraph.Permiss
 	}, nil
 }
 
-func (s *svc) getOCMShareUpdateRequest(ctx context.Context, permission *libregraph.Permission, resourceType provider.ResourceType, id string) (*ocm.UpdateOCMShareRequest, error) {
+func (s *svc) getOCMShareUpdateRequest(ctx context.Context, permission *libregraph.Permission, resourceType provider.ResourceType, id string, methods []*ocm.AccessMethod) (*ocm.UpdateOCMShareRequest, error) {
 
 	perms, err := s.lgPermToCS3Perm(ctx, permission, resourceType)
 	if err != nil || perms == nil {
@@ -987,7 +987,18 @@ func (s *svc) getOCMShareUpdateRequest(ctx context.Context, permission *libregra
 		return nil, errors.New("Failed to map permissions to role")
 	}
 
-	permissions := UnifiedRoleToOCMPermissions(*unifiedRole.Id)
+	// The role above is derived from rights, where File Editor looks like Editor.
+	roleID := *unifiedRole.Id
+	if slices.Contains(permission.Roles, permissions.UnifiedRoleFileEditorID) {
+		if len(permission.Roles) != 1 {
+			return nil, errors.New("exactly one role is expected")
+		}
+		if resourceType != provider.ResourceType_RESOURCE_TYPE_FILE {
+			return nil, errors.New("File Editor applies to files only")
+		}
+		roleID = permissions.UnifiedRoleFileEditorID
+	}
+	permissions := UnifiedRoleToOCMPermissions(roleID)
 	if permissions == nil {
 		return nil, errors.New("Failed to map role to ocm permissions")
 	}
@@ -1008,28 +1019,34 @@ func (s *svc) getOCMShareUpdateRequest(ctx context.Context, permission *libregra
 		})
 	}
 
-	shareRequest.Field = append(shareRequest.Field, &ocm.UpdateOCMShareRequest_UpdateField{
-		Field: &ocm.UpdateOCMShareRequest_UpdateField_AccessMethods{
-			AccessMethods: &ocm.AccessMethod{
-				Term: &ocm.AccessMethod_WebdavOptions{
-					WebdavOptions: &ocm.WebDAVAccessMethod{
-						Permissions:  permissions,
-						Requirements: []string{},
+	// Repositories differ on a missing method: JSON appends it and SQL ignores it, so only the methods
+	// the share has are sent. An app-only share must stay app-only.
+	if slices.ContainsFunc(methods, func(m *ocm.AccessMethod) bool { return m.GetWebdavOptions() != nil }) {
+		shareRequest.Field = append(shareRequest.Field, &ocm.UpdateOCMShareRequest_UpdateField{
+			Field: &ocm.UpdateOCMShareRequest_UpdateField_AccessMethods{
+				AccessMethods: &ocm.AccessMethod{
+					Term: &ocm.AccessMethod_WebdavOptions{
+						WebdavOptions: &ocm.WebDAVAccessMethod{
+							Permissions:  permissions,
+							Requirements: []string{},
+						},
 					},
 				},
 			},
-		},
-	})
-	shareRequest.Field = append(shareRequest.Field, &ocm.UpdateOCMShareRequest_UpdateField{
-		Field: &ocm.UpdateOCMShareRequest_UpdateField_AccessMethods{
-			AccessMethods: &ocm.AccessMethod{
-				Term: &ocm.AccessMethod_WebappOptions{
-					WebappOptions: &ocm.WebappAccessMethod{
-						Permissions: permissions,
+		})
+	}
+	if slices.ContainsFunc(methods, func(m *ocm.AccessMethod) bool { return m.GetWebappOptions() != nil }) {
+		shareRequest.Field = append(shareRequest.Field, &ocm.UpdateOCMShareRequest_UpdateField{
+			Field: &ocm.UpdateOCMShareRequest_UpdateField_AccessMethods{
+				AccessMethods: &ocm.AccessMethod{
+					Term: &ocm.AccessMethod_WebappOptions{
+						WebappOptions: &ocm.WebappAccessMethod{
+							Permissions: permissions,
+						},
 					},
 				},
 			},
-		},
-	})
+		})
+	}
 	return shareRequest, nil
 }

@@ -20,6 +20,7 @@ package sql
 
 import (
 	"encoding/json"
+	"slices"
 	"strconv"
 
 	userpb "github.com/cs3org/go-cs3apis/cs3/identity/user/v1beta1"
@@ -27,6 +28,7 @@ import (
 	provider "github.com/cs3org/go-cs3apis/cs3/storage/provider/v1beta1"
 	types "github.com/cs3org/go-cs3apis/cs3/types/v1beta1"
 	"github.com/cs3org/reva/v3/internal/http/services/opencloudmesh/ocmd"
+	"github.com/cs3org/reva/v3/pkg/errtypes"
 	"github.com/cs3org/reva/v3/pkg/ocm/share"
 	"github.com/cs3org/reva/v3/pkg/permissions"
 	model "github.com/cs3org/reva/v3/pkg/share/manager/sql/model"
@@ -199,8 +201,15 @@ func appsFromJSON(r datatypes.JSON) []*ocm.WebappApp {
 func convertToCS3AccessMethod(m *model.OcmShareProtocol) *ocm.AccessMethod {
 	switch m.Type {
 	case model.WebDAVProtocol:
+		p := webdavPermissionsFromModel(m.Permissions)
+		switch {
+		case m.Permissions == model.OcmPermissionFileEditor:
+			p = permissions.NewFileEditorRole().CS3ResourcePermissions()
+		case m.Permissions&model.OcmPermissionExactWebDAV != 0:
+			p = receivedWebDAVPermissions(m.Permissions).GetPermissions()
+		}
 		return share.NewWebDavAccessMethod(
-			webdavPermissionsFromModel(m.Permissions),
+			p,
 			accessTypesIntToArray(ocm.AccessType(m.AccessTypes)),
 			stringsFromJSON(m.Requirements),
 		)
@@ -285,6 +294,35 @@ func exactWebDAVMask(p *provider.ResourcePermissions, reshare bool) model.OcmPer
 		return 0
 	}
 	return mask
+}
+
+// outgoingWebDAVMask keeps the legacy role mask whenever it holds every
+// requested right, so existing rows and roles stay byte-identical. Other sets
+// are stored exactly, never widened to a role.
+func outgoingWebDAVMask(itemType model.ItemType, p *provider.ResourcePermissions) (model.OcmPermissions, error) {
+	if err := share.CheckWebDAVRepresentable(convertToCS3SharedResourceType(itemType), p); err != nil {
+		return 0, err
+	}
+	if itemType == model.ItemTypeFile && permissions.IsExactFileEditor(p) {
+		return model.OcmPermissionFileEditor, nil
+	}
+	// Path and stat bits alone grant nothing over WebDAV, but Move and the
+	// container delete do, so they must survive the round trip as well.
+	want := share.WebDAVPermissionNames(p, false)
+	same := func(q *provider.ResourcePermissions) bool {
+		return slices.Equal(share.WebDAVPermissionNames(q, false), want) &&
+			q.GetMove() == p.GetMove() && q.GetDeleteContainer() == p.GetDeleteContainer()
+	}
+	mask := webdavPermissionsToModel(p)
+	if same(webdavPermissionsFromModel(mask)) {
+		return mask, nil
+	}
+	mask = exactWebDAVMask(p, false)
+	// The share check already ran, so this only guards a gap between it and the mask bits.
+	if !same(receivedWebDAVPermissions(mask).GetPermissions()) {
+		return 0, errtypes.NotSupported("WebDAV permission set cannot be stored exactly")
+	}
+	return mask, nil
 }
 
 // webdavPermissionsToModel keeps the legacy OCS encoding of webdav rows.
