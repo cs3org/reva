@@ -32,6 +32,7 @@ import (
 	provider "github.com/cs3org/go-cs3apis/cs3/storage/provider/v1beta1"
 	typesv1beta1 "github.com/cs3org/go-cs3apis/cs3/types/v1beta1"
 	"github.com/cs3org/reva/v3/pkg/appctx"
+	"github.com/cs3org/reva/v3/pkg/errtypes"
 	"github.com/cs3org/reva/v3/pkg/ocm/share"
 	"github.com/cs3org/reva/v3/pkg/permissions"
 	model "github.com/cs3org/reva/v3/pkg/share/manager/sql/model"
@@ -44,6 +45,7 @@ func ownerContext(t *testing.T, id string) (context.Context, *userpb.User) {
 	t.Helper()
 	ctx := getUserContext(id)
 	user, _ := appctx.ContextGetUser(ctx)
+	user.Id.Idp = "local.example"
 	return ctx, user
 }
 
@@ -441,6 +443,17 @@ func TestUpdateReceivedShareReceipt(t *testing.T) {
 	})
 }
 
+func TestGetEmbeddedPayloadRequiresShareID(t *testing.T) {
+	forEachDialect(t, func(t *testing.T, m *mgr) {
+		ctx, user := ownerContext(t, "marie")
+		payload, err := m.GetEmbeddedPayload(ctx, user, &ocm.ReceivedShare{})
+		var badRequest errtypes.BadRequest
+		if payload != "" || !errors.As(err, &badRequest) {
+			t.Fatalf("missing share ID returned %q, %v", payload, err)
+		}
+	})
+}
+
 func TestTransferAttemptLifecycle(t *testing.T) {
 	forEachDialect(t, func(t *testing.T, m *mgr) {
 		ctx, user := ownerContext(t, "marie")
@@ -468,23 +481,48 @@ func TestTransferAttemptLifecycle(t *testing.T) {
 		if _, err := m.StartReceivedShareTransfer(ctx, user, &ocm.ReceivedShare{Id: rs.Id}, stateMask()); !errors.Is(err, share.ErrTransferInProgress) {
 			t.Fatalf("second start: %v", err)
 		}
-		if receipt, err := m.CompleteReceivedShareTransfer(ctx, other, rs.Id, start.Generation, ocm.ShareState_SHARE_STATE_ACCEPTED); !errors.Is(err, share.ErrShareNotFound) || receipt != nil {
+		if receipt, err := m.CompleteReceivedShareTransfer(ctx, other, rs.Id, start.TransferAttempt, ocm.ShareState_SHARE_STATE_ACCEPTED); !errors.Is(err, share.ErrShareNotFound) || receipt != nil {
 			t.Fatalf("byte-distinct recipient completed the transfer: %v, %v", receipt, err)
 		}
-		if u, err := m.CompleteReceivedShareTransfer(ctx, user, rs.Id, start.Generation+1, ocm.ShareState_SHARE_STATE_ACCEPTED); err != nil || u == nil || !proto.Equal(u.Before, start.Share) || !proto.Equal(u.After, start.Share) {
+		if u, err := m.CompleteReceivedShareTransfer(ctx, user, rs.Id, share.TransferAttempt{Generation: start.Generation + 1, AttemptID: start.AttemptID}, ocm.ShareState_SHARE_STATE_ACCEPTED); err != nil || u == nil || !proto.Equal(u.Before, start.Share) || !proto.Equal(u.After, start.Share) {
 			t.Fatalf("wrong generation completed: %v %v", u, err)
 		}
 		if got := receivedGeneration(t, m, rs.Id); got != start.Generation {
 			t.Fatalf("wrong generation completion changed generation to %d, want %d", got, start.Generation)
 		}
-		u, err := m.CompleteReceivedShareTransfer(ctx, user, rs.Id, start.Generation, ocm.ShareState_SHARE_STATE_ACCEPTED)
+		attemptOf := func() *string {
+			var row model.OcmReceivedShare
+			if err := m.db.Where("id = ?", rs.Id.OpaqueId).Take(&row).Error; err != nil {
+				t.Fatal(err)
+			}
+			return row.TransferAttempt
+		}
+		if attemptOf() == nil {
+			t.Fatal("running attempt has no attempt ID")
+		}
+		const beforeMtime = 946684800
+		if err := m.db.Model(&model.OcmReceivedShare{}).Where("id = ?", rs.Id.OpaqueId).
+			Update("mtime", beforeMtime).Error; err != nil {
+			t.Fatal(err)
+		}
+		u, err := m.CompleteReceivedShareTransfer(ctx, user, rs.Id, start.TransferAttempt, ocm.ShareState_SHARE_STATE_ACCEPTED)
 		if err != nil || !u.StateChanged() || u.After.State != ocm.ShareState_SHARE_STATE_ACCEPTED {
 			t.Fatalf("complete: %v %v", u, err)
+		}
+		if u.Before.GetMtime().GetSeconds() != beforeMtime || u.After.GetMtime().GetSeconds() == beforeMtime {
+			t.Fatalf("completion timestamps: before %v, after %v", u.Before.GetMtime(), u.After.GetMtime())
+		}
+		stored, err := m.GetReceivedShare(ctx, user, idRef(rs.Id))
+		if err != nil || !proto.Equal(stored.GetMtime(), u.After.GetMtime()) {
+			t.Fatalf("completion did not return the stored mtime: %v %v", stored.GetMtime(), err)
 		}
 		if !u.After.Hidden || len(u.After.Protocols) != len(rs.Protocols) {
 			t.Fatalf("completion changed hidden/protocols: %v", u.After)
 		}
-		if duplicate, err := m.CompleteReceivedShareTransfer(ctx, user, rs.Id, start.Generation, ocm.ShareState_SHARE_STATE_ACCEPTED); err != nil || duplicate == nil || !proto.Equal(duplicate.Before, u.After) || !proto.Equal(duplicate.After, u.After) {
+		if a := attemptOf(); a != nil {
+			t.Fatalf("finished transfer kept attempt ID %s", *a)
+		}
+		if duplicate, err := m.CompleteReceivedShareTransfer(ctx, user, rs.Id, start.TransferAttempt, ocm.ShareState_SHARE_STATE_ACCEPTED); err != nil || duplicate == nil || !proto.Equal(duplicate.Before, u.After) || !proto.Equal(duplicate.After, u.After) {
 			t.Fatalf("duplicate completion: %v %v", duplicate, err)
 		}
 		if got := receivedGeneration(t, m, rs.Id); got != start.Generation {
@@ -506,30 +544,105 @@ func TestTransferAttemptLifecycle(t *testing.T) {
 		if err != nil || second.Generation <= start.Generation {
 			t.Fatalf("second attempt: %v %v", second, err)
 		}
-		if u, err := m.CompleteReceivedShareTransfer(ctx, user, rs.Id, start.Generation, ocm.ShareState_SHARE_STATE_REJECTED); err != nil || u == nil || !proto.Equal(u.Before, second.Share) || !proto.Equal(u.After, second.Share) {
+		if u, err := m.CompleteReceivedShareTransfer(ctx, user, rs.Id, start.TransferAttempt, ocm.ShareState_SHARE_STATE_REJECTED); err != nil || u == nil ||
+			!proto.Equal(u.Before, second.Share) || !proto.Equal(u.After, second.Share) {
 			t.Fatalf("stale callback completed a newer attempt: %v %v", u, err)
 		}
-		if got := receivedGeneration(t, m, rs.Id); got != second.Generation {
-			t.Fatalf("stale callback changed generation to %d, want %d", got, second.Generation)
+		if attemptOf() == nil {
+			t.Fatal("stale callback cleared the attempt ID of a newer attempt")
 		}
 
-		// An ordinary update that sets TRANSFERRING also invalidates the attempt.
-		if _, err := m.UpdateReceivedShare(ctx, user, reset, stateMask()); err != nil {
-			t.Fatal(err)
+		u, err = m.CompleteReceivedShareTransfer(ctx, user, rs.Id, second.TransferAttempt, ocm.ShareState_SHARE_STATE_ACCEPTED)
+		if err != nil || u == nil || !proto.Equal(u.Before, second.Share) || u.After.GetState() != ocm.ShareState_SHARE_STATE_ACCEPTED {
+			t.Fatalf("complete second attempt: %v %v", u, err)
 		}
-		manual := &ocm.ReceivedShare{Id: rs.Id, State: ocm.ShareState_SHARE_STATE_TRANSFERRING}
-		manualUpdate, err := m.UpdateReceivedShare(ctx, user, manual, stateMask())
+		resetReceipt, err := m.UpdateReceivedShare(ctx, user, reset, stateMask())
 		if err != nil {
 			t.Fatal(err)
 		}
-		gen := receivedGeneration(t, m, rs.Id)
-		if u, err := m.CompleteReceivedShareTransfer(ctx, user, rs.Id, second.Generation, ocm.ShareState_SHARE_STATE_ACCEPTED); err != nil || u == nil || !proto.Equal(u.Before, manualUpdate.After) || !proto.Equal(u.After, manualUpdate.After) {
-			t.Fatalf("manual TRANSFERRING revived an old attempt: %v %v", u, err)
+		pending, err := m.GetReceivedShare(ctx, user, idRef(rs.Id))
+		if err != nil || pending.GetState() != ocm.ShareState_SHARE_STATE_PENDING || !proto.Equal(pending, resetReceipt.After) {
+			t.Fatalf("reset readback: %v %v", pending, err)
 		}
-		if got := receivedGeneration(t, m, rs.Id); got != gen {
-			t.Fatalf("manual TRANSFERRING completion changed generation to %d, want %d", got, gen)
+		gen := receivedGeneration(t, m, rs.Id)
+		if u, err := m.CompleteReceivedShareTransfer(ctx, user, rs.Id, second.TransferAttempt, ocm.ShareState_SHARE_STATE_ACCEPTED); err != nil || u == nil ||
+			!proto.Equal(u.Before, pending) || !proto.Equal(u.After, pending) {
+			t.Fatalf("stale callback changed the reset share: %v %v", u, err)
+		}
+		if got, err := m.GetReceivedShare(ctx, user, idRef(rs.Id)); err != nil || !proto.Equal(got, pending) || receivedGeneration(t, m, rs.Id) != gen {
+			t.Fatalf("stale callback changed the stored reset: %v %v", got, err)
 		}
 	})
+}
+
+func TestUpdateCanResetButNotStartTransfer(t *testing.T) {
+	forEachDialect(t, func(t *testing.T, m *mgr) {
+		ctx, user := ownerContext(t, "marie")
+		rs := storeReceived(t, m, ctx, user, "manual-transfer")
+		row := receivedRow(t, m, rs.Id.OpaqueId)
+		manual := &ocm.ReceivedShare{Id: rs.Id, State: ocm.ShareState_SHARE_STATE_TRANSFERRING, Hidden: true}
+		both := &field_mask.FieldMask{Paths: []string{"state", "hidden"}}
+		before, err := readReceivedProjection(m.db, row.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var badRequest errtypes.BadRequest
+		if u, err := m.UpdateReceivedShare(ctx, user, manual, both); !errors.As(err, &badRequest) || u != nil {
+			t.Fatalf("ordinary entry receipt %v, error %v", u, err)
+		}
+		if got, err := readReceivedProjection(m.db, row.ID); err != nil || !before.equal(got) {
+			t.Fatalf("refused entry changed the projection: %v", err)
+		}
+
+		// Older writers could leave a TRANSFERRING row without a generation.
+		setRow(t, m.db, row.ID, map[string]any{"state": model.OcmShareStateTransferring})
+		before, err = readReceivedProjection(m.db, row.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reset := &ocm.ReceivedShare{Id: rs.Id, State: ocm.ShareState_SHARE_STATE_PENDING, Hidden: true}
+		if u, err := m.UpdateReceivedShare(ctx, user, manual, stateMask()); err != nil || u == nil || u.StateChanged() || u.After.GetHidden() {
+			t.Fatalf("same-state receipt %v, error %v", u, err)
+		}
+		if u, err := m.UpdateReceivedShare(ctx, user, reset, &field_mask.FieldMask{Paths: []string{"hidden"}}); err != nil || u == nil ||
+			u.After.GetState() != manual.State || !u.After.GetHidden() {
+			t.Fatalf("hidden-only receipt %v, error %v", u, err)
+		}
+		if got := receivedGeneration(t, m, rs.Id); got != before.row.TransferGeneration {
+			t.Fatalf("same-state or hidden-only update changed generation to %d", got)
+		}
+		reset.Hidden = false
+		u, err := m.UpdateReceivedShare(ctx, user, reset, both)
+		if err != nil || !u.StateChanged() || u.After.State != reset.State || u.After.Hidden {
+			t.Fatalf("historical reservation reset: %v, error %v", u, err)
+		}
+		checkRestartAfterReset(t, m, ctx, user, rs.Id, before)
+	})
+}
+
+func checkRestartAfterReset(t *testing.T, m *mgr, ctx context.Context, user *userpb.User, id *ocm.ShareId, old *receivedProjection) {
+	t.Helper()
+	pending := recoveryProjection(t, m, old.row.ID)
+	if pending.row.State != model.OcmShareStatePending || pending.row.TransferGeneration != old.row.TransferGeneration+1 {
+		t.Fatalf("reset state %v, generation %d", pending.row.State, pending.row.TransferGeneration)
+	}
+	start, err := m.StartReceivedShareTransfer(ctx, user, &ocm.ReceivedShare{Id: id}, stateMask())
+	if err != nil || start == nil || start.Generation != pending.row.TransferGeneration+1 {
+		t.Fatalf("restart after reset: %v, error %v", start, err)
+	}
+	running := recoveryProjection(t, m, old.row.ID)
+	if running.row.State != model.OcmShareStateTransferring || running.row.TransferGeneration != start.Generation ||
+		running.row.TransferAttempt == nil || *running.row.TransferAttempt != start.AttemptID {
+		t.Fatal("restart did not store the new reservation")
+	}
+	attempt := share.TransferAttempt{Generation: old.row.TransferGeneration}
+	if old.row.TransferAttempt != nil {
+		attempt.AttemptID = *old.row.TransferAttempt
+	}
+	u, err := m.CompleteReceivedShareTransfer(ctx, user, id, attempt, ocm.ShareState_SHARE_STATE_ACCEPTED)
+	if err != nil || u == nil || u.StateChanged() || !running.equal(recoveryProjection(t, m, old.row.ID)) {
+		t.Fatalf("late completion changed the new transfer: %v, error %v", u, err)
+	}
 }
 
 func TestTransferGenerationExhaustionIsRejected(t *testing.T) {

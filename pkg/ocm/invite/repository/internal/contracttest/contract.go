@@ -24,6 +24,7 @@ package contracttest
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -464,6 +465,29 @@ func Run(t *testing.T, newRepository func(*testing.T) invite.Repository) {
 		if len(users) != 2 {
 			t.Fatalf("expected 2 provider-distinct users, got %d", len(users))
 		}
+	})
+
+	t.Run("ProviderLookupIgnoresCase", func(t *testing.T) {
+		repo := newRepository(t)
+		saved := newRemoteUser("alice", "Cloud.Example.org")
+		if err := repo.AddRemoteUser(ctx, newInitiator(), saved); err != nil {
+			t.Fatal(err)
+		}
+
+		// A share address carries the server name in lower case.
+		got, err := repo.GetRemoteUser(ctx, newInitiator(), &userpb.UserId{OpaqueId: "alice", Idp: "cloud.example.org"})
+		if err != nil {
+			t.Fatalf("a contact saved with capitals must be found by its lower-cased server name: %v", err)
+		}
+		// A repository may store the server name in lower case, so the
+		// name is compared without case.
+		if got.GetId().GetOpaqueId() != saved.Id.GetOpaqueId() || !strings.EqualFold(got.GetId().GetIdp(), saved.Id.GetIdp()) {
+			t.Fatalf("found %v, want the contact saved as %v", got.GetId(), saved.Id)
+		}
+
+		// Only the server name is case-insensitive.
+		_, err = repo.GetRemoteUser(ctx, newInitiator(), &userpb.UserId{OpaqueId: "Alice", Idp: "cloud.example.org"})
+		assertNotFound(t, err)
 	})
 
 	t.Run("TokenLifecycle", func(t *testing.T) {

@@ -794,7 +794,10 @@ func (m *mgr) ListShares(ctx context.Context, user *userpb.User, filters []*ocm.
 	return ss, nil
 }
 
-func (m *mgr) StoreReceivedShare(ctx context.Context, share *ocm.ReceivedShare) (*ocm.ReceivedShare, error) {
+func (m *mgr) StoreReceivedShare(ctx context.Context, rs *ocm.ReceivedShare) (*ocm.ReceivedShare, error) {
+	if _, err := share.ReceivedGrantOrigin(rs.GetCreator()); err != nil {
+		return nil, share.ErrInvalidGrantIdentity
+	}
 	if err := m.lock(context.Background()); err != nil {
 		return nil, err
 	}
@@ -810,18 +813,18 @@ func (m *mgr) StoreReceivedShare(ctx context.Context, share *ocm.ReceivedShare) 
 		Nanos:   uint32(now % 1000000000),
 	}
 
-	share.Id = &ocm.ShareId{
+	rs.Id = &ocm.ShareId{
 		OpaqueId: genID(),
 	}
-	share.Ctime = ts
-	share.Mtime = ts
+	rs.Ctime = ts
+	rs.Mtime = ts
 
-	m.model.ReceivedShares[share.Id.OpaqueId] = proto.Clone(share).(*ocm.ReceivedShare)
+	m.model.ReceivedShares[rs.Id.OpaqueId] = proto.Clone(rs).(*ocm.ReceivedShare)
 	if err := m.save(); err != nil {
 		return nil, err
 	}
 
-	return share, nil
+	return rs, nil
 }
 
 func (m *mgr) ListReceivedShares(ctx context.Context, user *userpb.User, filters []*ocm.ListReceivedOCMSharesRequest_Filter) ([]*ocm.ReceivedShare, error) {
@@ -982,12 +985,12 @@ func (m *mgr) StartReceivedShareTransfer(ctx context.Context, user *userpb.User,
 	if err := m.save(); err != nil {
 		return nil, errors.Wrap(err, "error saving model")
 	}
-	return &share.TransferStart{Share: proto.Clone(rs).(*ocm.ReceivedShare), Generation: gen}, nil
+	return &share.TransferStart{Share: proto.Clone(rs).(*ocm.ReceivedShare), TransferAttempt: share.TransferAttempt{Generation: gen}}, nil
 }
 
 // CompleteReceivedShareTransfer writes the final state and mtime only, and
 // only while the same attempt is still running.
-func (m *mgr) CompleteReceivedShareTransfer(ctx context.Context, user *userpb.User, id *ocm.ShareId, generation uint64, state ocm.ShareState) (*share.ReceivedShareUpdate, error) {
+func (m *mgr) CompleteReceivedShareTransfer(ctx context.Context, user *userpb.User, id *ocm.ShareId, attempt share.TransferAttempt, state ocm.ShareState) (*share.ReceivedShareUpdate, error) {
 	if err := m.lock(context.Background()); err != nil {
 		return nil, err
 	}
@@ -1007,7 +1010,7 @@ func (m *mgr) CompleteReceivedShareTransfer(ctx context.Context, user *userpb.Us
 		return nil, err
 	}
 	before := proto.Clone(rs).(*ocm.ReceivedShare)
-	if rs.State != ocm.ShareState_SHARE_STATE_TRANSFERRING || m.model.TransferGenerations[rs.Id.OpaqueId] != generation {
+	if rs.State != ocm.ShareState_SHARE_STATE_TRANSFERRING || m.model.TransferGenerations[rs.Id.OpaqueId] != attempt.Generation {
 		return &share.ReceivedShareUpdate{Before: before, After: before}, nil
 	}
 	rs.State = state
@@ -1017,6 +1020,12 @@ func (m *mgr) CompleteReceivedShareTransfer(ctx context.Context, user *userpb.Us
 	}
 	update, refused := m.receivedUpdate(ctx, id.GetOpaqueId(), before, rs)
 	return update, nil
+}
+
+// WithdrawReceivedGrant is not supported: the JSON driver cannot coordinate
+// every writer of the file.
+func (m *mgr) WithdrawReceivedGrant(ctx context.Context, w *share.GrantWithdrawal) (*share.GrantWithdrawalReceipt, error) {
+	return nil, errtypes.NotSupported("grant withdrawal is not supported by the json driver")
 }
 
 func (m *mgr) GetEmbeddedPayload(ctx context.Context, user *userpb.User, share *ocm.ReceivedShare) (string, error) {
