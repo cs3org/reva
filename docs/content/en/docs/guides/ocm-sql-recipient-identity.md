@@ -11,6 +11,12 @@ type exactly as issued. Per-share list, read and update use the authenticated
 identity. Directed contact actions require a populated IdP and an explicit
 user type.
 
+With the setting enabled, a confirmed permission change or withdrawal can
+also notify a local recipient with an empty IdP. The incoming service repeats
+the exact `userid` lookup in the local directory and checks the full identity
+and a nonempty email address before submitting the event. An unavailable or
+ambiguous lookup suppresses the event and leaves the committed change intact.
+
 The setting defaults to off. Before enabling it on the incoming service,
 qualify the deployment.
 

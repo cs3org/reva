@@ -64,6 +64,10 @@ type config struct {
 	ProviderDomain    string                    `docs:"The same domain registered in the provider authorizer" mapstructure:"provider_domain" validate:"required"`
 	SigningKey        string                    `docs:";Path to the PEM file of the Ed25519 private key that signs the accepted invites that this server sends. Use the key of the wellknown ocmprovider." mapstructure:"signing_key" validate:"required"`
 
+	UserEvents struct {
+		ContactRemoved string `mapstructure:"contact_removed"`
+	} `mapstructure:"user_events"`
+
 	tokenExpiration time.Duration
 }
 

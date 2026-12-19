@@ -25,6 +25,7 @@ import (
 	incoming "github.com/cs3org/go-cs3apis/cs3/ocm/incoming/v1beta1"
 	rpc "github.com/cs3org/go-cs3apis/cs3/rpc/v1beta1"
 	ocm "github.com/cs3org/go-cs3apis/cs3/sharing/ocm/v1beta1"
+	"github.com/cs3org/reva/v3/internal/ocmnotify"
 	"github.com/cs3org/reva/v3/pkg/appctx"
 	"github.com/cs3org/reva/v3/pkg/auth/scope"
 	"github.com/cs3org/reva/v3/pkg/errtypes"
@@ -62,6 +63,9 @@ func (s *service) UpdateOCMIncomingShare(ctx context.Context, req *incoming.Upda
 	permissions.AddGrant = false
 	receipt, err := updater.ChangeReceivedWebDAVPermissions(ctx, grant, snapshot)
 	result := grantMutationStatus(ctx, receipt, err)
+	if result.GetCode() == rpc.Code_CODE_OK && receipt.Changed {
+		ocmnotify.PublishGrant(ctx, s.conf.UserEvents.SharePermissionsChanged, receipt.Recipients, s.conf.AllowVerifiedEmptyRecipientIdp)
+	}
 	return &incoming.UpdateOCMIncomingShareResponse{Status: result}, nil
 }
 
@@ -85,6 +89,7 @@ func (s *service) DeleteOCMIncomingShare(ctx context.Context, req *incoming.Dele
 	result := grantMutationStatus(ctx, receipt, err)
 	if result.GetCode() == rpc.Code_CODE_OK && receipt.Changed &&
 		grant.RecipientType != ocm.RecipientType_RECIPIENT_TYPE_GROUP && grant.ResourceType != ocm.SharedResourceType_SHARE_RESOURCE_TYPE_EMBEDDED {
+		ocmnotify.PublishGrant(ctx, s.conf.UserEvents.ShareWithdrawn, receipt.Recipients, s.conf.AllowVerifiedEmptyRecipientIdp)
 	}
 	return &incoming.DeleteOCMIncomingShareResponse{Status: result}, nil
 }
