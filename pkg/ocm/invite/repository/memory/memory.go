@@ -163,7 +163,7 @@ func (m *manager) GetRemoteUser(ctx context.Context, initiator *userpb.UserId, r
 			}
 			continue
 		}
-		if (acceptedUser.Id.GetOpaqueId() == remoteUserID.OpaqueId) && (remoteUserID.Idp == "" || acceptedUser.Id.GetIdp() == remoteUserID.Idp) {
+		if (acceptedUser.Id.GetOpaqueId() == remoteUserID.OpaqueId) && (remoteUserID.Idp == "" || strings.EqualFold(acceptedUser.Id.GetIdp(), remoteUserID.Idp)) {
 			return acceptedUser, nil
 		}
 	}

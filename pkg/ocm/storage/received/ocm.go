@@ -319,7 +319,7 @@ func (d *driver) webdavClient(ctx context.Context, ref *provider.Reference) (*go
 				Str("rel", rel).
 				Str("mode", cc.mode).
 				Msg("accessing OCM share via cached client")
-			return cc.client, cc.share, rel, nil
+			return cc.client, share, rel, nil
 		}
 		cc, err := d.resolveOpportunistic(ctx, share, endpoint, secret, id.OpaqueId)
 		if err != nil {

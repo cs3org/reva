@@ -104,6 +104,7 @@ type service struct {
 	transferrer embedded.Transferrer
 	signingKey  *httpsig.Key
 	notifier    notifier
+	transfers   transferDrain
 }
 
 func (c *config) ApplyDefaults() {
@@ -187,19 +188,6 @@ func New(ctx context.Context, m map[string]any) (rgrpc.Service, error) {
 	}
 
 	return service, nil
-}
-
-func (s *service) Close() error {
-	var err error
-	if c, ok := s.notifier.(io.Closer); ok {
-		err = c.Close()
-	}
-	if c, ok := s.repo.(io.Closer); ok {
-		if repoErr := c.Close(); err == nil {
-			err = repoErr
-		}
-	}
-	return err
 }
 
 func (s *service) UnprotectedEndpoints() []string {
@@ -705,6 +693,11 @@ func (s *service) UpdateReceivedOCMShare(ctx context.Context, req *ocm.UpdateRec
 // once every file arrived, or REJECTED if the transfer failed. Without a
 // destination, a payload or a transferrer, the share stays unchanged.
 func (s *service) processEmbeddedShare(ctx context.Context, user *userpb.User, req *ocm.UpdateReceivedOCMShareRequest) (*ocm.UpdateReceivedOCMShareResponse, error) {
+	if slices.Contains(req.GetUpdateMask().GetPaths(), "hidden") {
+		return &ocm.UpdateReceivedOCMShareResponse{
+			Status: status.NewInvalidArg(ctx, "update visibility separately from embedded share acceptance"),
+		}, nil
+	}
 	recvShare := req.Share
 	if recvShare.Destination == "" {
 		return &ocm.UpdateReceivedOCMShareResponse{
@@ -716,6 +709,11 @@ func (s *service) processEmbeddedShare(ctx context.Context, user *userpb.User, r
 			Status: status.NewFailedPrecondition(ctx, nil, "embedded transfers are not configured"),
 		}, nil
 	}
+	if err := s.transfers.admit(); err != nil {
+		return &ocm.UpdateReceivedOCMShareResponse{Status: status.NewFailedPrecondition(ctx, err, err.Error())}, nil
+	}
+	defer s.transfers.finish(&s.transfers.dispatches)
+
 	payload, err := s.repo.GetEmbeddedPayload(ctx, user, recvShare)
 	if err != nil {
 		if errors.Is(err, share.ErrShareNotFound) {
@@ -755,35 +753,10 @@ func (s *service) processEmbeddedShare(ctx context.Context, user *userpb.User, r
 			Status: status.NewStatusFromErrType(ctx, "error updating received share", err),
 		}, nil
 	}
-	id := start.Share.GetId()
-	generation := start.Generation
-
-	// The transfer outlives this request, so detach the context from its
-	// cancellation while keeping its values (user, auth token, logger).
-	detached := context.WithoutCancel(ctx)
-	onComplete := func(transferErr error) {
-		log := appctx.GetLogger(detached)
-		defer func() {
-			if r := recover(); r != nil {
-				log.Error().Interface("error", r).Msg("failure while ending an embedded transfer")
-			}
-		}()
-
-		state := ocm.ShareState_SHARE_STATE_ACCEPTED
-		if transferErr != nil {
-			log.Error().Err(transferErr).Msg("embedded transfer failed, rejecting share")
-			state = ocm.ShareState_SHARE_STATE_REJECTED
-		}
-		if err := s.endTransfer(detached, user, id, generation, state); err != nil {
-			log.Error().Err(err).Msg("error updating received share after embedded transfer")
-		}
-	}
-
-	if err := s.transferrer.Process(ctx, payload, recvShare.Destination, onComplete); err != nil {
-		// The transfer never started, so don't leave the share behind as transferring.
-		if err := s.endTransfer(ctx, user, id, generation, ocm.ShareState_SHARE_STATE_REJECTED); err != nil {
-			appctx.GetLogger(ctx).Error().Err(err).Msg("error rejecting received share")
-		}
+	complete := s.transferCallback(ctx, user, start)
+	if err := s.transferrer.Process(ctx, payload, recvShare.Destination, complete); err != nil {
+		// A synchronous refusal has no worker callback.
+		complete(err)
 		return &ocm.UpdateReceivedOCMShareResponse{
 			Status: status.NewStatusFromErrType(ctx, "error processing embedded share", err),
 		}, nil
@@ -792,27 +765,6 @@ func (s *service) processEmbeddedShare(ctx context.Context, user *userpb.User, r
 	return &ocm.UpdateReceivedOCMShareResponse{
 		Status: status.NewOK(ctx),
 	}, nil
-}
-
-// endTransfer completes one transfer attempt, unless a reset or a newer
-// attempt replaced it. A failed transfer is not the recipient declining.
-func (s *service) endTransfer(ctx context.Context, user *userpb.User, id *ocm.ShareId, generation uint64, state ocm.ShareState) error {
-	mutationCtx := ctx
-	if state == ocm.ShareState_SHARE_STATE_ACCEPTED {
-		mutationCtx = share.WithStateNotice(ctx)
-	}
-	update, err := s.repo.CompleteReceivedShareTransfer(mutationCtx, user, id, generation, state)
-	if err != nil {
-		return err
-	}
-	if !update.StateChanged() {
-		appctx.GetLogger(ctx).Info().
-			Str("state", update.After.GetState().String()).
-			Msg("transfer attempt is no longer current, leaving the share untouched")
-		return nil
-	}
-	s.notifyReceivedState(ctx, update, false)
-	return nil
 }
 
 func (s *service) GetReceivedOCMShare(ctx context.Context, req *ocm.GetReceivedOCMShareRequest) (*ocm.GetReceivedOCMShareResponse, error) {

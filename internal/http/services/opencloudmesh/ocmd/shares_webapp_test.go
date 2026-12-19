@@ -23,6 +23,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -540,11 +541,11 @@ func TestCreateShareWebappTokenEndpoint(t *testing.T) {
 	})
 }
 
-func TestCreateShareParserErrorLogsPayload(t *testing.T) {
-	const secret = "super-secret-share-token"
+func TestCreateShareParserErrorOmitsPayload(t *testing.T) {
+	const body = `{"sharedSecret":"unfinished`
 	h := webappReceiveHandler(t, []string{"blank"})
 	var logs bytes.Buffer
-	req := httptest.NewRequest(http.MethodPost, "/ocm/shares", bytes.NewReader([]byte(`{"sharedSecret":"`+secret)))
+	req := httptest.NewRequest(http.MethodPost, "/ocm/shares", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	req.RemoteAddr = "192.0.2.15:12345"
 	logger := zerolog.New(&logs)
@@ -560,11 +561,86 @@ func TestCreateShareParserErrorLogsPayload(t *testing.T) {
 	if !strings.Contains(rr.Body.String(), "INVALID_PARAMETER") {
 		t.Fatalf("class missing from %s", rr.Body.String())
 	}
-	if strings.Contains(rr.Body.String(), secret) {
-		t.Fatalf("secret leaked in response %s", rr.Body.String())
+	if strings.Contains(rr.Body.String(), "unfinished") {
+		t.Fatalf("payload in response %s", rr.Body.String())
 	}
-	if !strings.Contains(logs.String(), secret) {
-		t.Fatalf("rejected payload missing from logs %s", logs.String())
+	if !strings.Contains(logs.String(), `"payload":"[omitted]"`) || strings.Contains(logs.String(), "unfinished") ||
+		strings.Contains(logs.String(), `"trailing_bytes"`) {
+		t.Fatal("expected only an omission marker for malformed JSON")
+	}
+	if !strings.Contains(logs.String(), `"error":"unexpected EOF"`) || !strings.Contains(logs.String(), `"status":400`) ||
+		!strings.Contains(logs.String(), `"length":`+strconv.FormatInt(req.ContentLength, 10)) {
+		t.Fatal("missing parse error, status or body length")
+	}
+}
+
+func TestCreateShareRejectionLog(t *testing.T) {
+	h := webappReceiveHandler(t, []string{"blank"})
+	const tail = " trailing-data-π"
+	const webapp = `{"webapp":{"uri":"https://share-user:share-password-marker@app.example/hub",
+		"sharedSecret":"private-a","permissions":["read"],"requirements":["must-exchange-token"],"targets":["blank"]}}`
+	for _, tt := range []struct {
+		name, protocol, trailing, cause string
+		parsed                          bool
+	}{
+		{"missing permissions", `{"webdav":{"sharedSecret":"private-a\/b"},"embedded":{"payload":"private-embedded"}}`, tail, "protocol webdav missing permissions", true},
+		{"trailing data", `{"webdav":{"sharedSecret":"private-tail"}}`, tail, "protocol webdav missing permissions", true},
+		{"escaped equals", `{"webdav":{"sharedSecret":"private-c\u003d","copy":"private-c\u003d"}}`, tail, "protocol webdav missing permissions", true},
+		{"URL password", webapp, tail, "protocol webapp has malformed uri", true},
+		{"null protocol", `{"webdav":null}`, "", "nil protocol", true},
+		{"numeric secret", `{"webdav":{"sharedSecret":123456789987654321}}`, "", "cannot unmarshal number", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			body := `{"sender":"alice@peer.example","owner":"bob@peer.example","shareWith":"marie@local.example",
+				"providerId":"local-id","resourceType":"file","shareType":"user","name":"private-name",
+				"extra":"private-field","protocol":` + tt.protocol + `}` + tt.trailing
+			var logs bytes.Buffer
+			logger := zerolog.New(&logs)
+			req := httptest.NewRequest(http.MethodPost, "/ocm/shares", strings.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			rr := httptest.NewRecorder()
+			h.CreateShare(rr, req.WithContext(appctx.WithLogger(req.Context(), &logger)))
+			if rr.Code != http.StatusBadRequest || !strings.Contains(rr.Body.String(), errInvalidShareRequest.Error()) {
+				t.Fatalf("status %d body %s", rr.Code, rr.Body.String())
+			}
+			logged := logs.String()
+			for _, value := range []string{"private-", "123456789987654321", `"payload"`} {
+				if strings.Contains(rr.Body.String(), value) {
+					t.Fatal("request payload in response")
+				}
+			}
+			if !strings.Contains(logged, `"payload":"{`) || !strings.Contains(logged, "private-field") ||
+				!strings.Contains(logged, "private-name") {
+				t.Fatal("missing rejection payload")
+			}
+			if tt.trailing != "" {
+				if strings.Contains(logged, "trailing-data") || !strings.Contains(logged, `"trailing_bytes":`+strconv.Itoa(len(tt.trailing))+`,`) {
+					t.Fatal("expected only the trailing byte count")
+				}
+			} else if strings.Contains(logged, `"trailing_bytes"`) {
+				t.Fatal("unexpected trailing byte count")
+			}
+			if tt.protocol == webapp && (!strings.Contains(logged, "https://share-user:xxxxx@app.example/hub") ||
+				strings.Contains(logged+rr.Body.String(), "share-password-marker")) {
+				t.Fatal("expected a rejected Webapp URL with only the password masked")
+			}
+			if strings.Contains(logged, "private-a") || strings.Contains(logged, "private-c") ||
+				strings.Contains(logged, "private-tail") || strings.Contains(logged, "123456789987654321") ||
+				strings.Contains(logged, secretLogPlaceholder) != strings.Contains(tt.protocol, "sharedSecret") {
+				t.Fatal("incorrect masking in rejection log")
+			}
+			if strings.Contains(rr.Body.String(), tt.cause) || !strings.Contains(logged, tt.cause) || !strings.Contains(logged, `"length":`+strconv.Itoa(len(body))) {
+				t.Fatal("expected rejection cause and body length in the log only")
+			}
+			for _, field := range []string{
+				`"sender":"alice@peer.example"`, `"owner":"bob@peer.example"`, `"share_with":"marie@local.example"`,
+				`"provider_id":"local-id"`, `"resource_type":"file"`,
+			} {
+				if strings.Contains(logged, field) != tt.parsed {
+					t.Errorf("unexpected presence or absence of %s in rejection log", field)
+				}
+			}
+		})
 	}
 }
 
@@ -764,7 +840,7 @@ func TestCreateShareWebappDiscoveryUsesConfiguredPolicy(t *testing.T) {
 			if logs.Len() == 0 {
 				t.Fatal("expected captured logs")
 			}
-			if strings.Contains(body, marker) || (rr.Code < http.StatusBadRequest && strings.Contains(logged, marker)) {
+			if strings.Contains(body, marker) || strings.Contains(logged, marker) {
 				t.Fatalf("secret marker leaked body %s logs %s", body, logged)
 			}
 			if rr.Code != tt.wantStatus {

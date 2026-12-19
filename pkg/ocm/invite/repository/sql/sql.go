@@ -284,7 +284,7 @@ func (m *mgr) GetRemoteUser(ctx context.Context, initiator *userpb.UserId, remot
 	res := m.db.WithContext(ctx).
 		Where("initiator = ?", conversions.FormatUserID(initiator)).
 		Where("opaque_user_id = ?", conversions.FormatUserID(remoteUserID)).
-		Where("idp = ?", remoteUserID.Idp).
+		Where("LOWER(idp) = LOWER(?)", remoteUserID.Idp).
 		First(&u)
 	if res.Error != nil {
 		if errors.Is(res.Error, gorm.ErrRecordNotFound) {

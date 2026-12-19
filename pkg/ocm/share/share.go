@@ -74,7 +74,11 @@ type Repository interface {
 
 	// CompleteReceivedShareTransfer sets the final state of a transfer
 	// attempt, only while that attempt is still running.
-	CompleteReceivedShareTransfer(ctx context.Context, user *userpb.User, id *ocm.ShareId, generation uint64, state ocm.ShareState) (*ReceivedShareUpdate, error)
+	CompleteReceivedShareTransfer(ctx context.Context, user *userpb.User, id *ocm.ShareId, attempt TransferAttempt, state ocm.ShareState) (*ReceivedShareUpdate, error)
+
+	// WithdrawReceivedGrant removes projections of the exact active grant and
+	// their protocols. Drivers without atomic deletion return NotSupported.
+	WithdrawReceivedGrant(ctx context.Context, w *GrantWithdrawal) (*GrantWithdrawalReceipt, error)
 
 	// GetEmbeddedPayload returns the RO-Crate JSON payload carried by the embedded
 	// protocol of a received share, or an empty string if the share carries no
@@ -141,11 +145,17 @@ func (u *ReceivedShareUpdate) StateChanged() bool {
 	return u != nil && u.Before != nil && u.After != nil && u.Before.State != u.After.State
 }
 
+// TransferAttempt is the identity issued by a successful start. Pass it
+// unchanged to completion. SQL requires both fields. JSON uses only Generation.
+type TransferAttempt struct {
+	Generation uint64
+	AttemptID  string
+}
+
 // TransferStart is the receipt of an embedded transfer start.
 type TransferStart struct {
 	Share *ocm.ReceivedShare
-	// Generation identifies this attempt; only its completion is accepted.
-	Generation uint64
+	TransferAttempt
 }
 
 // ErrInvalidResourceType is returned when creating a share without a supported
