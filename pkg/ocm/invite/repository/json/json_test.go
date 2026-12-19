@@ -41,6 +41,7 @@ import (
 	"github.com/cs3org/reva/v3/pkg/ocm/invite"
 	"github.com/cs3org/reva/v3/pkg/ocm/invite/repository/internal/contracttest"
 	"github.com/rs/zerolog"
+	"google.golang.org/protobuf/proto"
 )
 
 func newJSONRepository(t *testing.T) invite.Repository {
@@ -287,6 +288,165 @@ func TestReloadPreservesRecords(t *testing.T) {
 	}
 }
 
+func TestGetRemoteUserHistoricalAliases(t *testing.T) {
+	local := newInitiatorID()
+	mixed := newRemoteUser("Peer ", "Peer.example:8443")
+	mixed.DisplayName, mixed.Mail = "First", "first@example.org"
+	lower := newRemoteUser("Peer ", "peer.example:8443")
+	lower.DisplayName, lower.Mail = "Second", "second@example.org"
+	variant := &userpb.UserId{OpaqueId: mixed.Id.OpaqueId, Idp: "PEER.example:8443"}
+
+	// Historical files can contain spellings that admission now treats as one pair.
+	open := func(t *testing.T, users ...*userpb.User) invite.Repository {
+		t.Helper()
+		file := filepath.Join(t.TempDir(), "invites.json")
+		data, err := stdjson.Marshal(&inviteModel{AcceptedUsers: map[string][]*userpb.User{local.OpaqueId: users}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		mustWriteFile(t, file, string(data))
+		t.Cleanup(func() {
+			if mustReadFile(t, file) != string(data) {
+				t.Error("historical contacts changed on disk")
+			}
+		})
+		return newRepositoryAtFile(t, file)
+	}
+
+	for _, tc := range []struct {
+		name          string
+		first, second *userpb.User
+	}{
+		{"mixed first", mixed, lower},
+		{"lower first", lower, mixed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			repo := open(t, tc.first, tc.second)
+			for _, want := range []*userpb.User{mixed, lower} {
+				if got, err := repo.GetRemoteUser(ctx, local, want.Id); err != nil || !proto.Equal(got, want) {
+					t.Errorf("exact lookup for %q got %v, %v, want %v", want.Id.Idp, got, err, want)
+				}
+			}
+			got, err := repo.GetRemoteUser(ctx, local, variant)
+			if _, ok := err.(errtypes.PermissionDenied); !ok || got != nil {
+				t.Errorf("ambiguous canonical lookup got %v, %v", got, err)
+			}
+			unqualified := &userpb.UserId{OpaqueId: variant.OpaqueId}
+			if got, err := repo.GetRemoteUser(ctx, local, unqualified); err != nil || !proto.Equal(got, tc.first) {
+				t.Errorf("unqualified lookup got %v, %v, want first row", got, err)
+			}
+			owner, err := repo.(invite.ContactIdentityRepository).GetContactIdentity(ctx, local, mixed.Id)
+			if _, ok := err.(errtypes.PermissionDenied); !ok || owner != nil {
+				t.Errorf("ambiguous signed lookup got %v, %v", owner, err)
+			}
+			receipt, err := repo.(invite.ExactContactRepository).DeleteRemoteUserWithReceipt(ctx, local, mixed.Id)
+			if _, ok := err.(errtypes.PermissionDenied); !ok || receipt != nil {
+				t.Errorf("ambiguous deletion got %v, %v", receipt, err)
+			}
+		})
+	}
+
+	t.Run("unique fallback", func(t *testing.T) {
+		repo := open(t, newRemoteUser("peer ", variant.Idp), mixed)
+		if got, err := repo.GetRemoteUser(t.Context(), local, variant); err != nil || !proto.Equal(got, mixed) {
+			t.Errorf("canonical lookup got %v, %v, want %v", got, err, mixed)
+		}
+		otherPort := &userpb.UserId{OpaqueId: variant.OpaqueId, Idp: "peer.example:9443"}
+		got, err := repo.GetRemoteUser(t.Context(), local, otherPort)
+		if _, ok := err.(errtypes.NotFound); !ok || got != nil {
+			t.Errorf("different port lookup got %v, %v", got, err)
+		}
+	})
+
+	t.Run("duplicate exact", func(t *testing.T) {
+		repo := open(t, mixed, mixed)
+		got, err := repo.GetRemoteUser(t.Context(), local, mixed.Id)
+		if _, ok := err.(errtypes.PermissionDenied); !ok || got != nil {
+			t.Errorf("duplicate exact lookup got %v, %v", got, err)
+		}
+	})
+}
+
+func TestDeleteLocalContactHistoricalAliases(t *testing.T) {
+	ctx := t.Context()
+	file := filepath.Join(t.TempDir(), "invites.json")
+	local := newInitiatorID()
+	mixed := newRemoteUser("bob", "Peer.example:8443")
+	lower := newRemoteUser("bob", "peer.example:8443")
+	other := newRemoteUser("bob", "peer.example:9443")
+	data, err := stdjson.Marshal(&inviteModel{
+		AcceptedUsers: map[string][]*userpb.User{local.OpaqueId: {lower, other, mixed}},
+		ContactOwners: map[string]*userpb.UserId{invite.ContactOwnerKey(local, mixed.Id): local},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustWriteFile(t, file, string(data))
+	repo := newRepositoryAtFile(t, file)
+	signed := repo.(invite.ExactContactRepository)
+	if r, err := signed.DeleteRemoteUserWithReceipt(ctx, local, mixed.Id); err != invite.ErrAmbiguousContact || r != nil {
+		t.Fatalf("signed removal got %v, %v", r, err)
+	}
+	if err := repo.DeleteRemoteUser(ctx, local, mixed.Id); err != invite.ErrAmbiguousContact {
+		t.Fatalf("remote removal got %v", err)
+	}
+
+	store, ok := repo.(invite.LocalContactRepository)
+	if !ok {
+		t.Fatal("JSON cannot remove a local contact by its stored spelling")
+	}
+	wrong := proto.CloneOf(local)
+	wrong.TenantId = "other"
+	r, err := store.DeleteLocalContact(ctx, wrong, mixed.Id)
+	if _, denied := err.(errtypes.PermissionDenied); !denied || err == invite.ErrAmbiguousContact || r != nil {
+		t.Fatalf("wrong owner got %v, %v", r, err)
+	}
+	for _, host := range []string{"", "PEER.example:8443"} {
+		id := &userpb.UserId{OpaqueId: mixed.Id.OpaqueId, Idp: host}
+		if r, err := store.DeleteLocalContact(ctx, local, id); err != invite.ErrAmbiguousContact || r != nil {
+			t.Fatalf("ambiguous removal at %q got %v, %v", host, r, err)
+		}
+	}
+	if mustReadFile(t, file) != string(data) {
+		t.Fatal("refusal changed the file")
+	}
+
+	r, err = store.DeleteLocalContact(ctx, local, mixed.Id)
+	if err != nil || r == nil || !r.Changed || !r.PairStillActive {
+		t.Fatalf("first removal got %v, %v", r, err)
+	}
+	repo = newRepositoryAtFile(t, file)
+	before := mustReadFile(t, file)
+	r, err = repo.(invite.LocalContactRepository).DeleteLocalContact(ctx, local, mixed.Id)
+	if err != nil || r == nil || r.Changed || mustReadFile(t, file) != before {
+		t.Fatalf("repeat removal after reopen got %v, %v", r, err)
+	}
+	users, err := repo.FindRemoteUsers(ctx, local, "")
+	if err != nil || len(users) != 2 || !proto.Equal(users[0], lower) || !proto.Equal(users[1], other) {
+		t.Fatalf("after first removal got %v, %v", users, err)
+	}
+	r, err = repo.(invite.LocalContactRepository).DeleteLocalContact(ctx, local, lower.Id)
+	if err != nil || r == nil || !r.Changed || r.PairStillActive {
+		t.Fatalf("last removal got %v, %v", r, err)
+	}
+	users, err = newRepositoryAtFile(t, file).FindRemoteUsers(ctx, local, "")
+	if err != nil || len(users) != 1 || !proto.Equal(users[0], other) {
+		t.Fatalf("after last removal got %v, %v", users, err)
+	}
+	if err := repo.AddRemoteUser(ctx, local, mixed); err != nil {
+		t.Fatal(err)
+	}
+	repo = newRepositoryAtFile(t, file)
+	if managerFromRepo(t, repo).model.RetiredContacts[invite.ContactOwnerKey(local, mixed.Id)] {
+		t.Fatal("re-added spelling is still retired")
+	}
+	r, err = repo.(invite.LocalContactRepository).DeleteLocalContact(ctx, local, mixed.Id)
+	if err != nil || r == nil || !r.Changed || r.PairStillActive {
+		t.Fatalf("removing re-added contact got %v, %v", r, err)
+	}
+}
+
 // TestWildcardIdpMatching keeps the empty-Idp wildcard semantics of the JSON
 // driver for Get and Delete.
 func TestWildcardIdpMatching(t *testing.T) {
@@ -387,7 +547,7 @@ func ctxWithCapturedWarnLog(t *testing.T) (context.Context, *bytes.Buffer) {
 	return appctx.WithLogger(context.Background(), &logger), &buf
 }
 
-func assertOneSkippedRowWarning(t *testing.T, data, want string) {
+func assertOneSkippedRowWarning(t *testing.T, data, want, op string) {
 	t.Helper()
 	decoder := stdjson.NewDecoder(strings.NewReader(data))
 	count := 0
@@ -399,6 +559,13 @@ func assertOneSkippedRowWarning(t *testing.T, data, want string) {
 		}
 		if err != nil {
 			t.Fatal("invalid captured warning JSON")
+		}
+		switch op {
+		case "add", "duplicate", "delete", "noop":
+			if entry["error"] != invite.ValidateRemoteUser(nil).Error() {
+				t.Fatal("skipped contact warning lacks the validation error")
+			}
+			delete(entry, "error")
 		}
 		if len(entry) != 2 || entry["level"] != "warn" || entry["message"] != want {
 			t.Fatal("unexpected skipped-row diagnostic fields")
@@ -519,9 +686,12 @@ func expectedJSONSkippedRowState(t *testing.T, before string, owner *userpb.User
 	}
 	switch operation {
 	case "add":
-		expected.AcceptedUsers[owner.GetOpaqueId()] = append(users, newRemoteUser("new-u", "one.example.com"))
+		remote := newRemoteUser("new-u", "one.example.com")
+		expected.AcceptedUsers[owner.GetOpaqueId()] = append(users, remote)
+		expected.ContactOwners = map[string]*userpb.UserId{invite.ContactOwnerKey(owner, remote.Id): owner}
 	case "delete":
 		expected.AcceptedUsers[owner.GetOpaqueId()] = users[:3]
+		expected.RetiredContacts = map[string]bool{invite.ContactOwnerKey(owner, users[3].Id): true}
 	}
 	data, err := stdjson.Marshal(&expected)
 	if err != nil {
@@ -630,7 +800,7 @@ func TestJSONSkippedRowDiagnostics(t *testing.T) {
 			if tc.tokenOp {
 				want = tokenWarn
 			}
-			assertOneSkippedRowWarning(t, logBuf.String(), want)
+			assertOneSkippedRowWarning(t, logBuf.String(), want, tc.name)
 			assertLogOmitsSentinels(t, logBuf.String(), skipSentinels...)
 		})
 	}
@@ -853,6 +1023,37 @@ func TestLiveModelSnapshotDetectsChanges(t *testing.T) {
 }
 
 func TestJSONMutationSaveFailureLeavesStateUnchanged(t *testing.T) {
+	t.Run("providerless receipt", func(t *testing.T) {
+		repo, ctx, file, owner := seedJSONMutationRepository(t)
+		peer := newRemoteUser("dave", "peer.example")
+		if err := repo.AddRemoteUser(ctx, owner, peer); err != nil {
+			t.Fatal(err)
+		}
+		before := snapshotLiveModel(t, managerFromRepo(t, repo))
+		remove := repo.(invite.ExactContactRepository).DeleteRemoteUserWithReceipt
+		id := &userpb.UserId{OpaqueId: peer.Id.OpaqueId}
+		assertSaveFailureRollback(t, repo, file, mustReadFile(t, file), before, func() error {
+			receipt, err := remove(ctx, owner, id)
+			if receipt != nil {
+				t.Errorf("unexpected receipt: %v", receipt)
+			}
+			return err
+		})
+		for _, changed := range []bool{true, false} {
+			receipt, err := remove(ctx, owner, id)
+			if err != nil || receipt == nil || receipt.Changed != changed {
+				t.Fatalf("providerless delete: %v %v", receipt, err)
+			}
+		}
+		reopened := newRepositoryAtFile(t, file)
+		if _, err := reopened.GetRemoteUser(ctx, owner, peer.Id); !errors.Is(err, errtypes.NotFound(id.OpaqueId)) {
+			t.Fatalf("deleted contact after reopen: %v", err)
+		}
+		if managerFromRepo(t, reopened).model.ContactOwners[invite.ContactOwnerKey(owner, peer.Id)] != nil {
+			t.Fatal("orphaned contact owner")
+		}
+	})
+
 	t.Run("AddToken", func(t *testing.T) {
 		repo, ctx, file, initiator := seedJSONMutationRepository(t)
 		mgr := managerFromRepo(t, repo)

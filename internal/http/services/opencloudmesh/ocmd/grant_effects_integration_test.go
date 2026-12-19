@@ -56,8 +56,6 @@ import (
 	"github.com/cs3org/reva/v3/internal/http/services/opencloudmesh/ocmd"
 	"github.com/cs3org/reva/v3/internal/http/services/reqres"
 	"github.com/cs3org/reva/v3/internal/http/services/wellknown"
-	"github.com/cs3org/reva/v3/pkg/appctx"
-	"github.com/cs3org/reva/v3/pkg/auth/scope"
 	"github.com/cs3org/reva/v3/pkg/ocm/httpsig"
 	_ "github.com/cs3org/reva/v3/pkg/ocm/provider/authorizer/json"
 	"github.com/cs3org/reva/v3/pkg/ocm/share"
@@ -72,13 +70,11 @@ import (
 	sqlmgr "github.com/cs3org/reva/v3/pkg/share/manager/sql"
 	"github.com/cs3org/reva/v3/pkg/share/manager/sql/model"
 	"github.com/cs3org/reva/v3/pkg/sharedconf"
-	"github.com/cs3org/reva/v3/pkg/token/manager/jwt"
 	_ "github.com/cs3org/reva/v3/pkg/user/manager/json"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
-	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 	"gorm.io/driver/sqlite"
@@ -622,16 +618,4 @@ func TestSignedCreateAndGrantEffects(t *testing.T) {
 	}
 	body := fmt.Sprintf(`{"notificationType":"SHARE_UNSHARED","senderDomain":%q,"resourceType":"file","shareType":"user","notification":{"file":{"providerId":%q}}}`, e.origin, id)
 	e.withdrawAndCheckPair(t, ctx, body, ordinary, ordinaryBefore)
-}
-
-func contactUserContext(t *testing.T, id *userpb.UserId) context.Context {
-	t.Helper()
-	ctx := context.Background()
-	scopes, err := scope.AddOwnerScope(nil)
-	require.NoError(t, err)
-	manager, err := jwt.New(map[string]any{"secret": testJWT})
-	require.NoError(t, err)
-	token, err := manager.MintToken(ctx, &userpb.User{Id: id}, scopes)
-	require.NoError(t, err)
-	return metadata.NewOutgoingContext(ctx, metadata.Pairs(appctx.TokenHeader, token))
 }

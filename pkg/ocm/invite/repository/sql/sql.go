@@ -36,9 +36,11 @@ import (
 	"github.com/cs3org/reva/v3/pkg/sharedconf"
 	"github.com/cs3org/reva/v3/pkg/utils/cfg"
 	"github.com/pkg/errors"
+	"google.golang.org/protobuf/proto"
 	"gorm.io/driver/mysql"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // This module implements the invite.Repository interface using gorm.
@@ -84,11 +86,12 @@ type OcmToken struct {
 // index, so AddRemoteUser revives it rather than inserting a duplicate.
 type OcmRemoteUser struct {
 	gorm.Model
-	Initiator    string `gorm:"size:255;index:i_ocmremoteuser_initiator;uniqueIndex:i_ocmremoteuser_unique"`
-	OpaqueUserID string `gorm:"size:255;uniqueIndex:i_ocmremoteuser_unique"`
-	Idp          string `gorm:"size:255;uniqueIndex:i_ocmremoteuser_unique"`
-	Email        string `gorm:"size:255"`
-	DisplayName  string `gorm:"size:255"`
+	Initiator      string `gorm:"size:255;index:i_ocmremoteuser_initiator;uniqueIndex:i_ocmremoteuser_unique"`
+	OpaqueUserID   string `gorm:"size:255;uniqueIndex:i_ocmremoteuser_unique"`
+	Idp            string `gorm:"size:255;uniqueIndex:i_ocmremoteuser_unique"`
+	Email          string `gorm:"size:255"`
+	DisplayName    string `gorm:"size:255"`
+	LocalPrincipal []byte `gorm:"type:blob"`
 }
 
 // New creates a sql repository for ocm tokens and users.
@@ -210,11 +213,10 @@ func (m *mgr) ListTokens(ctx context.Context, initiator *userpb.UserId) ([]*invi
 
 // AddRemoteUser stores the remote user.
 //
-// A previously deleted user is soft-deleted, so its row still occupies the
-// i_ocmremoteuser_unique index. To let the same user be accepted again we look
-// up any existing row (including soft-deleted ones): if it is still active we
-// report ErrUserAlreadyAccepted, otherwise we revive it by clearing deleted_at
-// and refreshing its details.
+// One active contact takes precedence over retired aliases. With no active
+// contact, only a single retired row can be revived with its original spelling.
+// New inserts use a canonical provider so the unique key arbitrates competing
+// writers. All writers must be upgraded before relying on that guarantee.
 func (m *mgr) AddRemoteUser(ctx context.Context, initiator *userpb.UserId, remoteUser *userpb.User) error {
 	if err := invite.ValidateUserID(initiator, "initiator id"); err != nil {
 		return err
@@ -223,38 +225,84 @@ func (m *mgr) AddRemoteUser(ctx context.Context, initiator *userpb.UserId, remot
 		return err
 	}
 
+	principal, err := proto.Marshal(initiator)
+	if err != nil {
+		return errtypes.BadRequest("invalid initiator identity")
+	}
 	u := &OcmRemoteUser{
-		Initiator:    conversions.FormatUserID(initiator),
-		OpaqueUserID: conversions.FormatUserID(remoteUser.Id),
-		Idp:          remoteUser.Id.Idp,
-		Email:        remoteUser.Mail,
-		DisplayName:  remoteUser.DisplayName,
+		Initiator:      conversions.FormatUserID(initiator),
+		OpaqueUserID:   conversions.FormatUserID(remoteUser.Id),
+		Idp:            remoteUser.Id.Idp,
+		Email:          remoteUser.Mail,
+		DisplayName:    remoteUser.DisplayName,
+		LocalPrincipal: principal,
 	}
 
 	return m.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var existing OcmRemoteUser
-		err := tx.Unscoped().
-			Where("initiator = ?", u.Initiator).
-			Where("opaque_user_id = ?", u.OpaqueUserID).
-			Where("idp = ?", u.Idp).
-			First(&existing).Error
-
+		matches, err := matchingContacts(tx.Unscoped(), initiator, remoteUser.Id)
+		if err != nil {
+			return err
+		}
 		switch {
-		case err == nil:
-			if !existing.DeletedAt.Valid {
-				// row exists and is not soft-deleted: the user is already accepted.
+		case len(matches.active) > 1:
+			return invite.ErrContactIdentityConflict
+		case len(matches.active) == 1:
+			if err := matches.active[0].checkOwner(initiator); err != nil {
+				return err
+			}
+			return invite.ErrUserAlreadyAccepted
+		case len(matches.retired) > 1:
+			return invite.ErrContactIdentityConflict
+		case len(matches.retired) == 1:
+			existing := *matches.retired[0]
+			if err := existing.checkOwner(initiator); err != nil {
+				return err
+			}
+			// The row must still have the observed retired state and binding.
+			revival := tx.Unscoped().Model(&existing).Where("deleted_at = ?", existing.DeletedAt.Time)
+			if existing.LocalPrincipal == nil {
+				revival = revival.Where("local_principal IS NULL")
+			} else {
+				revival = revival.Where("local_principal = ?", existing.LocalPrincipal)
+			}
+			result := revival.Updates(map[string]any{
+				"deleted_at":      nil,
+				"email":           u.Email,
+				"display_name":    u.DisplayName,
+				"local_principal": principal,
+			})
+			if result.Error != nil {
+				return result.Error
+			}
+			if result.RowsAffected != 1 {
+				// Another call changed the row. Acknowledge only if a current
+				// read proves that the pair is active for this exact owner.
+				current, err := findContact(tx.Clauses(clause.Locking{Strength: "UPDATE"}), initiator, remoteUser.GetId())
+				if err != nil {
+					return err
+				}
+				if current == nil || len(current.LocalPrincipal) == 0 {
+					return errtypes.Conflict("contact revival was not acknowledged")
+				}
+				if err := current.checkOwner(initiator); err != nil {
+					return err
+				}
 				return invite.ErrUserAlreadyAccepted
 			}
-			// revive the soft-deleted row and refresh its details.
-			return tx.Unscoped().Model(&existing).Updates(map[string]any{
-				"deleted_at":   nil,
-				"email":        u.Email,
-				"display_name": u.DisplayName,
-			}).Error
-		case errors.Is(err, gorm.ErrRecordNotFound):
-			return tx.Create(u).Error
+			return nil
 		default:
-			return err
+			if host, err := invite.CanonicalProvider(u.Idp); err == nil {
+				u.Idp = host
+			}
+			if err := tx.Create(u).Error; err != nil {
+				// Only a unique key collision means that another stored pair
+				// holds this key. Other failures stay storage errors.
+				if translator, ok := tx.Dialector.(gorm.ErrorTranslator); ok && errors.Is(translator.Translate(err), gorm.ErrDuplicatedKey) {
+					return invite.ErrContactIdentityConflict
+				}
+				return err
+			}
+			return nil
 		}
 	})
 }
@@ -280,17 +328,23 @@ func (m *mgr) GetRemoteUser(ctx context.Context, initiator *userpb.UserId, remot
 		return nil, err
 	}
 
-	var u OcmRemoteUser
-	res := m.db.WithContext(ctx).
-		Where("initiator = ?", conversions.FormatUserID(initiator)).
-		Where("opaque_user_id = ?", conversions.FormatUserID(remoteUserID)).
-		Where("LOWER(idp) = LOWER(?)", remoteUserID.Idp).
-		First(&u)
-	if res.Error != nil {
-		if errors.Is(res.Error, gorm.ErrRecordNotFound) {
-			return nil, errtypes.NotFound(remoteUserID.OpaqueId)
-		}
-		return nil, res.Error
+	matches, err := matchingContacts(m.db.WithContext(ctx), initiator, remoteUserID)
+	if err != nil {
+		return nil, err
+	}
+	u, err := matches.localContact(remoteUserID.GetIdp())
+	if err != nil {
+		return nil, err
+	}
+	if u == nil {
+		return nil, errtypes.NotFound(remoteUserID.OpaqueId)
+	}
+	owner, err := u.owner()
+	if err != nil {
+		return nil, err
+	}
+	if owner != nil && !invite.MatchesInitiator(initiator, owner) {
+		return nil, errtypes.PermissionDenied("contact owner binding does not match")
 	}
 	converted := u.toCS3User()
 	if invite.ValidateRemoteUser(converted) != nil {
@@ -329,24 +383,4 @@ func (m *mgr) FindRemoteUsers(ctx context.Context, initiator *userpb.UserId, att
 		users = append(users, converted)
 	}
 	return users, nil
-}
-
-// DeleteRemoteUser removes the remote user from the initiator's list.
-//
-// This is a soft delete: the row is kept but its deleted_at is stamped, so gorm
-// excludes it from subsequent queries. AddRemoteUser revives such a row if the
-// same user is accepted again.
-func (m *mgr) DeleteRemoteUser(ctx context.Context, initiator *userpb.UserId, remoteUser *userpb.UserId) error {
-	if err := invite.ValidateUserID(initiator, "initiator id"); err != nil {
-		return err
-	}
-	if err := invite.ValidateUserID(remoteUser, "remote user id"); err != nil {
-		return err
-	}
-
-	return m.db.WithContext(ctx).
-		Where("initiator = ?", conversions.FormatUserID(initiator)).
-		Where("opaque_user_id = ?", conversions.FormatUserID(remoteUser)).
-		Where("idp = ?", remoteUser.Idp).
-		Delete(&OcmRemoteUser{}).Error
 }

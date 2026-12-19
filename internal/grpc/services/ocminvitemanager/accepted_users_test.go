@@ -548,7 +548,7 @@ func TestProtectedMethodsWithValidUser(t *testing.T) {
 
 	t.Run("DeleteAcceptedUserIdempotent", func(t *testing.T) {
 		repo := &fakeRepo{}
-		svc := newTestService(repo)
+		svc, recorder := localContactService(t, repo)
 		req := &invitepb.DeleteAcceptedUserRequest{RemoteUserId: &userpb.UserId{OpaqueId: "alice", Idp: "one.example.com"}}
 		for range 2 {
 			resp, err := svc.DeleteAcceptedUser(ctx, req)
@@ -556,6 +556,9 @@ func TestProtectedMethodsWithValidUser(t *testing.T) {
 			if status.Code != rpcv1beta1.Code_CODE_OK {
 				t.Fatalf("expected CODE_OK, got %v: %q", status.Code, status.Message)
 			}
+		}
+		if len(recorder.targets) != 0 {
+			t.Fatal("legacy store sent a notice without a removal receipt")
 		}
 		if repo.deleteRemoteUserCalls != 2 {
 			t.Fatalf("expected two delete calls, got %d", repo.deleteRemoteUserCalls)
