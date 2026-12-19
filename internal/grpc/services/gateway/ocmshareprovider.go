@@ -34,6 +34,7 @@ import (
 	datatx "github.com/cs3org/go-cs3apis/cs3/tx/v1beta1"
 
 	"github.com/cs3org/reva/v3/pkg/appctx"
+	ocmshare "github.com/cs3org/reva/v3/pkg/ocm/share"
 	"github.com/cs3org/reva/v3/pkg/service"
 	"github.com/cs3org/reva/v3/pkg/utils/resourceid"
 
@@ -264,7 +265,14 @@ func (s *svc) UpdateReceivedOCMShare(ctx context.Context, req *ocm.UpdateReceive
 			},
 		}, nil
 	}
-	if getShareRes.Status.Code != rpc.Code_CODE_OK {
+	lookupStatus := getShareRes.GetStatus()
+	if lookupStatus != nil && lookupStatus.GetCode() == rpc.Code_CODE_NOT_FOUND {
+		return &ocm.UpdateReceivedOCMShareResponse{
+			Status: status.NewNotFound(ctx, "received share does not exist"),
+		}, nil
+	}
+	share := getShareRes.GetShare()
+	if lookupStatus == nil || lookupStatus.GetCode() != rpc.Code_CODE_OK || share == nil {
 		log.Error().Msg("gateway: error calling GetReceivedShare")
 		return &ocm.UpdateReceivedOCMShareResponse{
 			Status: &rpc.Status{
@@ -272,9 +280,27 @@ func (s *svc) UpdateReceivedOCMShare(ctx context.Context, req *ocm.UpdateReceive
 			},
 		}, nil
 	}
-	share := getShareRes.Share
-	if share == nil {
-		panic("gateway: error updating a received share: the share is nil")
+	// The provider can save ACCEPTED before the scheduler runs. Check the
+	// mask and destination first so an invalid request leaves the grant alone.
+	paths := req.GetUpdateMask().GetPaths()
+	transfer := req.GetShare().GetState() == ocm.ShareState_SHARE_STATE_ACCEPTED &&
+		slices.Contains(paths, "state") && s.isTransferShare(share)
+	var destination string
+	if transfer {
+		for _, path := range paths {
+			if path != "state" && path != "hidden" {
+				err := errtypes.NotSupported("updating " + path + " is not supported")
+				return &ocm.UpdateReceivedOCMShareResponse{
+					Status: status.NewUnimplemented(ctx, err, "error updating received share"),
+				}, nil
+			}
+		}
+		destination, err = s.getTransferDestinationPath(ctx, req)
+		if err != nil {
+			return &ocm.UpdateReceivedOCMShareResponse{
+				Status: status.NewRedactedStatusFromErrType(ctx, "cannot resolve DATATX transfer destination", err),
+			}, nil
+		}
 	}
 
 	res, err := c.UpdateReceivedOCMShare(ctx, req)
@@ -286,23 +312,34 @@ func (s *svc) UpdateReceivedOCMShare(ctx context.Context, req *ocm.UpdateReceive
 			},
 		}, nil
 	}
+	if res.GetStatus() == nil {
+		err := errors.New("received share update returned no status")
+		return &ocm.UpdateReceivedOCMShareResponse{
+			Status: status.NewInternal(ctx, err, err.Error()),
+		}, nil
+	}
+	if res.GetStatus().GetCode() != rpc.Code_CODE_OK {
+		return res, nil
+	}
 
-	for i := range req.UpdateMask.Paths {
-		switch req.UpdateMask.Paths[i] {
-		case "state":
-			switch req.GetShare().GetState() {
-			case ocm.ShareState_SHARE_STATE_ACCEPTED:
-				// for a transfer this is handled elsewhere
-			case ocm.ShareState_SHARE_STATE_PENDING:
-				// currently no consequences
-			case ocm.ShareState_SHARE_STATE_REJECTED:
-				// TODO
-				// FIXME we are ignoring an error from removeReference here
-				return res, nil
-			}
-		case "hidden":
-			// hiding a share has no gateway-side side effects; the hidden flag is
-			// persisted by the UpdateReceivedOCMShare call above.
+	if transfer {
+		if share.State == ocm.ShareState_SHARE_STATE_ACCEPTED {
+			return &ocm.UpdateReceivedOCMShareResponse{
+				Status: status.NewFailedPrecondition(ctx, ocmshare.ErrShareAlreadyAccepted, "Share already accepted."),
+			}, nil
+		}
+		if err := s.handleTransfer(ctx, share, destination); err != nil {
+			return &ocm.UpdateReceivedOCMShareResponse{
+				Status: status.NewInternal(ctx, err, "error handling transfer"),
+			}, err
+		}
+		return res, nil
+	}
+
+	for _, p := range paths {
+		switch p {
+		case "state", "hidden":
+			// Handled by the provider.
 		case "mount_point":
 			// TODO(labkode): implementing updating mount point
 			err = errtypes.NotSupported("gateway: update of mount point is not yet implemented")
@@ -310,39 +347,7 @@ func (s *svc) UpdateReceivedOCMShare(ctx context.Context, req *ocm.UpdateReceive
 				Status: status.NewUnimplemented(ctx, err, "error updating received share"),
 			}, nil
 		default:
-			return nil, errtypes.NotSupported("updating " + req.UpdateMask.Paths[i] + " is not supported")
-		}
-	}
-	// handle transfer in case it has not already been accepted
-	if s.isTransferShare(share) && req.GetShare().State == ocm.ShareState_SHARE_STATE_ACCEPTED {
-		if share.State == ocm.ShareState_SHARE_STATE_ACCEPTED {
-			log.Err(err).Msg("gateway: error calling UpdateReceivedShare, share already accepted.")
-			return &ocm.UpdateReceivedOCMShareResponse{
-				Status: &rpc.Status{
-					Code:    rpc.Code_CODE_FAILED_PRECONDITION,
-					Message: "Share already accepted.",
-				},
-			}, err
-		}
-		// get provided destination path
-		transferDestinationPath, err := s.getTransferDestinationPath(ctx, req)
-		if err != nil {
-			log.Err(err).Msg("gateway: error calling UpdateReceivedShare")
-			return &ocm.UpdateReceivedOCMShareResponse{
-				Status: &rpc.Status{
-					Code: rpc.Code_CODE_INTERNAL,
-				},
-			}, err
-		}
-
-		error := s.handleTransfer(ctx, share, transferDestinationPath)
-		if error != nil {
-			log.Err(error).Msg("gateway: error handling transfer in UpdateReceivedShare")
-			return &ocm.UpdateReceivedOCMShareResponse{
-				Status: &rpc.Status{
-					Code: rpc.Code_CODE_INTERNAL,
-				},
-			}, error
+			return nil, errtypes.NotSupported("updating " + p + " is not supported")
 		}
 	}
 	return res, nil
@@ -351,8 +356,8 @@ func (s *svc) UpdateReceivedOCMShare(ctx context.Context, req *ocm.UpdateReceive
 func (s *svc) handleTransfer(ctx context.Context, share *ocm.ReceivedShare, transferDestinationPath string) error {
 	log := appctx.GetLogger(ctx)
 
-	protocol, ok := s.getTransferProtocol(share)
-	if !ok {
+	protocol := ocmshare.DataTransferProtocol(share)
+	if protocol == nil {
 		return errors.New("gateway: unable to retrieve transfer protocol")
 	}
 	sourceURI := protocol.Uri
@@ -410,13 +415,29 @@ func (s *svc) handleTransfer(ctx context.Context, share *ocm.ReceivedShare, tran
 	if err != nil {
 		return err
 	}
-	log.Info().Msgf("gateway: CreateTransfer: %v", res.TxInfo)
+	if res == nil || res.GetStatus() == nil {
+		return errtypes.InternalError("transfer service returned no status")
+	}
+	if res.GetStatus().GetCode() != rpc.Code_CODE_OK {
+		return status.NewErrtypeFromStatus(res.GetStatus())
+	}
+	info := res.GetTxInfo()
+	if info.GetId().GetOpaqueId() == "" {
+		return errtypes.InternalError("transfer service returned no transfer ID")
+	}
+	if info.GetStatus() != datatx.Status_STATUS_TRANSFER_NEW {
+		return errtypes.InternalError("transfer service did not acknowledge a new job")
+	}
+	log.Debug().Msg("gateway: DATATX job scheduled")
 	return nil
 }
 
 func (s *svc) isTransferShare(share *ocm.ReceivedShare) bool {
-	_, ok := s.getTransferProtocol(share)
-	return ok
+	// The share provider owns the copy when an embedded descriptor is present.
+	if slices.ContainsFunc(share.GetProtocols(), func(p *ocm.Protocol) bool { return p.GetEmbeddedOptions() != nil }) {
+		return false
+	}
+	return ocmshare.DataTransferProtocol(share) != nil
 }
 
 func (s *svc) getTransferDestinationPath(ctx context.Context, req *ocm.UpdateReceivedOCMShareRequest) (string, error) {
@@ -455,15 +476,4 @@ func (s *svc) GetReceivedOCMShare(ctx context.Context, req *ocm.GetReceivedOCMSh
 	}
 
 	return res, nil
-}
-
-func (s *svc) getTransferProtocol(share *ocm.ReceivedShare) (*ocm.WebDAVProtocol, bool) {
-	for _, p := range share.Protocols {
-		if d, ok := p.Term.(*ocm.Protocol_WebdavOptions); ok {
-			if slices.Contains(d.WebdavOptions.AccessTypes, ocm.AccessType_ACCESS_TYPE_DATATX) {
-				return d.WebdavOptions, true
-			}
-		}
-	}
-	return nil, false
 }
