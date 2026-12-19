@@ -37,6 +37,7 @@ const (
 	APIErrorInvalidParameter APIErrorCode = "INVALID_PARAMETER"
 	APIErrorProviderError    APIErrorCode = "PROVIDER_ERROR"
 	APIErrorAlreadyExist     APIErrorCode = "ALREADY_EXIST"
+	APIErrorConflict         APIErrorCode = "CONFLICT"
 	APIErrorServerError      APIErrorCode = "SERVER_ERROR"
 )
 
@@ -49,6 +50,7 @@ var APIErrorCodeMapping = map[APIErrorCode]int{
 	APIErrorInvalidParameter: http.StatusBadRequest,
 	APIErrorProviderError:    http.StatusBadGateway,
 	APIErrorAlreadyExist:     http.StatusConflict,
+	APIErrorConflict:         http.StatusConflict,
 	APIErrorServerError:      http.StatusInternalServerError,
 }
 

@@ -271,6 +271,9 @@ func TestNotificationsSignatureRejectsTampering(t *testing.T) {
 			if strings.Contains(rr.Body.String(), marker) || strings.Contains(logs.String(), marker) {
 				t.Fatal("untrusted signature input appeared in response or logs")
 			}
+			if tc.want == http.StatusUnauthorized && !strings.Contains(logs.String(), `"peer":"`+peer.Listener.Addr().String()+`"`) {
+				t.Error("signature failure log lacks the peer")
+			}
 		})
 	}
 }
@@ -336,7 +339,7 @@ func TestNotificationDiscoveryUsesNetworkPolicy(t *testing.T) {
 	peer := signingServer(t, key)
 	t.Cleanup(peer.Close)
 	sv := newNotificationTestService(t, "strict", &notificationsMockGW{})
-	body := `{"notificationType":"SHARE_UNSHARED","senderDomain":"` + peer.Listener.Addr().String() + `","resourceType":"file","notification":{"file":{"providerId":"42"}}}`
+	body := unsupportedReshareNotice(peer.Listener.Addr().String())
 	for _, allow := range []bool{false, true} {
 		t.Run(fmt.Sprintf("allowLoopback=%t", allow), func(t *testing.T) {
 			sv.notifications.ocmClient = NewPublicOnlyClientWithConfig(client.TransportConfig{AllowLoopback: allow})
@@ -384,8 +387,11 @@ func TestNotificationDiscoveryUsesExactSenderHost(t *testing.T) {
 			rec := &discoveryURLRecorder{}
 			sv.notifications.ocmClient = &OCMClient{client: &http.Client{Transport: rec}}
 			body := `{"notificationType":"SHARE_UNSHARED","senderDomain":"` + tc.sender + `","resourceType":"file","notification":{"file":{"providerId":"42"}}}`
-			rr, _ := postNotification(t, handlerFor(sv), "application/json", body)
+			rr, logs := postNotification(t, handlerFor(sv), "application/json", body)
 			checkResponse(t, rr, http.StatusInternalServerError, reqres.APIErrorServerError)
+			if !strings.Contains(logs, `"peer":"`+tc.sender+`"`) || !strings.Contains(logs, `"error":"`) {
+				t.Error("discovery failure log lacks the peer or cause")
+			}
 			rec.mu.Lock()
 			defer rec.mu.Unlock()
 			if len(rec.urls) == 0 || rec.urls[0] != tc.want {

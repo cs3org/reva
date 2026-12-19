@@ -312,6 +312,8 @@ func (h *sharesHandler) CreateShare(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// Discovery and signature verification bind this host on signed shares.
+	// Admitted unsigned peers keep the same provider-policy-checked sender.
 	createShareReq := &ocmincoming.CreateOCMIncomingShareRequest{
 		Description:        req.Description,
 		Name:               req.Name,
