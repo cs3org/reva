@@ -144,7 +144,7 @@ func (m *mgr) StoreShare(ctx context.Context, s *ocm.Share, resourceType ocm.Sha
 		for _, m := range s.AccessMethods {
 			switch r := m.Term.(type) {
 			case *ocm.AccessMethod_WebdavOptions:
-				if err := storeWebDAVAccessMethod(tx, id, r); err != nil {
+				if err := storeWebDAVAccessMethod(tx, id, share.ItemType, r); err != nil {
 					return err
 				}
 			case *ocm.AccessMethod_WebappOptions:
@@ -161,16 +161,20 @@ func (m *mgr) StoreShare(ctx context.Context, s *ocm.Share, resourceType ocm.Sha
 	return s, nil
 }
 
-func storeWebDAVAccessMethod(tx *gorm.DB, shareID uint, o *ocm.AccessMethod_WebdavOptions) error {
+func storeWebDAVAccessMethod(tx *gorm.DB, shareID uint, itemType model.ItemType, o *ocm.AccessMethod_WebdavOptions) error {
+	mask, err := outgoingWebDAVMask(itemType, o.WebdavOptions.GetPermissions())
+	if err != nil {
+		return err
+	}
 	accessMethod := &model.OcmShareProtocol{
 		OcmShareID:   uint(shareID),
 		Type:         model.WebDAVProtocol,
-		Permissions:  webdavPermissionsToModel(o.WebdavOptions.Permissions),
+		Permissions:  mask,
 		AccessTypes:  accessTypesToInt(o.WebdavOptions.AccessTypes),
 		Requirements: stringsToJSON(o.WebdavOptions.Requirements),
 	}
 
-	err := tx.Create(accessMethod).Error
+	err = tx.Create(accessMethod).Error
 	if err != nil {
 		return errors.Wrap(err, "failed to store webdav access method")
 	}
@@ -665,11 +669,14 @@ func (m *mgr) GetReceivedShare(ctx context.Context, user *userpb.User, ref *ocm.
 	return s, err
 }
 
-// receivedBy compares the local identity independently of SQL collation. A row
-// with a grant key binds IdP and tenant, and a blank IdP also binds user type.
-// Older rows only have the opaque ID.
+// receivedBy compares the local identity independently of SQL collation.
+// A recorded user type must match. A grant key binds IdP and tenant. An empty
+// IdP on a keyed row requires an exact user type.
 func receivedBy(row *model.OcmReceivedShare, id *userpb.UserId) bool {
 	if id.GetOpaqueId() == "" || row.ShareWith != id.GetOpaqueId() {
+		return false
+	}
+	if row.RecipientUserType != 0 && row.RecipientUserType != int32(id.GetType()) {
 		return false
 	}
 	if row.GrantKey == nil {
@@ -1066,7 +1073,7 @@ func (m *mgr) getAccessMethods(ctx context.Context, id int) ([]*ocm.AccessMethod
 	return methods, nil
 }
 
-func (m *mgr) queriesUpdatesOnShare(ctx context.Context, id *ocm.ShareId, f ...*ocm.UpdateOCMShareRequest_UpdateField) (map[string]any, []func(*gorm.DB) error, error) {
+func (m *mgr) queriesUpdatesOnShare(ctx context.Context, id *ocm.ShareId, itemType model.ItemType, f ...*ocm.UpdateOCMShareRequest_UpdateField) (map[string]any, []func(*gorm.DB) error, error) {
 	var updates map[string]any
 	var accessMethodUpdates []func(*gorm.DB) error
 
@@ -1080,10 +1087,14 @@ func (m *mgr) queriesUpdatesOnShare(ctx context.Context, id *ocm.ShareId, f ...*
 		case *ocm.UpdateOCMShareRequest_UpdateField_AccessMethods:
 			switch t := u.AccessMethods.Term.(type) {
 			case *ocm.AccessMethod_WebdavOptions:
+				mask, err := outgoingWebDAVMask(itemType, t.WebdavOptions.GetPermissions())
+				if err != nil {
+					return nil, nil, err
+				}
 				accessMethodUpdates = append(accessMethodUpdates, func(tx *gorm.DB) error {
 					return tx.Model(&model.OcmShareProtocol{}).
 						Where("ocm_share_id = ? AND type = ?", id.OpaqueId, model.WebDAVProtocol).
-						Update("permissions", webdavPermissionsToModel(t.WebdavOptions.Permissions)).Error
+						Update("permissions", mask).Error
 				})
 			case *ocm.AccessMethod_WebappOptions:
 				accessMethodUpdates = append(accessMethodUpdates, func(tx *gorm.DB) error {
@@ -1111,7 +1122,7 @@ func (m *mgr) UpdateShare(ctx context.Context, user *userpb.User, ref *ocm.Share
 		}
 		before := matches[0]
 		id := &ocm.ShareId{OpaqueId: strconv.FormatUint(uint64(before.Id), 10)}
-		updates, accessMethodUpdates, err := m.queriesUpdatesOnShare(ctx, id, f...)
+		updates, accessMethodUpdates, err := m.queriesUpdatesOnShare(ctx, id, before.ItemType, f...)
 		if err != nil {
 			return err
 		}
