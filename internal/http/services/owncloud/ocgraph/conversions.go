@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -80,9 +81,12 @@ func (s *svc) handleOCMShare(ctx context.Context, share *GenericShare) (*libregr
 		return nil, err
 	}
 
-	// Here we assume that the OCM shares offered by us always contain both `webdav` and `webapp` access methods with
-	// identical permissions, therefore we use the first one here (`webdav`) to generate the libregraph representation
-	unifiedRoleDefinition, role := CS3ResourcePermissionsToUnifiedRole(ctx, share.ocmshare.AccessMethods[0].GetWebdavOptions().Permissions), ""
+	// The WebDAV method is the one that carries the owner's grant, whatever its position.
+	var unifiedRoleDefinition *libregraph.UnifiedRoleDefinition
+	if i := slices.IndexFunc(share.ocmshare.AccessMethods, func(m *ocm.AccessMethod) bool { return m.GetWebdavOptions() != nil }); i >= 0 {
+		unifiedRoleDefinition = CS3ResourcePermissionsToUnifiedRole(ctx, share.ocmshare.AccessMethods[i].GetWebdavOptions().Permissions)
+	}
+	role := ""
 	if unifiedRoleDefinition != nil {
 		role = *unifiedRoleDefinition.Id
 	}
