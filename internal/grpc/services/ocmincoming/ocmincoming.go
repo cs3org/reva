@@ -23,6 +23,7 @@ package ocmincoming
 import (
 	"context"
 	"fmt"
+	"io"
 	"time"
 
 	ocmincoming "github.com/cs3org/go-cs3apis/cs3/ocm/incoming/v1beta1"
@@ -97,6 +98,9 @@ func New(ctx context.Context, m map[string]any) (rgrpc.Service, error) {
 }
 
 func (s *service) Close() error {
+	if c, ok := s.repo.(io.Closer); ok {
+		return c.Close()
+	}
 	return nil
 }
 

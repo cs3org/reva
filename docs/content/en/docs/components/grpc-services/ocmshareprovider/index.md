@@ -17,69 +17,76 @@
             "key": "driver",
             "type": "string",
             "default": "\"json\"",
-            "source": "internal/grpc/services/ocmshareprovider/ocmshareprovider.go#L73"
+            "source": "internal/grpc/services/ocmshareprovider/ocmshareprovider.go#L75"
           },
           {
             "key": "drivers",
             "type": "map[string]map[string]any",
-            "source": "internal/grpc/services/ocmshareprovider/ocmshareprovider.go#L74"
+            "source": "internal/grpc/services/ocmshareprovider/ocmshareprovider.go#L76"
           },
           {
             "key": "embedded_driver",
             "type": "string",
             "default": "\"webdav\"",
-            "source": "internal/grpc/services/ocmshareprovider/ocmshareprovider.go#L75"
+            "source": "internal/grpc/services/ocmshareprovider/ocmshareprovider.go#L77"
           },
           {
             "key": "embedded_drivers",
             "type": "map[string]map[string]any",
-            "source": "internal/grpc/services/ocmshareprovider/ocmshareprovider.go#L76"
+            "source": "internal/grpc/services/ocmshareprovider/ocmshareprovider.go#L78"
           },
           {
             "key": "client_timeout",
             "type": "int",
-            "default": "10",
-            "source": "internal/grpc/services/ocmshareprovider/ocmshareprovider.go#L77"
+            "default": "int(ocmclient.DefaultTransportConfig().Timeout / time.Second)",
+            "source": "internal/grpc/services/ocmshareprovider/ocmshareprovider.go#L79"
           },
           {
             "key": "client_insecure",
             "type": "bool",
-            "source": "internal/grpc/services/ocmshareprovider/ocmshareprovider.go#L78"
+            "source": "internal/grpc/services/ocmshareprovider/ocmshareprovider.go#L80"
           },
           {
             "key": "gatewaysvc",
             "type": "string",
             "default": "shared gatewaysvc",
-            "source": "internal/grpc/services/ocmshareprovider/ocmshareprovider.go#L79"
+            "source": "internal/grpc/services/ocmshareprovider/ocmshareprovider.go#L81"
           },
           {
             "key": "provider_domain",
             "type": "string",
             "default": "The same domain registered in the provider authorizer",
-            "source": "internal/grpc/services/ocmshareprovider/ocmshareprovider.go#L80"
+            "source": "internal/grpc/services/ocmshareprovider/ocmshareprovider.go#L82"
           },
           {
             "key": "webdav_endpoint",
             "type": "string",
-            "source": "internal/grpc/services/ocmshareprovider/ocmshareprovider.go#L81"
+            "source": "internal/grpc/services/ocmshareprovider/ocmshareprovider.go#L83"
           },
           {
             "key": "webapps",
             "type": "[]webapp",
             "description": "Web applications offered on outbound OCM shares, each with a name and the media types it opens. The webapp protocol is offered only if this list is not empty.",
-            "source": "internal/grpc/services/ocmshareprovider/ocmshareprovider.go#L82"
+            "source": "internal/grpc/services/ocmshareprovider/ocmshareprovider.go#L84"
           },
           {
             "key": "webapp_endpoint",
             "type": "string",
             "description": "Absolute URL of the webapp opener. Required when webapps is not empty.",
-            "source": "internal/grpc/services/ocmshareprovider/ocmshareprovider.go#L83"
+            "source": "internal/grpc/services/ocmshareprovider/ocmshareprovider.go#L85"
           },
           {
             "key": "signing_key",
             "type": "string",
             "description": "Path to the PEM file of the Ed25519 private key that signs the shares that this server sends. Use the key of the wellknown ocmprovider.",
-            "source": "internal/grpc/services/ocmshareprovider/ocmshareprovider.go#L84"
+            "source": "internal/grpc/services/ocmshareprovider/ocmshareprovider.go#L86"
+          },
+          {
+            "key": "enable_datatx_acceptance",
+            "type": "bool",
+            "default": "false",
+            "description": "Legacy DATATX acceptance is off by default. This blocks the entire\nnon-embedded share even if it also offers remote access. Set this to\ntrue to keep using DATATX. It can start duplicate jobs and needs a\nnew implementation that prevents them.",
+            "source": "internal/grpc/services/ocmshareprovider/ocmshareprovider.go#L92"
           }
         ]
       },
@@ -89,12 +96,12 @@
           {
             "key": "name",
             "type": "string",
-            "source": "internal/grpc/services/ocmshareprovider/ocmshareprovider.go#L88"
+            "source": "internal/grpc/services/ocmshareprovider/ocmshareprovider.go#L96"
           },
           {
             "key": "media_types",
             "type": "[]string",
-            "source": "internal/grpc/services/ocmshareprovider/ocmshareprovider.go#L89"
+            "source": "internal/grpc/services/ocmshareprovider/ocmshareprovider.go#L97"
           }
         ]
       }
