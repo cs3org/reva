@@ -67,11 +67,17 @@ type config struct {
 	tokenExpiration time.Duration
 }
 
+type contactNotifier interface {
+	NewNotification(context.Context, string, *ocmd.OutgoingNotification) ocmd.SendResult
+	Close() error
+}
+
 type service struct {
 	conf       *config
 	repo       invite.Repository
 	ocmClient  *ocmd.OCMClient
 	signingKey *httpsig.Key
+	notifier   contactNotifier
 }
 
 func (c *config) ApplyDefaults() {
@@ -119,16 +125,24 @@ func New(ctx context.Context, m map[string]any) (rgrpc.Service, error) {
 		return nil, err
 	}
 
+	timeout := time.Duration(c.OCMClientTimeout) * time.Second
 	service := &service{
 		conf:       &c,
 		repo:       repo,
-		ocmClient:  ocmd.NewClient(time.Duration(c.OCMClientTimeout)*time.Second, c.OCMClientInsecure),
+		ocmClient:  ocmd.NewClient(timeout, c.OCMClientInsecure),
 		signingKey: key,
+	}
+	service.notifier = &ocmd.AsyncNotifier{
+		Client: ocmd.NewPublicOnlyClient(timeout, false),
+		Key:    key,
 	}
 	return service, nil
 }
 
 func (s *service) Close() error {
+	if s.notifier != nil {
+		return s.notifier.Close()
+	}
 	return nil
 }
 
@@ -337,6 +351,11 @@ func (s *service) AcceptInvite(ctx context.Context, req *invitepb.AcceptInviteRe
 		}, nil
 	}
 
+	resolved := initiator.GetId()
+	if !invite.MatchesInitiator(token.GetUserId(), resolved) {
+		return &invitepb.AcceptInviteResponse{Status: status.NewInvalidArg(ctx, "invalid invite initiator")}, nil
+	}
+
 	remoteUser := req.GetRemoteUser()
 	ocmd.CanonicalizeRemoteUserID(remoteUser.GetId())
 	if err := invite.ValidateUserID(remoteUser.GetId(), "remote user id"); err != nil {
@@ -345,7 +364,7 @@ func (s *service) AcceptInvite(ctx context.Context, req *invitepb.AcceptInviteRe
 		}, nil
 	}
 
-	if err := s.repo.AddRemoteUser(ctx, token.GetUserId(), remoteUser); err != nil {
+	if err := s.repo.AddRemoteUser(ctx, resolved, remoteUser); err != nil {
 		if errors.Is(err, invite.ErrUserAlreadyAccepted) {
 			return &invitepb.AcceptInviteResponse{
 				Status: status.NewAlreadyExists(ctx, err, err.Error()),
@@ -368,6 +387,9 @@ func (s *service) getUserInfo(ctx context.Context, id *userpb.UserId) (*userpb.U
 	gw, err := revaservice.Gateway(ctx)
 	if err != nil {
 		return nil, err
+	}
+	if gw == nil {
+		return nil, errors.New("missing gateway")
 	}
 	res, err := gw.GetUser(ctx, &userpb.GetUserRequest{
 		UserId: id,
@@ -494,33 +516,5 @@ func (s *service) FindAcceptedUsers(ctx context.Context, req *invitepb.FindAccep
 	return &invitepb.FindAcceptedUsersResponse{
 		Status:        status.NewOK(ctx),
 		AcceptedUsers: acceptedUsers,
-	}, nil
-}
-
-func (s *service) DeleteAcceptedUser(ctx context.Context, req *invitepb.DeleteAcceptedUserRequest) (*invitepb.DeleteAcceptedUserResponse, error) {
-	if req == nil {
-		return &invitepb.DeleteAcceptedUserResponse{
-			Status: status.NewInvalidArg(ctx, "missing request"),
-		}, nil
-	}
-	user, err := contextUser(ctx)
-	if err != nil {
-		return &invitepb.DeleteAcceptedUserResponse{
-			Status: status.NewUnauthenticated(ctx, err, "user not found in context"),
-		}, nil
-	}
-	if err := invite.ValidateUserID(req.GetRemoteUserId(), "remote user id"); err != nil {
-		return &invitepb.DeleteAcceptedUserResponse{
-			Status: status.NewInvalidArg(ctx, "invalid remote user id"),
-		}, nil
-	}
-	if err := s.repo.DeleteRemoteUser(ctx, user.GetId(), req.GetRemoteUserId()); err != nil {
-		return &invitepb.DeleteAcceptedUserResponse{
-			Status: status.NewStatusFromErrType(ctx, "error deleting remote users", err),
-		}, nil
-	}
-
-	return &invitepb.DeleteAcceptedUserResponse{
-		Status: status.NewOK(ctx),
 	}, nil
 }
