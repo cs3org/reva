@@ -28,6 +28,10 @@ func (c *Client) getRespError(rsp *erpc.NSResponse, err error) error {
 		return eosclient.AttrAlreadyExistsError
 	case int64(syscall.ENODATA):
 		return eosclient.NoDataError
+	case int64(syscall.EPERM), int64(syscall.EACCES):
+		return errtypes.PermissionDenied(fmt.Sprintf("%s (code: %d)", rsp.Error.Msg, rsp.Error.Code))
+	case int64(syscall.ENOENT):
+		return errtypes.NotFound(fmt.Sprintf("%s (code: %d)", rsp.Error.Msg, rsp.Error.Code))
 	default:
 		return errtypes.InternalError(fmt.Sprintf("%s (code: %d)", rsp.Error.Msg, rsp.Error.Code))
 	}
