@@ -178,6 +178,7 @@ func (s *svc) ListPublicShares(ctx context.Context, req *link.ListPublicSharesRe
 
 	// Without a resource or an own creator filter, the query would return the links of the whole instance.
 	var byResource, byMe, byOthers bool
+	var spaceIDs []string
 	for _, f := range req.GetFilters() {
 		switch f.GetType() {
 		case link.ListPublicSharesRequest_Filter_TYPE_RESOURCE_ID:
@@ -188,12 +189,21 @@ func (s *svc) ListPublicShares(ctx context.Context, req *link.ListPublicSharesRe
 			} else {
 				byOthers = true
 			}
+		case link.ListPublicSharesRequest_Filter_TYPE_SPACE_ID:
+			spaceIDs = append(spaceIDs, f.GetSpaceId())
 		}
 	}
 	if !byResource && (!byMe || byOthers) {
-		return &link.ListPublicSharesResponse{
-			Status: status.NewInvalidArg(ctx, "a resource filter or a creator filter for the user is required"),
-		}, nil
+		if len(spaceIDs) == 0 {
+			return &link.ListPublicSharesResponse{
+				Status: status.NewInvalidArg(ctx, "a resource filter, a creator filter for the user or a space filter is required"),
+			}, nil
+		}
+		for _, id := range spaceIDs {
+			if st := s.checkSpaceManager(ctx, user, id); st != nil {
+				return &link.ListPublicSharesResponse{Status: st}, nil
+			}
+		}
 	}
 
 	pClient, err := service.PublicShareProvider(ctx)
@@ -227,6 +237,12 @@ func (s *svc) ListExistingPublicShares(ctx context.Context, req *link.ListPublic
 		err := errors.Wrap(err, "gateway: error calling ListExistingPublicShares")
 		return &gateway.ListExistingPublicSharesResponse{
 			Status: status.NewInternal(ctx, err, "error listing public shares"),
+		}, nil
+	}
+
+	if shares.Status.Code != rpc.Code_CODE_OK {
+		return &gateway.ListExistingPublicSharesResponse{
+			Status: shares.Status,
 		}, nil
 	}
 

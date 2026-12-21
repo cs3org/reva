@@ -389,3 +389,59 @@ func TestListPublicShareSpaces(t *testing.T) {
 		t.Errorf("Expected only the link in space-b, got %+v", links)
 	}
 }
+
+func TestListPublicSharesBySpace(t *testing.T) {
+	mgr, err, teardown := setupSuiteLinks(t)
+	defer teardown(t)
+
+	if err != nil {
+		t.Error(err)
+		t.FailNow()
+	}
+
+	userctx := getUserContext("123456")
+	user, _ := appctx.ContextGetUser(userctx)
+
+	for _, s := range []struct{ space, inode string }{
+		{"space-a", "200"},
+		{"space-a", "201"},
+		{"space-b", "202"},
+	} {
+		file := getRandomFile(user)
+		file.Id.SpaceId = s.space
+		file.Id.OpaqueId = s.inode
+
+		_, err := mgr.CreatePublicShare(userctx, nil, file, getTestPublicLinkGrant(""), "test", false, false, "")
+		if err != nil {
+			t.Error(err)
+			t.FailNow()
+		}
+	}
+
+	spaceA := &link.ListPublicSharesRequest_Filter{
+		Type: link.ListPublicSharesRequest_Filter_TYPE_SPACE_ID,
+		Term: &link.ListPublicSharesRequest_Filter_SpaceId{SpaceId: "space-a"},
+	}
+	spaceB := &link.ListPublicSharesRequest_Filter{
+		Type: link.ListPublicSharesRequest_Filter_TYPE_SPACE_ID,
+		Term: &link.ListPublicSharesRequest_Filter_SpaceId{SpaceId: "space-b"},
+	}
+
+	links, err := mgr.ListPublicShares(userctx, nil, []*link.ListPublicSharesRequest_Filter{spaceB}, nil, false)
+	if err != nil {
+		t.Error(err)
+		t.FailNow()
+	}
+	if len(links) != 1 || links[0].ResourceId.OpaqueId != "202" {
+		t.Errorf("Expected only the link in space-b, got %+v", links)
+	}
+
+	links, err = mgr.ListPublicShares(userctx, nil, []*link.ListPublicSharesRequest_Filter{spaceA, spaceB}, nil, false)
+	if err != nil {
+		t.Error(err)
+		t.FailNow()
+	}
+	if len(links) != 3 {
+		t.Errorf("Expected 3 links in space-a or space-b, got %d", len(links))
+	}
+}
