@@ -232,16 +232,32 @@ func TestShareExpiration(t *testing.T) {
 		h.assertCanRead(t, userAGrantee(), parentPath)
 	})
 
-	t.Run("past expiration removes access but keeps the share", func(t *testing.T) {
+	t.Run("past expiration is refused", func(t *testing.T) {
 		h := newShareHierarchyGatewayHarness(t)
 
 		share := h.createShare(t, parentPath, userAGrantee(), permissions.NewViewerRole().CS3ResourcePermissions(), false)
 		res := h.updateExpiration(t, share.Id, past)
 
-		require.Equal(t, rpc.Code_CODE_OK, res.Status.Code, res.Status.Message)
+		require.Equal(t, rpc.Code_CODE_INVALID_ARGUMENT, res.Status.Code, res.Status.Message)
+		h.assertCanRead(t, userAGrantee(), parentPath)
+	})
+
+	t.Run("creating a share with a past expiration is refused", func(t *testing.T) {
+		h := newShareHierarchyGatewayHarness(t)
+
+		res, err := h.svc.CreateShare(context.Background(), &collaboration.CreateShareRequest{
+			ResourceInfo: h.storage.resourceInfo(parentPath),
+			Grant: &collaboration.ShareGrant{
+				Grantee:     userAGrantee(),
+				Permissions: &collaboration.SharePermissions{Permissions: permissions.NewViewerRole().CS3ResourcePermissions()},
+				Expiration:  past,
+			},
+		})
+
+		require.NoError(t, err)
+		require.Equal(t, rpc.Code_CODE_INVALID_ARGUMENT, res.Status.Code, res.Status.Message)
 		h.assertCannotRead(t, userAGrantee(), parentPath)
-		h.assertCannotRead(t, userAGrantee(), childPath)
-		h.assertSharePaths(t, userAGrantee(), parentPath)
+		assert.Empty(t, h.shares.pathsFor(userAGrantee()))
 	})
 
 	t.Run("expiring a child share falls back to the parent share", func(t *testing.T) {
@@ -249,9 +265,8 @@ func TestShareExpiration(t *testing.T) {
 
 		h.createShare(t, parentPath, userAGrantee(), permissions.NewViewerRole().CS3ResourcePermissions(), false)
 		child := h.createShare(t, childPath, userAGrantee(), permissions.NewEditorRole().CS3ResourcePermissions(), false)
-		res := h.updateExpiration(t, child.Id, past)
+		h.expire(t, child)
 
-		require.Equal(t, rpc.Code_CODE_OK, res.Status.Code, res.Status.Message)
 		h.assertCanRead(t, userAGrantee(), childPath)
 		h.assertCannotWrite(t, userAGrantee(), childPath)
 	})
@@ -260,7 +275,7 @@ func TestShareExpiration(t *testing.T) {
 		h := newShareHierarchyGatewayHarness(t)
 
 		share := h.createShare(t, parentPath, userAGrantee(), permissions.NewViewerRole().CS3ResourcePermissions(), false)
-		h.updateExpiration(t, share.Id, past)
+		h.expire(t, share)
 		res := h.updateExpiration(t, share.Id, future)
 
 		require.Equal(t, rpc.Code_CODE_OK, res.Status.Code, res.Status.Message)
@@ -271,7 +286,7 @@ func TestShareExpiration(t *testing.T) {
 		h := newShareHierarchyGatewayHarness(t)
 
 		share := h.createShare(t, parentPath, userAGrantee(), permissions.NewViewerRole().CS3ResourcePermissions(), false)
-		h.updateExpiration(t, share.Id, past)
+		h.expire(t, share)
 		res := h.updateExpiration(t, share.Id, nil)
 
 		require.Equal(t, rpc.Code_CODE_OK, res.Status.Code, res.Status.Message)
@@ -283,7 +298,7 @@ func TestShareExpiration(t *testing.T) {
 		h := newShareHierarchyGatewayHarness(t)
 
 		share := h.createShare(t, parentPath, userAGrantee(), permissions.NewViewerRole().CS3ResourcePermissions(), false)
-		h.updateExpiration(t, share.Id, past)
+		h.expire(t, share)
 		h.updateShare(t, share.Id, permissions.NewEditorRole().CS3ResourcePermissions(), false)
 		h.assertCannotRead(t, userAGrantee(), parentPath)
 
@@ -295,7 +310,7 @@ func TestShareExpiration(t *testing.T) {
 		h := newShareHierarchyGatewayHarness(t)
 
 		child := h.createShare(t, childPath, userAGrantee(), permissions.NewViewerRole().CS3ResourcePermissions(), false)
-		h.updateExpiration(t, child.Id, past)
+		h.expire(t, child)
 		h.createShare(t, parentPath, userAGrantee(), permissions.NewViewerRole().CS3ResourcePermissions(), false)
 
 		h.assertCanRead(t, userAGrantee(), childPath)
@@ -306,7 +321,7 @@ func TestShareExpiration(t *testing.T) {
 		h := newShareHierarchyGatewayHarness(t)
 
 		child := h.createShare(t, childPath, userAGrantee(), permissions.NewViewerRole().CS3ResourcePermissions(), false)
-		h.updateExpiration(t, child.Id, past)
+		h.expire(t, child)
 		h.createShare(t, parentPath, userAGrantee(), permissions.NewViewerRole().CS3ResourcePermissions(), false)
 		res := h.updateExpiration(t, child.Id, future)
 
@@ -319,7 +334,7 @@ func TestShareExpiration(t *testing.T) {
 
 		parent := h.createShare(t, parentPath, userAGrantee(), permissions.NewViewerRole().CS3ResourcePermissions(), false)
 		child := h.createShare(t, childPath, userAGrantee(), permissions.NewEditorRole().CS3ResourcePermissions(), false)
-		h.updateExpiration(t, child.Id, past)
+		h.expire(t, child)
 		h.removeShare(t, parent.Id)
 
 		h.assertCannotRead(t, userAGrantee(), childPath)
@@ -331,7 +346,7 @@ func TestShareExpiration(t *testing.T) {
 
 		h.createShare(t, parentPath, userAGrantee(), permissions.NewViewerRole().CS3ResourcePermissions(), false)
 		child := h.createShare(t, childPath, userAGrantee(), permissions.NewEditorRole().CS3ResourcePermissions(), false)
-		h.updateExpiration(t, child.Id, past)
+		h.expire(t, child)
 		h.removeShare(t, child.Id)
 
 		h.assertCanRead(t, userAGrantee(), childPath)
@@ -445,6 +460,19 @@ func (h *shareHierarchyGatewayHarness) updateExpiration(t *testing.T, id *collab
 	require.NoError(t, err)
 	require.NotNil(t, res.Status)
 	return res
+}
+
+// expire does what the expired share job does: the gateway refuses a past expiration.
+func (h *shareHierarchyGatewayHarness) expire(t *testing.T, share *collaboration.Share) {
+	t.Helper()
+	h.shares.mu.Lock()
+	h.shares.shares[share.Id.OpaqueId].Expiration = &types.Timestamp{Seconds: uint64(time.Now().Add(-time.Hour).Unix())}
+	stored := proto.Clone(h.shares.shares[share.Id.OpaqueId]).(*collaboration.Share)
+	h.shares.mu.Unlock()
+
+	st, err := h.svc.revokeGrant(context.Background(), h.shares, stored)
+	require.NoError(t, err)
+	require.Equal(t, rpc.Code_CODE_OK, st.Code, st.Message)
 }
 
 func (h *shareHierarchyGatewayHarness) removeShare(t *testing.T, id *collaboration.ShareId) {
