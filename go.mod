@@ -8,7 +8,7 @@ require (
 	github.com/alitto/pond/v2 v2.7.3
 	github.com/beevik/etree v1.8.1
 	github.com/bluele/gcache v0.0.2
-	github.com/ceph/go-ceph v0.42.1
+	github.com/ceph/go-ceph v0.43.0
 	github.com/cern-eos/go-eosgrpc v0.0.0-20251208134355-97fba509448d
 	github.com/cheggaaa/pb v1.0.29
 	github.com/coreos/go-oidc/v3 v3.22.0
