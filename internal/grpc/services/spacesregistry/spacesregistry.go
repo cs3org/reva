@@ -342,7 +342,7 @@ func (s *service) decorateProject(ctx context.Context, proj *provider.StorageSpa
 			Ref: &provider.Reference{
 				Path: proj.RootInfo.Path,
 			},
-			FieldMask: &fieldmaskpb.FieldMask{Paths: []string{"mtime"}},
+			FieldMask: &fieldmaskpb.FieldMask{Paths: []string{"mtime", "etag"}},
 		})
 		if err != nil || statRes.Status == nil || statRes.Status.Code != rpcv1beta1.Code_CODE_OK {
 			return fmt.Errorf("failed to stat path %s for project %s", proj.RootInfo.Path, proj.Name)
@@ -353,6 +353,9 @@ func (s *service) decorateProject(ctx context.Context, proj *provider.StorageSpa
 
 	proj.Mtime = resourceInfo.Mtime
 	proj.Root = resourceInfo.Id
+	// the graph drive root needs id and eTag, expose them via RootInfo
+	proj.RootInfo.Id = resourceInfo.Id
+	proj.RootInfo.Etag = resourceInfo.Etag
 	return nil
 }
 
@@ -400,8 +403,13 @@ func (s *service) userSpace(ctx context.Context, user *userpb.User) (*provider.S
 		Name:      user.Username,
 		SpaceType: spaces.SpaceTypeHome.AsString(),
 		RootInfo: &provider.ResourceInfo{
+			Id:            stat.Info.Id,
+			Name:          stat.Info.Name,
+			Type:          provider.ResourceType_RESOURCE_TYPE_CONTAINER,
 			PermissionSet: permissions.NewManagerRole().CS3ResourcePermissions(),
 			Path:          home,
+			Mtime:         stat.Info.Mtime,
+			Etag:          stat.Info.Etag,
 		},
 		Quota: &provider.Quota{
 			QuotaMaxBytes:  quota.TotalBytes,

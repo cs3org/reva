@@ -297,3 +297,60 @@ func TestListDrivesReportsUnavailableDrives(t *testing.T) {
 		}
 	}
 }
+
+func TestStorageSpaceToDriveRoot(t *testing.T) {
+	s := &svc{c: &config{
+		WebDavBase: "https://example.test/remote.php/dav/spaces",
+		WebBase:    "https://example.test/files/spaces",
+	}}
+	user := &userpb.User{
+		Id:          &userpb.UserId{OpaqueId: "einstein", Idp: "https://idp.example.test", Type: userpb.UserType_USER_TYPE_PRIMARY},
+		Username:    "einstein",
+		DisplayName: "Einstein",
+	}
+	const spaceID = "localfs$F5WG6Y3BNRTHG==="
+
+	for _, tc := range []struct {
+		name      string
+		spaceType string
+		path      string
+	}{
+		{name: "personal space", spaceType: "personal", path: "/home"},
+		{name: "project space", spaceType: "project", path: "/projects/einstein"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			space := &provider.StorageSpace{
+				Id:        &provider.StorageSpaceId{OpaqueId: spaceID},
+				Name:      "space",
+				SpaceType: tc.spaceType,
+				RootInfo: &provider.ResourceInfo{
+					Path:          tc.path,
+					Etag:          "8f3c2a",
+					Mtime:         &types.Timestamp{Seconds: 1700000000},
+					PermissionSet: &provider.ResourcePermissions{Stat: true, InitiateFileUpload: true, RemoveGrant: true},
+				},
+			}
+
+			d := s.cs3StorageSpaceToDrive(context.Background(), user, space)
+			if got := d.Root.GetId(); got != spaceID {
+				t.Errorf("root.id = %q, want %q", got, spaceID)
+			}
+			if got := d.Root.GetETag(); got != "8f3c2a" {
+				t.Errorf("root.eTag = %q, want %q", got, "8f3c2a")
+			}
+			if got := d.Root.GetLastModifiedDateTime().Unix(); got != 1700000000 {
+				t.Errorf("root.lastModifiedDateTime = %d, want 1700000000", got)
+			}
+			// the space DAV and web URLs are keyed by the space id, not the space path
+			if got, want := d.Root.GetWebDavUrl(), "https://example.test/remote.php/dav/spaces/"+spaceID; got != want {
+				t.Errorf("root.webDavUrl = %q, want %q", got, want)
+			}
+			if got, want := d.GetWebUrl(), "https://example.test/files/spaces/"+spaceID; got != want {
+				t.Errorf("webUrl = %q, want %q", got, want)
+			}
+			if tc.spaceType != "personal" && len(d.Root.GetPermissions()) == 0 {
+				t.Error("project space root has no permissions")
+			}
+		})
+	}
+}
