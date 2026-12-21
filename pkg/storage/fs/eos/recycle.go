@@ -51,7 +51,7 @@ func (fs *Eosfs) PurgeRecycleItem(ctx context.Context, basePath, key, relativePa
 	return fs.c.PurgeDeletedEntries(ctx, recycleid, sysAuth, []string{key})
 }
 
-func (fs *Eosfs) EmptyRecycle(ctx context.Context) error {
+func (fs *Eosfs) EmptyRecycle(ctx context.Context, basePath string) error {
 	return errtypes.NotSupported("eosfs: EmptyRecycle: operation not supported")
 }
 
