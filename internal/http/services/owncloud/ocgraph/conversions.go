@@ -27,6 +27,41 @@ import (
 	"github.com/cs3org/reva/v3/pkg/utils"
 )
 
+// lastModifiedByMetadataKey is the arbitrary-metadata key the storage layer
+// uses to record the acting user of the last write (localfs
+// recordLastModifiedBy). It is surfaced over DAV as oc:last-modified-by.
+const lastModifiedByMetadataKey = "last-modified-by"
+
+// lastModifiedByMetadataKeys are the arbitrary-metadata keys a Stat/List call
+// must request for the last editor to be returned in ResourceInfo.
+var lastModifiedByMetadataKeys = []string{
+	lastModifiedByMetadataKey,
+	lastModifiedByMetadataKey + "-id",
+	lastModifiedByMetadataKey + "-display-name",
+}
+
+// lastModifiedByFromMetadata builds the Graph identity of the last editor from
+// the storage metadata, or nil when the storage layer recorded no editor. The
+// identity id is the user's opaque id, matching the other Graph conversions;
+// records written before the opaque id was stored fall back to the username.
+func lastModifiedByFromMetadata(md *provider.ArbitraryMetadata) *libregraph.IdentitySet {
+	if md == nil || len(md.Metadata) == 0 {
+		return nil
+	}
+	userID := md.Metadata[lastModifiedByMetadataKey+"-id"]
+	if userID == "" {
+		userID = md.Metadata[lastModifiedByMetadataKey]
+	}
+	if userID == "" {
+		return nil
+	}
+	id := &libregraph.Identity{Id: libregraph.PtrString(userID)}
+	if dn := md.Metadata[lastModifiedByMetadataKey+"-display-name"]; dn != "" {
+		id.DisplayName = dn
+	}
+	return &libregraph.IdentitySet{User: id}
+}
+
 func (s *svc) shareToLibregraphPerm(ctx context.Context, share *GenericShare) (*libregraph.Permission, error) {
 	if share == nil {
 		return nil, errors.New("share is nil")

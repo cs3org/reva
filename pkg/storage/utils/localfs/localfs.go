@@ -162,6 +162,51 @@ func getUser(ctx context.Context) (*userpb.User, error) {
 	return u, nil
 }
 
+// mdKeyLastModifiedBy is the arbitrary-metadata key that records who last wrote
+// a resource. It is surfaced over DAV as oc:last-modified-by so a client can
+// tell the acting user of the last write without an activity store.
+const mdKeyLastModifiedBy = "last-modified-by"
+
+// recordLastModifiedBy stores the acting user in the metadata DB for the
+// wrapped path np. Best effort: a request without a user in the context (an
+// internal job, say) simply records no author, and a write must never fail
+// because authorship could not be recorded.
+func (fs *localfs) recordLastModifiedBy(ctx context.Context, np string) {
+	u, err := getUser(ctx)
+	if err != nil || u == nil || u.Id == nil {
+		return
+	}
+
+	// The Graph drive root reports the last editor of the space, so a write to
+	// any resource also stamps the storage root. Without this the space root has
+	// no author: it is never written to directly.
+	paths := []string{np}
+	if root := fs.wrap(ctx, "/"); root != np {
+		paths = append(paths, root)
+	}
+
+	for _, p := range paths {
+		fs.setMetadataOrClear(ctx, p, mdKeyLastModifiedBy, u.Username)
+		fs.setMetadataOrClear(ctx, p, mdKeyLastModifiedBy+"-id", u.Id.OpaqueId)
+		fs.setMetadataOrClear(ctx, p, mdKeyLastModifiedBy+"-display-name", u.DisplayName)
+	}
+}
+
+// setMetadataOrClear writes value under key, or removes the key when value is
+// empty: a stale value left by a previous writer would otherwise be paired with
+// the new one (the old display name next to the new user, say).
+func (fs *localfs) setMetadataOrClear(ctx context.Context, resource, key, value string) {
+	var err error
+	if value == "" {
+		err = fs.removeFromMetadataDB(ctx, resource, key)
+	} else {
+		err = fs.addToMetadataDB(ctx, resource, key, value)
+	}
+	if err != nil {
+		appctx.GetLogger(ctx).Warn().Err(err).Str("path", resource).Str("key", key).Msg("localfs: could not record last-modified-by")
+	}
+}
+
 // getVirtualHome returns the virtual home path for the current user when
 // VirtualHomeTemplate is configured (e.g., "/home/einstein").
 func (fs *localfs) getVirtualHome(ctx context.Context) (string, error) {
@@ -905,6 +950,8 @@ func (fs *localfs) CreateDir(ctx context.Context, ref *provider.Reference) error
 		return errors.Wrap(err, "localfs: error creating dir "+fn)
 	}
 
+	fs.recordLastModifiedBy(ctx, fn)
+
 	return fs.propagate(ctx, path.Dir(fn))
 }
 
@@ -942,6 +989,8 @@ func (fs *localfs) TouchFile(ctx context.Context, ref *provider.Reference) error
 		return errors.Wrap(err, "localfs: error creating file")
 	}
 	defer file.Close()
+
+	fs.recordLastModifiedBy(ctx, fp)
 
 	return fs.propagate(ctx, path.Dir(fp))
 }
@@ -1012,6 +1061,8 @@ func (fs *localfs) Move(ctx context.Context, oldRef, newRef *provider.Reference)
 	if err := fs.copyMD(oldName, newName); err != nil {
 		return errors.Wrap(err, "localfs: error copying metadata")
 	}
+
+	fs.recordLastModifiedBy(ctx, newName)
 
 	if err := fs.propagate(ctx, newName); err != nil {
 		return err

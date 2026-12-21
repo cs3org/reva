@@ -387,3 +387,57 @@ func TestPropfindDepthInfinityIsRefused(t *testing.T) {
 		})
 	}
 }
+
+// The storage layer records the acting user of the last write; DAV surfaces it
+// as oc:last-modified-by.
+func TestMdToPropResponseLastModifiedBy(t *testing.T) {
+	s := &svc{c: &Config{}}
+	ctx := appctx.ContextSetUser(context.Background(), &userv1beta1.User{
+		Id:       &userv1beta1.UserId{OpaqueId: "einstein", Idp: "cern.ch"},
+		Username: "einstein",
+	})
+	parent := &provider.ResourceInfo{
+		Path: "/home",
+		Type: provider.ResourceType_RESOURCE_TYPE_CONTAINER,
+	}
+	newMd := func(author string) *provider.ResourceInfo {
+		md := &provider.ResourceInfo{
+			Path:          "/home/doc.odt",
+			Type:          provider.ResourceType_RESOURCE_TYPE_FILE,
+			PermissionSet: &provider.ResourcePermissions{Stat: true, InitiateFileDownload: true},
+		}
+		if author != "" {
+			md.ArbitraryMetadata = &provider.ArbitraryMetadata{Metadata: map[string]string{"last-modified-by": author}}
+		}
+		return md
+	}
+	pf := &propfindXML{Prop: propfindProps{{Space: _nsOwncloud, Local: "last-modified-by"}}}
+
+	t.Run("recorded author", func(t *testing.T) {
+		res, err := s.mdToPropResponse(ctx, pf, newMd("marie"), parent, "", "/remote.php/dav/files/einstein", nil, nil)
+		if err != nil {
+			t.Fatalf("mdToPropResponse failed: %v", err)
+		}
+		status, value := findProp(t, res, "oc:last-modified-by")
+		if status != "HTTP/1.1 200 OK" {
+			t.Errorf("expected the property in the 200 propstat, got %q", status)
+		}
+		if value != "marie" {
+			t.Errorf("last-modified-by = %q, want %q", value, "marie")
+		}
+	})
+
+	t.Run("no recorded author", func(t *testing.T) {
+		res, err := s.mdToPropResponse(ctx, pf, newMd(""), parent, "", "/remote.php/dav/files/einstein", nil, nil)
+		if err != nil {
+			t.Fatalf("mdToPropResponse failed: %v", err)
+		}
+		status, value := findProp(t, res, "oc:last-modified-by")
+		if !strings.Contains(status, "404") {
+			t.Errorf("expected the property in the 404 propstat, got %q", status)
+		}
+		if value != "" {
+			t.Errorf("last-modified-by = %q, want empty", value)
+		}
+	})
+}
