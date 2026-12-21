@@ -27,10 +27,12 @@ import (
 type ProjectStatus string
 
 const (
-	ProjectStatusCreating  ProjectStatus = "creating"
-	ProjectStatusActive    ProjectStatus = "active"
-	ProjectStatusArchiving ProjectStatus = "archiving"
-	ProjectStatusArchived  ProjectStatus = "archived"
+	ProjectStatusCreating   ProjectStatus = "creating"
+	ProjectStatusActive     ProjectStatus = "active"
+	ProjectStatusBlocked    ProjectStatus = "blocked"
+	ProjectStatusPreArchive ProjectStatus = "prearchive"
+	ProjectStatusArchiving  ProjectStatus = "archiving"
+	ProjectStatusArchived   ProjectStatus = "archived"
 )
 
 func (ps ProjectStatus) AsString() string { return string(ps) }
