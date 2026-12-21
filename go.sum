@@ -852,8 +852,8 @@ github.com/cenkalti/backoff/v7 v7.0.3/go.mod h1:qcKBGwsu4hpxHtQ8tWYsQ+ifzx2+sS+X
 github.com/census-instrumentation/opencensus-proto v0.2.1/go.mod h1:f6KPmirojxKA12rnyqOA5BBL4O983OfeGPqjHWSTneU=
 github.com/census-instrumentation/opencensus-proto v0.3.0/go.mod h1:f6KPmirojxKA12rnyqOA5BBL4O983OfeGPqjHWSTneU=
 github.com/census-instrumentation/opencensus-proto v0.4.1/go.mod h1:4T9NM4+4Vw91VeyqjLS6ao50K5bOcLKN6Q42XnYaRYw=
-github.com/ceph/go-ceph v0.42.1 h1:qiMqi2KG2DjwfSU0tm5oLlKNRvl1LACK1tNiYfzX+ps=
-github.com/ceph/go-ceph v0.42.1/go.mod h1:xe6n9CPg/RXsSMgvKV/GYrY1US0y0hRWPKusU5VON/4=
+github.com/ceph/go-ceph v0.43.0 h1:hFLGaFoTow2+C1mVzH3xQrJuETXMY3Rnn9S49WvR54Q=
+github.com/ceph/go-ceph v0.43.0/go.mod h1:4udCn1gi/M/Y7+i14a7SjxPShBQ2d8w5O1kpWYDbwuQ=
 github.com/cern-eos/go-eosgrpc v0.0.0-20251208134355-97fba509448d h1:E9QgcvYn5MKMt1f+3xGGAun8dZQTf3InpocQTceVjA8=
 github.com/cern-eos/go-eosgrpc v0.0.0-20251208134355-97fba509448d/go.mod h1:ZiIzbg4sDO2MwYlspcnauUR2dfwZHUzxker+HP9k+20=
 github.com/cespare/xxhash v1.1.0 h1:a6HrQnmkObjyL+Gs60czilIUGqrzKutQD6XZog3p+ko=
