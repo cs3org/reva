@@ -144,7 +144,7 @@ func storeWebDAVAccessMethod(tx *gorm.DB, shareID uint, o *ocm.AccessMethod_Webd
 	accessMethod := &model.OcmShareProtocol{
 		OcmShareID:   uint(shareID),
 		Type:         model.WebDAVProtocol,
-		Permissions:  webdavPermissionsToModel(o.WebdavOptions.Permissions),
+		Permissions:  outgoingWebDAVMask(o.WebdavOptions.Permissions),
 		AccessTypes:  accessTypesToInt(o.WebdavOptions.AccessTypes),
 		Requirements: stringsToJSON(o.WebdavOptions.Requirements),
 	}
@@ -667,7 +667,7 @@ func (m *mgr) queriesUpdatesOnShare(ctx context.Context, id *ocm.ShareId, f ...*
 				accessMethodUpdates = append(accessMethodUpdates, func(tx *gorm.DB) error {
 					return tx.Model(&model.OcmShareProtocol{}).
 						Where("ocm_share_id = ? AND type = ?", id.OpaqueId, model.WebDAVProtocol).
-						Update("permissions", webdavPermissionsToModel(t.WebdavOptions.Permissions)).Error
+						Update("permissions", outgoingWebDAVMask(t.WebdavOptions.Permissions)).Error
 				})
 			case *ocm.AccessMethod_WebappOptions:
 				accessMethodUpdates = append(accessMethodUpdates, func(tx *gorm.DB) error {
@@ -724,6 +724,11 @@ func (m *mgr) updateShareByID(ctx context.Context, user *userpb.User, id *ocm.Sh
 		}
 		if err := validateImmutableFields(before, f...); err != nil {
 			return err
+		}
+		for _, field := range f {
+			if err := share.CheckWebDAVPermissions(convertToCS3SharedResourceType(row.ItemType), field.GetAccessMethods().GetWebdavOptions().GetPermissions()); err != nil {
+				return err
+			}
 		}
 		if err := tx.Model(&row).Updates(updates).Error; err != nil {
 			return err

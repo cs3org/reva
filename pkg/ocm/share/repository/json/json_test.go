@@ -341,3 +341,28 @@ func TestUpdateShareRejectsNewRequirementsOnLegacyShare(t *testing.T) {
 		t.Fatal("expected error when adding requirements to a legacy share")
 	}
 }
+
+// OCS and Graph always send the rights of both methods.
+func TestUpdateShareNeverAddsMethod(t *testing.T) {
+	mgr, cleanup := setup(t)
+	defer cleanup()
+	editor := permissions.NewEditorRole().CS3ResourcePermissions()
+	for i, only := range legacyMethods() {
+		s := testShare(genID(), []*ocm.AccessMethod{only})
+		s.ResourceId.OpaqueId = s.Token
+		if _, err := mgr.StoreShare(t.Context(), s); err != nil {
+			t.Fatal(err)
+		}
+		var fields []*ocm.UpdateOCMShareRequest_UpdateField
+		for _, m := range []*ocm.AccessMethod{share.NewWebDavAccessMethod(editor, nil, nil), share.NewWebappAccessMethod(editor, nil)} {
+			fields = append(fields, &ocm.UpdateOCMShareRequest_UpdateField{Field: &ocm.UpdateOCMShareRequest_UpdateField_AccessMethods{AccessMethods: m}})
+		}
+		got, err := mgr.UpdateShare(t.Context(), testUser(), &ocm.ShareReference{Spec: &ocm.ShareReference_Id{Id: s.Id}}, fields...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if m := got.After.AccessMethods; len(m) != 1 || (m[0].GetWebdavOptions() != nil) != (i == 0) {
+			t.Errorf("got methods %v", m)
+		}
+	}
+}

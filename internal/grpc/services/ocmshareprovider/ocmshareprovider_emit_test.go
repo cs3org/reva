@@ -102,7 +102,7 @@ func forEachRepo(t *testing.T, fn func(t *testing.T, s *service, sent *recording
 	}
 }
 
-func storeOutgoing(t *testing.T, s *service, ctx context.Context) *ocm.Share {
+func storeOutgoing(t *testing.T, s *service, ctx context.Context, resourceType ocm.SharedResourceType) *ocm.Share {
 	t.Helper()
 	id, err := s.repo.GenerateID(ctx)
 	if err != nil {
@@ -110,11 +110,11 @@ func storeOutgoing(t *testing.T, s *service, ctx context.Context) *ocm.Share {
 	}
 	stored, err := s.repo.StoreShare(ctx, &ocm.Share{
 		Id: id, Name: "notes", Token: "token-" + id.OpaqueId, Owner: einstein.Id, Creator: einstein.Id,
-		ResourceId: &providerpb.ResourceId{StorageId: "eos", OpaqueId: "7"},
+		ResourceId: &providerpb.ResourceId{StorageId: "eos", OpaqueId: id.OpaqueId},
 		Grantee:    &providerpb.Grantee{Type: providerpb.GranteeType_GRANTEE_TYPE_USER, Id: &providerpb.Grantee_UserId{UserId: marie}},
 		ShareType:  ocm.ShareType_SHARE_TYPE_USER, Ctime: &typespb.Timestamp{Seconds: 1}, Mtime: &typespb.Timestamp{Seconds: 1},
 		AccessMethods:      []*ocm.AccessMethod{share.NewWebDavAccessMethod(viewerPerm(), nil, nil), webappMethod()},
-		SharedResourceType: ocm.SharedResourceType_SHARE_RESOURCE_TYPE_CONTAINER,
+		SharedResourceType: resourceType,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -145,7 +145,7 @@ func TestOutgoingShareNotifications(t *testing.T) {
 	editor := permissions.NewEditorRole().CS3ResourcePermissions()
 	expiration := &ocm.UpdateOCMShareRequest_UpdateField{Field: &ocm.UpdateOCMShareRequest_UpdateField_Expiration{Expiration: &typespb.Timestamp{Seconds: 4102444800}}}
 	forEachRepo(t, func(t *testing.T, s *service, sent *recordingNotifier, ctx context.Context) {
-		stored := storeOutgoing(t, s, ctx)
+		stored := storeOutgoing(t, s, ctx, ocm.SharedResourceType_SHARE_RESOURCE_TYPE_CONTAINER)
 		id := stored.Id.OpaqueId
 		update := func(step string, field *ocm.UpdateOCMShareRequest_UpdateField, want ...string) {
 			t.Helper()
@@ -239,7 +239,7 @@ func TestReceivedShareNotifications(t *testing.T) {
 func TestStaleRightsNotificationIsDropped(t *testing.T) {
 	editor := permissions.NewEditorRole().CS3ResourcePermissions()
 	forEachRepo(t, func(t *testing.T, s *service, sent *recordingNotifier, ctx context.Context) {
-		stored := storeOutgoing(t, s, ctx)
+		stored := storeOutgoing(t, s, ctx, ocm.SharedResourceType_SHARE_RESOURCE_TYPE_CONTAINER)
 		for _, p := range []*providerpb.ResourcePermissions{editor, viewerPerm()} {
 			if _, err := s.UpdateOCMShare(ctx, &ocm.UpdateOCMShareRequest{Ref: byID(stored.Id), Field: []*ocm.UpdateOCMShareRequest_UpdateField{rights(p)}}); err != nil {
 				t.Fatal(err)

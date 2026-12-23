@@ -412,6 +412,12 @@ func (m *mgr) UpdateShare(ctx context.Context, user *userpb.User, ref *ocm.Share
 	before := cloneShare(s).AccessMethods
 
 	for _, field := range f {
+		if err := share.CheckWebDAVPermissions(s.SharedResourceType, field.GetAccessMethods().GetWebdavOptions().GetPermissions()); err != nil {
+			return nil, err
+		}
+	}
+
+	for _, field := range f {
 		switch u := field.Field.(type) {
 		case *ocm.UpdateOCMShareRequest_UpdateField_Expiration:
 			s.Expiration = u.Expiration
@@ -439,6 +445,8 @@ func (m *mgr) UpdateShare(ctx context.Context, user *userpb.User, ref *ocm.Share
 	}, nil
 }
 
+// mergeAccessMethod changes a method that the share has. Like the SQL store, it
+// never adds one.
 func mergeAccessMethod(s *ocm.Share, incoming *ocm.AccessMethod) error {
 	switch inc := incoming.Term.(type) {
 	case *ocm.AccessMethod_WebdavOptions:
@@ -454,7 +462,6 @@ func mergeAccessMethod(s *ocm.Share, incoming *ocm.AccessMethod) error {
 				return nil
 			}
 		}
-		s.AccessMethods = append(s.AccessMethods, incoming)
 	case *ocm.AccessMethod_WebappOptions:
 		for _, am := range s.AccessMethods {
 			if existing, ok := am.Term.(*ocm.AccessMethod_WebappOptions); ok {
@@ -465,7 +472,6 @@ func mergeAccessMethod(s *ocm.Share, incoming *ocm.AccessMethod) error {
 				return nil
 			}
 		}
-		s.AccessMethods = append(s.AccessMethods, incoming)
 	}
 	return nil
 }

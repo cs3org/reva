@@ -317,3 +317,28 @@ func TestActiveWebDAVPermissionEffects(t *testing.T) {
 		})
 	}
 }
+
+func TestOutgoingRoleMasksStayIdentical(t *testing.T) {
+	const old = model.OcmPermissionRead | model.OcmPermissionWrite | model.OcmPermissionCreate | model.OcmPermissionDelete
+	for _, tc := range []struct {
+		role *permissions.Role
+		mask model.OcmPermissions
+		back *permissions.Role
+	}{
+		{permissions.NewViewerRole(), model.OcmPermissionRead, permissions.NewViewerRole()},
+		{permissions.NewEditorRole(), old, permissions.NewEditorRole()},
+		{permissions.NewManagerRole(), old, permissions.NewEditorRole()},
+		{permissions.NewUploaderRole(), model.OcmPermissionCreate, permissions.NewUploaderRole()},
+		{permissions.NewFileEditorRole(), model.OcmPermissionFileEditor, permissions.NewFileEditorRole()},
+		{permissions.NewDeniedRole(), 0, permissions.NewDeniedRole()},
+	} {
+		got := outgoingWebDAVMask(tc.role.CS3ResourcePermissions())
+		if got != tc.mask {
+			t.Errorf("%s is stored as %d, want %d", tc.role.Name, got, tc.mask)
+		}
+		method := convertToCS3AccessMethod(&model.OcmShareProtocol{Type: model.WebDAVProtocol, Permissions: got})
+		if p := method.GetWebdavOptions().GetPermissions(); !proto.Equal(p, tc.back.CS3ResourcePermissions()) {
+			t.Errorf("%s comes back as %v", tc.role.Name, p)
+		}
+	}
+}

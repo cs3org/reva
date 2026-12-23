@@ -82,7 +82,7 @@ func warnUnreadable(ctx context.Context, providerID string, err error) {
 
 // wirePermissions returns nil if the share has no WebDAV rights to name.
 func wirePermissions(sh *ocm.Share) []string {
-	return webdavPermissionNames(share.WebDAVPermissions(sh.GetAccessMethods()))
+	return share.WebDAVPermissionNames(share.WebDAVPermissions(sh.GetAccessMethods()))
 }
 
 // notifyReceivedState tells the sender of a share that the recipient accepted

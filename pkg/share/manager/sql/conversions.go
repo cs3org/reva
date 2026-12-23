@@ -198,7 +198,7 @@ func convertToCS3AccessMethod(m *model.OcmShareProtocol) *ocm.AccessMethod {
 	switch m.Type {
 	case model.WebDAVProtocol:
 		return share.NewWebDavAccessMethod(
-			webdavPermissionsFromModel(m.Permissions),
+			webdavPermissions(m.Permissions).Permissions,
 			accessTypesIntToArray(ocm.AccessType(m.AccessTypes)),
 			stringsFromJSON(m.Requirements),
 		)
@@ -288,6 +288,12 @@ func webdavMask(exact model.OcmPermissions, roles ...model.OcmPermissions) model
 		}
 	}
 	return exact
+}
+
+// outgoingWebDAVMask keeps the role masks, so that existing rows stay valid. An
+// outgoing share never passes on the right to share.
+func outgoingWebDAVMask(p *provider.ResourcePermissions) model.OcmPermissions {
+	return webdavMask(exactWebDAVMask(p, false), webdavPermissionsToModel(p))
 }
 
 // webdavPermissionsToModel keeps the legacy OCS encoding of webdav rows.

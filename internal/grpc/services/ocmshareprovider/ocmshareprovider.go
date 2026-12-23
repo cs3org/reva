@@ -217,22 +217,17 @@ func (s *service) webdavURL(share *ocm.Share) string {
 	return p
 }
 
-// webdavPermissionNames returns the OCM names of p, for a new share and for the
-// notification that its rights changed.
-func webdavPermissionNames(p *providerpb.ResourcePermissions) []string {
-	var names []string
-	if p.GetInitiateFileDownload() {
-		names = append(names, "read")
-	}
-	if p.GetInitiateFileUpload() {
-		names = append(names, "write")
-	}
-	return names
-}
-
 func (s *service) getWebdavProtocol(share *ocm.Share, m *ocm.AccessMethod_WebdavOptions) *ocmd.WebDAV {
+	// A new share only has read and write, other servers refuse the finer names there.
+	var perms []string
+	if m.WebdavOptions.GetPermissions().GetInitiateFileDownload() {
+		perms = append(perms, "read")
+	}
+	if m.WebdavOptions.GetPermissions().GetInitiateFileUpload() {
+		perms = append(perms, "write")
+	}
 	return &ocmd.WebDAV{
-		Permissions:  webdavPermissionNames(m.WebdavOptions.GetPermissions()),
+		Permissions:  perms,
 		Requirements: m.WebdavOptions.Requirements,
 		URI:          s.webdavURL(share),
 		SharedSecret: share.Token,
@@ -412,6 +407,13 @@ func (s *service) CreateOCMShare(ctx context.Context, req *ocm.CreateOCMShareReq
 	}
 	ocmshare.AccessMethods = methods
 	ocmshare.SharedResourceType = ocmd.ParseResourceType(resType)
+	for _, m := range methods {
+		if err := share.CheckWebDAVPermissions(ocmshare.SharedResourceType, m.GetWebdavOptions().GetPermissions()); err != nil {
+			return &ocm.CreateOCMShareResponse{
+				Status: status.NewInvalidArg(ctx, invalidShareAccessMethodsText),
+			}, nil
+		}
+	}
 
 	// An empty normalized protocol list fails before NewShare.
 	protocols := s.getProtocols(ocmshare, apps)
