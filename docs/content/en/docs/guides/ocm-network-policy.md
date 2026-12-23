@@ -154,6 +154,9 @@ The entries follow the same rules as in `allowed_federation_cidrs`, but that
 list doesn't count here. Whoever sends an embedded share chooses the links, and
 the recipient can read the files. Only list networks where that is fine.
 
+A download that doesn't tell its length goes through a file of up to 1 GiB in
+the temp folder. If that folder is in memory, set `TMPDIR` to one on disk.
+
 ## Defaults and equivalence
 
 An empty or missing `allowed_federation_cidrs` is equivalent to the zero

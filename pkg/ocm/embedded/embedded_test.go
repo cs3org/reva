@@ -19,6 +19,7 @@
 package embedded
 
 import (
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -465,5 +466,41 @@ func TestDownloadsOnlyFromPublicAddresses(t *testing.T) {
 	}
 	if _, err := New(context.Background(), map[string]any{"embedded_transfer_allowed_cidrs": []string{"10.0.0.1/8"}}); err == nil {
 		t.Error("invalid embedded_transfer_allowed_cidrs accepted")
+	}
+}
+
+func TestFileLengths(t *testing.T) {
+	defer func(n int64) { maxUnknownLength = n }(maxUnknownLength)
+	maxUnknownLength = 10
+	src := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/gzip" {
+			w.Header().Set("Content-Encoding", "gzip")
+			gz := gzip.NewWriter(w)
+			defer gz.Close()
+			_, _ = io.WriteString(gz, "plain")
+			return
+		}
+		// Zenodo sends a file without its length to clients that take gzip.
+		if r.URL.Query().Has("chunked") || strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+			w.(http.Flusher).Flush()
+		}
+		_, _ = io.WriteString(w, r.URL.Path[1:])
+	}))
+	defer src.Close()
+	for _, tc := range []struct {
+		url, want string
+		ok        bool
+	}{
+		{"/longer-than-the-limit", "longer-than-the-limit", true},
+		{"/", "", true},
+		{"/0123456789?chunked", "0123456789", true},
+		{"/?chunked", "", true},
+		{"/0123456789a?chunked", "", false},
+		{"/gzip", "plain", true},
+	} {
+		got, err := copyFiles(t, true, transferEntry{srcURL: src.URL + tc.url, name: "a", sizeHint: -1})
+		if body, stored := got["/home/bob/crate/a"]; (err == nil) != tc.ok || stored != tc.ok || body != tc.want {
+			t.Errorf("%s: got %q, %v", tc.url, body, err)
+		}
 	}
 }
