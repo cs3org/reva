@@ -70,3 +70,27 @@ func TestGetRoleTreatsWebappReadAsViewer(t *testing.T) {
 		t.Fatalf("GetRole() roleStr = %q, want %q", roleStr, "viewer")
 	}
 }
+
+func TestGetRoleRefusesUnusableMethods(t *testing.T) {
+	dav := ocmshare.NewWebDavAccessMethod(permissions.NewViewerRole().CS3ResourcePermissions(), nil, nil)
+	for name, m := range map[string]*ocm.AccessMethod{
+		"nil method":            nil,
+		"no term":               {},
+		"typed-nil webdav":      {Term: (*ocm.AccessMethod_WebdavOptions)(nil)},
+		"no webdav permissions": ocmshare.NewWebDavAccessMethod(nil, nil, nil),
+		"typed-nil webapp":      {Term: (*ocm.AccessMethod_WebappOptions)(nil)},
+		"no webapp permissions": ocmshare.NewWebappAccessMethod(nil, nil),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if ocmshare.ValidateAccessMethod(m) == nil {
+				t.Error("the method is accepted")
+			}
+			// The position of the malformed method must not change the answer.
+			for _, methods := range [][]*ocm.AccessMethod{{m, dav}, {dav, m}} {
+				if role, _ := ocmshare.GetRole(&ocm.Share{AccessMethods: methods}); role != authpb.Role_ROLE_INVALID {
+					t.Errorf("got role %v, want the invalid role", role)
+				}
+			}
+		})
+	}
+}

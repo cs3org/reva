@@ -132,6 +132,15 @@ func (m *manager) Authenticate(
 		return nil, nil, errtypes.InvalidCredentials("ocm share receiver does not match client_id")
 	}
 
+	if len(share.GetAccessMethods()) == 0 {
+		return nil, nil, errtypes.InvalidCredentials("ocm share has no access methods")
+	}
+	for _, m := range share.GetAccessMethods() {
+		if err := ocmshareutil.ValidateAccessMethod(m); err != nil {
+			return nil, nil, err
+		}
+	}
+
 	user, err := ocmshareutil.GrantPrincipal(share)
 	if err != nil {
 		return nil, nil, err

@@ -122,6 +122,20 @@ func TestAuthenticateResponseAndGranteeGuards(t *testing.T) {
 			wantShareHit: 1,
 		},
 		{
+			name:         "no access methods",
+			mutate:       func(s *ocm.Share) { s.AccessMethods = nil },
+			wantClass:    "credentials",
+			wantMessage:  "ocm share has no access methods",
+			wantShareHit: 1,
+		},
+		{
+			name:         "malformed second method",
+			mutate:       func(s *ocm.Share) { s.AccessMethods = append(s.AccessMethods, &ocm.AccessMethod{}) },
+			wantClass:    "credentials",
+			wantMessage:  "malformed ocm share access method",
+			wantShareHit: 1,
+		},
+		{
 			name:         "nil share",
 			nilShare:     true,
 			wantClass:    "credentials",

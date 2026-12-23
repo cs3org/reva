@@ -546,10 +546,12 @@ func TestAuthenticateRejectsMalformedAccessMethods(t *testing.T) {
 		s.AccessMethods = methods
 		return s
 	}
+	valid := validShare("share-abc").AccessMethods[0]
 	cases := []struct {
 		name  string
 		share *ocm.Share
 	}{
+		{"malformed second method", withMethods([]*ocm.AccessMethod{valid, {}})},
 		{"nil method entry", withMethods([]*ocm.AccessMethod{nil})},
 		{"method without term", withMethods([]*ocm.AccessMethod{{}})},
 		{"typed-nil webdav wrapper", withMethods([]*ocm.AccessMethod{{Term: (*ocm.AccessMethod_WebdavOptions)(nil)}})},
@@ -569,6 +571,14 @@ func TestAuthenticateRejectsMalformedAccessMethods(t *testing.T) {
 			assertInvalidCredentials(t, err, "malformed ocm share access method")
 		})
 	}
+}
+
+func TestAuthenticateRefusesShareWithoutMethods(t *testing.T) {
+	s := validShare("share-abc")
+	s.AccessMethods = nil
+	stampOK(s)
+	_, _, err := authenticate(context.Background(), "")
+	assertInvalidCredentials(t, err, "ocm share has no access methods")
 }
 
 func TestAuthenticateMustExchangeTokenShare(t *testing.T) {

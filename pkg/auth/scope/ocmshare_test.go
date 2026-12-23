@@ -412,6 +412,8 @@ func TestVerifyScopeHTTPDAVPaths(t *testing.T) {
 		{"double-slash injection", codeFlowScope, "/dav/ocm//file.txt", false},
 		{"app open is not reachable", codeFlowScope, "/app/open", false},
 		{"app new is not reachable", codeFlowScope, "/app/new", false},
+		{"archiver is not reachable", codeFlowScope, "/archiver", false},
+		{"thumbnails are not reachable", codeFlowScope, "/thumbnails", false},
 		{"data route stays reachable", codeFlowScope, "/data/some-token", true},
 	}
 	for _, tt := range tests {

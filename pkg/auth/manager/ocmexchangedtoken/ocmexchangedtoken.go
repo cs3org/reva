@@ -16,25 +16,39 @@
 // granted to it by virtue of its status as an Intergovernmental Organization
 // or submit itself to any jurisdiction.
 
-// Package ocmexchangedtoken validates exchanged JWTs for OCM DAV access.
-// It is fully stateless: no gateway call, no repository write.
-// The user and scopes are extracted from the JWT claims.
+// Package ocmexchangedtoken validates exchanged JWTs for OCM access.
+// The JWT names the user and one share. The rights come from the share as it is
+// now, which is read through the gateway on each request.
+//
+// The protected gateway must accept the exchanged credential for the share lookup.
+// During rollout, check that it accepts credentials issued before the upgrade.
 package ocmexchangedtoken
 
 import (
 	"context"
 	"fmt"
+	"maps"
+	"strings"
 
 	authpb "github.com/cs3org/go-cs3apis/cs3/auth/provider/v1beta1"
 	userpb "github.com/cs3org/go-cs3apis/cs3/identity/user/v1beta1"
+	rpc "github.com/cs3org/go-cs3apis/cs3/rpc/v1beta1"
+	ocm "github.com/cs3org/go-cs3apis/cs3/sharing/ocm/v1beta1"
+	types "github.com/cs3org/go-cs3apis/cs3/types/v1beta1"
+	"github.com/cs3org/reva/v3/pkg/appctx"
 	"github.com/cs3org/reva/v3/pkg/auth"
 	"github.com/cs3org/reva/v3/pkg/auth/manager/registry"
 	"github.com/cs3org/reva/v3/pkg/auth/scope"
 	"github.com/cs3org/reva/v3/pkg/errtypes"
+	ocmshare "github.com/cs3org/reva/v3/pkg/ocm/share"
+	"github.com/cs3org/reva/v3/pkg/service"
 	"github.com/cs3org/reva/v3/pkg/token"
 	tokenregistry "github.com/cs3org/reva/v3/pkg/token/manager/registry"
+	"github.com/cs3org/reva/v3/pkg/utils"
 	"github.com/cs3org/reva/v3/pkg/utils/cfg"
 	"github.com/pkg/errors"
+	"google.golang.org/grpc/metadata"
+	grpcstatus "google.golang.org/grpc/status"
 )
 
 func init() {
@@ -75,7 +89,9 @@ func (m *manager) Configure(ml map[string]any) error {
 	return nil
 }
 
-// Authenticate validates an exchanged JWT and returns the embedded user and scopes.
+// Authenticate validates an exchanged JWT and returns the embedded user, with
+// a scope made from the current share. The owner can change or remove a share
+// while the token is valid, thus each request reads the share again.
 // It does NOT call GetAcceptedUser -- the user is already in the JWT claims.
 func (m *manager) Authenticate(ctx context.Context, shareID, bearerToken string) (*userpb.User, map[string]*authpb.Scope, error) {
 	user, scopes, err := m.tokenmgr.DismantleToken(ctx, bearerToken)
@@ -84,31 +100,97 @@ func (m *manager) Authenticate(ctx context.Context, shareID, bearerToken string)
 	}
 
 	ocmShares, err := scope.GetOCMSharesFromScopes(scopes)
-	if err != nil || len(ocmShares) == 0 {
-		return nil, nil, errtypes.InvalidCredentials("no OCM share scope in exchanged token")
+	// The user has a single role, and a bare-root request (e.g. PROPFIND /dav/ocm/)
+	// names no share. Both are ambiguous with more than one share.
+	if err != nil || len(ocmShares) != 1 {
+		return nil, nil, errtypes.InvalidCredentials("exchanged token requires exactly one OCM share scope")
+	}
+	granted := ocmShares[0]
+	id := granted.GetId().GetOpaqueId()
+
+	// The new scope replaces the old one by key. Under another key the old role would stay.
+	if _, ok := scopes["ocmshare:"+id]; !ok || strings.TrimSpace(id) == "" {
+		return nil, nil, errtypes.InvalidCredentials("malformed OCM share scope in exchanged token")
+	}
+	if shareID != "" && shareID != id {
+		return nil, nil, errtypes.InvalidCredentials("scope mismatch for share " + shareID)
+	}
+	// An app launch opens the share that the user entry names.
+	if launch, ok := user.GetOpaque().GetMap()["ocm-share-id"]; ok && string(launch.GetValue()) != id {
+		return nil, nil, errtypes.InvalidCredentials("launch share does not match the OCM share scope")
 	}
 
-	if shareID != "" {
-		found := false
-		for _, s := range ocmShares {
-			if s.Id.GetOpaqueId() == shareID {
-				found = true
-				break
-			}
-		}
-		if !found {
-			return nil, nil, errtypes.InvalidCredentials("scope mismatch for share " + shareID)
-		}
-	} else {
-		// Bare-root request (e.g. PROPFIND /dav/ocm/): allow only when the
-		// token carries exactly one OCM share scope so downstream storage
-		// resolution is unambiguous.
-		if len(ocmShares) != 1 {
-			return nil, nil, errtypes.InvalidCredentials("empty shareID requires exactly one OCM share scope")
-		}
+	current, err := currentShare(ctx, bearerToken, user, scopes, granted)
+	if err != nil {
+		appctx.GetLogger(ctx).Info().Err(err).Str("ocmshare", id).Str("server", user.GetId().GetIdp()).Msg("ocm login with an exchanged token failed")
+		return nil, nil, err
+	}
+	return user, current, nil
+}
+
+// currentShare returns the scopes with the share as it is now, and sets its role on the user.
+func currentShare(ctx context.Context, bearerToken string, user *userpb.User, scopes map[string]*authpb.Scope, granted *ocm.Share) (map[string]*authpb.Scope, error) {
+	gw, err := service.Gateway(ctx)
+	if err != nil {
+		return nil, err
 	}
 
-	return user, scopes, nil
+	// Read the share as the token holder. The repository gives a share only to its parties.
+	md, _ := metadata.FromOutgoingContext(ctx)
+	md = md.Copy()
+	md.Set(appctx.TokenHeader, bearerToken)
+	ctx = metadata.NewOutgoingContext(appctx.ContextSetToken(ctx, bearerToken), md)
+
+	id := granted.GetId().GetOpaqueId()
+	res, err := gw.GetOCMShare(ctx, &ocm.GetOCMShareRequest{
+		Ref: &ocm.ShareReference{Spec: &ocm.ShareReference_Id{Id: granted.GetId()}},
+	})
+	switch {
+	case err != nil:
+		// The message can contain internal details, so only the code is kept.
+		return nil, errtypes.InternalError("reading ocm share " + id + ": " + grpcstatus.Code(err).String())
+	case res.GetStatus().GetCode() == rpc.Code_CODE_NOT_FOUND:
+		return nil, errtypes.InvalidCredentials("ocm share " + id + " no longer exists")
+	case res.GetStatus().GetCode() != rpc.Code_CODE_OK:
+		return nil, errtypes.InternalError("reading ocm share " + id + ": " + res.GetStatus().GetCode().String())
+	}
+	live := res.GetShare()
+	if live.GetId().GetOpaqueId() != id || !utils.ResourceIDEqual(live.GetResourceId(), granted.GetResourceId()) {
+		return nil, errtypes.InvalidCredentials("ocm share " + id + " no longer matches the token")
+	}
+	// The repository also gives the share to its owner and creator, and SQL compares
+	// them without the provider. Thus a successful read does not prove the grantee.
+	recipient, err := ocmshare.GrantPrincipal(live)
+	if err != nil {
+		return nil, err
+	}
+	if !utils.UserEqual(recipient.GetId(), user.GetId()) {
+		return nil, errtypes.InvalidCredentials("ocm share " + id + " is not granted to the token user")
+	}
+	if len(live.GetAccessMethods()) == 0 {
+		return nil, errtypes.InvalidCredentials("ocm share has no access methods")
+	}
+	for _, m := range live.GetAccessMethods() {
+		if err := ocmshare.ValidateAccessMethod(m); err != nil {
+			return nil, err
+		}
+	}
+	role, roleStr := ocmshare.GetRole(live)
+
+	current, err := scope.AddCodeFlowOCMShareScope(live, role, maps.Clone(scopes))
+	if err != nil {
+		return nil, err
+	}
+
+	// The storage drivers and WOPI read the role from the user.
+	if user.Opaque == nil {
+		user.Opaque = &types.Opaque{}
+	}
+	if user.Opaque.Map == nil {
+		user.Opaque.Map = map[string]*types.OpaqueEntry{}
+	}
+	user.Opaque.Map["ocm-share-role"] = &types.OpaqueEntry{Decoder: "plain", Value: []byte(roleStr)}
+	return current, nil
 }
 
 func getTokenManager(manager string, m map[string]map[string]any) (token.Manager, error) {
