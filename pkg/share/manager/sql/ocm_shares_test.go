@@ -1,10 +1,13 @@
 package sql
 
 import (
+	"bytes"
 	"context"
 	"log"
 	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,7 +20,9 @@ import (
 	"github.com/cs3org/reva/v3/pkg/permissions"
 
 	"github.com/cs3org/reva/v3/pkg/appctx"
+	invitesql "github.com/cs3org/reva/v3/pkg/ocm/invite/repository/sql"
 	"github.com/cs3org/reva/v3/pkg/ocm/share"
+	"github.com/rs/zerolog"
 	"google.golang.org/genproto/protobuf/field_mask"
 	"google.golang.org/protobuf/proto"
 )
@@ -252,6 +257,53 @@ func findWebDAVProtocol(protocols []*ocm.Protocol) *ocm.WebDAVProtocol {
 // ===========================
 //        Actual tests
 // ===========================
+
+func TestNewOCMShareManagerDoesNotLogThePassword(t *testing.T) {
+	var logs bytes.Buffer
+	logger := zerolog.New(&logs)
+	dbName := filepath.Join(t.TempDir(), "ocm.sqlite")
+	conf := map[string]any{"db_engine": "sqlite", "db_name": dbName, "db_password": "db-secret"}
+	if _, err := NewOCMShareManager(appctx.WithLogger(context.Background(), &logger), conf); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(logs.String(), dbName) || strings.Contains(logs.String(), "db-secret") {
+		t.Fatalf("logs %s", logs.String())
+	}
+}
+
+// The stores print failed queries to stdout.
+func TestFailedQueriesDoNotPrintSecrets(t *testing.T) {
+	out, err := os.Create(filepath.Join(t.TempDir(), "stdout"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func(old *os.File) { os.Stdout = old }(os.Stdout)
+	os.Stdout = out
+
+	conf := map[string]any{"db_engine": "sqlite", "db_name": filepath.Join(t.TempDir(), "ocm.sqlite")}
+	shares, err := NewOCMShareManager(t.Context(), conf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	invites, err := invitesql.New(t.Context(), conf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := &ocm.ShareReference{Spec: &ocm.ShareReference_Token{Token: "share-secret"}}
+	if _, err := shares.GetShare(getUserContext("123456"), nil, ref); err == nil {
+		t.Fatal("found a share")
+	}
+	if _, err := invites.GetToken(t.Context(), "invite-secret"); err == nil {
+		t.Fatal("found an invite")
+	}
+	logs, err := os.ReadFile(out.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(string(logs), "record not found") != 2 || strings.Contains(string(logs), "-secret") {
+		t.Fatalf("logs %s", logs)
+	}
+}
 
 func TestGetOCMShareById(t *testing.T) {
 	mgr, err, teardown := setupSuiteOcmShares(t)

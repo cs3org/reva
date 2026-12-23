@@ -145,11 +145,11 @@ func (h *embeddedHandler) ListEmbeddedShares(w http.ResponseWriter, r *http.Requ
 	for _, share := range ocm_shares.Shares {
 		drive, err := converter.OCMReceivedShareToDriveItem(ctx, share, roleConverter)
 		if err != nil {
-			log.Error().Err(err).Any("share", share).Msg("error parsing received share, ignoring")
+			log.Error().Err(err).Str("shareId", share.GetId().GetOpaqueId()).Msg("error parsing received share, ignoring")
 		} else {
 			shares = append(shares, drive)
 		}
-		log.Debug().Any("share", share).Msg("processing received ocm share")
+		log.Debug().Str("shareId", share.GetId().GetOpaqueId()).Msg("processing received ocm share")
 	}
 
 	if err := json.NewEncoder(w).Encode(map[string]any{

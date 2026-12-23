@@ -134,7 +134,7 @@ func (s *service) CreateTransfer(ctx context.Context, req *datatx.CreateTransfer
 		ShareID:       req.GetShareId().OpaqueId,
 		UserID:        userID,
 	}
-	log.Debug().Interface("transfer", transfer).Msg("CreateTransfer")
+	log.Debug().Str("txID", transfer.TxID).Str("shareID", transfer.ShareID).Interface("userID", userID).Msg("CreateTransfer")
 
 	if err := s.storageDriver.StoreTransfer(transfer); err != nil {
 		err = errors.Wrap(err, "datatx service: error NEW saving transfer share: "+datatx.Status_STATUS_INVALID.String())
