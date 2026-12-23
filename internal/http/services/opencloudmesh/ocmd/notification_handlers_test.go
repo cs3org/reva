@@ -59,11 +59,11 @@ func TestRegistryDispatchOutcomes(t *testing.T) {
 	}
 
 	req, err := r.Parse([]byte(`{"notificationType":"REQUEST_SHARE","senderDomain":"b.example.org","resourceType":"collection"}`))
-	if code, ok := NotificationErrorCodeOf(err); !ok || code != NotificationErrNotImplemented || req.Class != NotificationClassRequest {
-		t.Fatalf("request status %v", err)
+	if code, ok := NotificationErrorCodeOf(err); !ok || code != NotificationErrMissingField || req.Class != NotificationClassMalformed {
+		t.Fatalf("request without a collection status %v", err)
 	}
-	if out, err := r.Dispatch(ctx, req); out != DispatchNotImplemented || err != nil {
-		t.Fatalf("request %s %v", out, err)
+	if out, err := r.Dispatch(ctx, req); out != DispatchIgnored || err != nil {
+		t.Fatalf("request without a collection %s %v", out, err)
 	}
 }
 
@@ -105,5 +105,16 @@ func TestRegistryRegistrationRules(t *testing.T) {
 	n := mustParse(t, r, `{"notificationType":"SHARE_UNSHARED","senderDomain":"a.example.org","resourceType":"file","notification":{"file":{"providerId":"42"}}}`)
 	if out, err := r.Dispatch(context.Background(), n); out != DispatchHandled || err != nil || len(h.seen) != 0 || len(replacement.seen) != 1 {
 		t.Fatalf("initialization replacement %s %v: %v %v", out, err, h.seen, replacement.seen)
+	}
+}
+
+func TestRegistryValidRequestShareIsNotImplemented(t *testing.T) {
+	r := NewNotificationRegistry()
+	req, err := r.Parse([]byte(`{"notificationType":"REQUEST_SHARE","senderDomain":"b.example.org","resourceType":"collection","collectionId":"catalog-7","shareType":"user","notification":{"collection":{"owner":"owner@receiver.example.org","shareWith":"user@b.example.org","permissions":["read"]}}}`))
+	if code, ok := NotificationErrorCodeOf(err); !ok || code != NotificationErrNotImplemented || req.Class != NotificationClassRequest {
+		t.Fatalf("request status %v", err)
+	}
+	if out, err := r.Dispatch(context.Background(), req); out != DispatchNotImplemented || err != nil {
+		t.Fatalf("request %s %v", out, err)
 	}
 }
