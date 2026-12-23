@@ -212,6 +212,11 @@ func NewFileEditorRole() *Role {
 	}
 }
 
+// IsExactFileEditor matches the native File Editor permission set.
+func IsExactFileEditor(p *provider.ResourcePermissions) bool {
+	return grants.PermissionsEqual(p, NewFileEditorRole().CS3ResourcePermissions())
+}
+
 // NewUploaderRole creates an uploader role.
 func NewUploaderRole() *Role {
 	return &Role{
@@ -272,11 +277,14 @@ func RoleFromOCSPermissions(p OcsPermissions) *Role {
 		if p == PermissionRead {
 			return NewViewerRole()
 		}
+		if p == PermissionRead|PermissionWrite {
+			return NewFileEditorRole()
+		}
 	}
 	if p == PermissionCreate {
 		return NewUploaderRole()
 	}
-	return NewDeniedRole()
+	return NewUnknownRole()
 }
 
 // RoleFromResourcePermissions tries to map cs3 resource permissions to a role.
@@ -288,6 +296,9 @@ func RoleFromResourcePermissions(rp *provider.ResourcePermissions) *Role {
 	}
 	if rp == nil {
 		return r
+	}
+	if IsExactFileEditor(rp) {
+		return NewFileEditorRole()
 	}
 	if grants.PermissionsEqual(rp, &provider.ResourcePermissions{}) {
 		r.ocsPermissions = PermissionNone

@@ -838,7 +838,8 @@ func (s *svc) getLinkUpdates(ctx context.Context, link *linkv1beta1.PublicShare,
 	if permission.Link != nil && permission.Link.Type != nil {
 		isEditorLink = permission.Link.GetType() == libregraph.EDIT
 	} else if link.Permissions != nil {
-		isEditorLink = permissions.RoleFromResourcePermissions(link.Permissions.Permissions).Name == permissions.RoleEditor
+		role := permissions.RoleFromResourcePermissions(link.Permissions.Permissions).Name
+		isEditorLink = role == permissions.RoleEditor || role == permissions.RoleFileEditor
 	}
 
 	// Check for update of expiration

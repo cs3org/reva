@@ -82,6 +82,8 @@ func OCSFromCS3Permission(p *provider.ResourcePermissions) OcsPermissions {
 	switch {
 	case p.InitiateFileUpload && !p.InitiateFileDownload:
 		return 4
+	case p.InitiateFileUpload && !p.Delete:
+		return 3
 	case p.InitiateFileUpload:
 	 	return 15
 	case p.InitiateFileDownload:
