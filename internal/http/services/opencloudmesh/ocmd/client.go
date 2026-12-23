@@ -83,7 +83,8 @@ func decodeOCMJSON(body io.Reader, limit int64, dst any) error {
 
 // OCMClient is the client for an OCM provider.
 type OCMClient struct {
-	client *http.Client
+	client   *http.Client
+	metadata metadataCache
 }
 
 // NewClient returns a new trusted OCMClient that honors HTTP proxy environment variables.
@@ -163,6 +164,12 @@ func (c *OCMClient) Discover(ctx context.Context, endpoint string) (*wellknown.O
 }
 
 func (c *OCMClient) httpget(ctx context.Context, url string, limit int64) ([]byte, error) {
+	return c.metadata.get(ctx, url, metadataTTL, func(ctx context.Context) ([]byte, error) {
+		return c.fetch(ctx, url, limit)
+	})
+}
+
+func (c *OCMClient) fetch(ctx context.Context, url string, limit int64) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, errors.Wrap(err, "error creating OCM discovery request")

@@ -23,6 +23,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"time"
 
 	"github.com/cs3org/reva/v3/internal/http/services/wellknown"
 	"github.com/cs3org/reva/v3/pkg/ocm/httpsig"
@@ -32,12 +33,23 @@ import (
 // server that disco describes. endpoint is the public URL of this server.
 // If strict is true, an unsigned request is always rejected.
 func verifySignature(ctx context.Context, c *OCMClient, r *http.Request, body []byte, endpoint string, strict bool, disco *wellknown.OcmDiscoveryData) error {
-	err := httpsig.Verify(r, body, endpoint, func() ([]byte, error) {
-		if disco.JwksURI == "" {
-			return nil, errors.New("the remote OCM server publishes no jwksUri")
-		}
-		return c.httpget(ctx, disco.JwksURI, DefaultResponseLimit)
-	})
+	var keysErr error
+	verify := func(maxAge time.Duration) error {
+		return httpsig.Verify(r, body, endpoint, func() (keys []byte, err error) {
+			if disco.JwksURI == "" {
+				return nil, errors.New("the remote OCM server publishes no jwksUri")
+			}
+			keys, keysErr = c.metadata.get(ctx, disco.JwksURI, maxAge, func(ctx context.Context) ([]byte, error) {
+				return c.fetch(ctx, disco.JwksURI, DefaultResponseLimit)
+			})
+			return keys, keysErr
+		})
+	}
+	err := verify(metadataTTL)
+	if err != nil && keysErr == nil {
+		// The remote server may have a new key since we got its keys.
+		err = verify(metadataRefresh)
+	}
 	// A server that signs its requests must not be accepted without a signature,
 	// else an attacker can send unsigned requests in its name.
 	if errors.Is(err, httpsig.ErrUnsigned) && !strict && !slices.Contains(disco.Capabilities, "http-sig") {
