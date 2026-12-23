@@ -21,12 +21,18 @@ package embedded
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
+	"maps"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/cs3org/reva/v3/pkg/ocm/client"
 	"github.com/rs/zerolog"
 )
 
@@ -357,5 +363,107 @@ func TestProcessNoTransferableEntries(t *testing.T) {
 	}
 	if gotErr != nil {
 		t.Errorf("Process with no transferable entries: onComplete error = %v, want nil", gotErr)
+	}
+}
+
+// copyFiles copies the entries and returns what arrived. With local set, the
+// driver can also download from test servers. Its other rules stay.
+func copyFiles(t *testing.T, local bool, entries ...transferEntry) (map[string]string, error) {
+	t.Helper()
+	got := map[string]string{}
+	dav := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut {
+			body, _ := io.ReadAll(r.Body)
+			got[r.URL.Path] = string(body)
+			// Reva's WebDAV refuses an upload without a length.
+			if r.Header.Get("Content-Length") == "" {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+		}
+		if r.Method == http.MethodPut || r.Method == "MKCOL" {
+			w.WriteHeader(http.StatusCreated)
+		}
+	}))
+	defer dav.Close()
+	tr, err := New(context.Background(), map[string]any{"webdav_url": dav.URL, "embedded_transfer_retries": 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := tr.(*driver)
+	if local {
+		d.downloader = client.NewPublicOnlyHTTPClient(client.TransportConfig{AllowLoopback: true, Insecure: true})
+	}
+	return got, d.transferEntries(testLogger(), "token", "/home/bob/crate", entries, 10*time.Second)
+}
+
+func TestFilesStayInTheDestination(t *testing.T) {
+	src := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "x") }))
+	defer src.Close()
+	var entries []transferEntry
+	for _, name := range []string{"../thesis.tex", "a/../../b", "/c", "data/d.csv"} {
+		entries = append(entries, transferEntry{srcURL: src.URL, name: name, sizeHint: -1})
+	}
+	got, err := copyFiles(t, true, entries...)
+	want := []string{"/home/bob/crate/b", "/home/bob/crate/c", "/home/bob/crate/data/d.csv", "/home/bob/crate/thesis.tex"}
+	if paths := slices.Sorted(maps.Keys(got)); err != nil || !slices.Equal(paths, want) {
+		t.Errorf("got %v, %v, want %v", paths, err, want)
+	}
+}
+
+func TestDownloadsOnlyOverHTTPS(t *testing.T) {
+	plain := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		t.Errorf("%s was asked for over plain http", r.URL)
+	}))
+	defer plain.Close()
+	src := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/back-to-http" {
+			http.Redirect(w, r, plain.URL, http.StatusFound)
+			return
+		}
+		_, _ = io.WriteString(w, "x")
+	}))
+	defer src.Close()
+	httpLink := strings.Replace(src.URL, "https://", "http://", 1)
+	for link, ok := range map[string]bool{
+		httpLink:                   true,
+		httpLink + "/back-to-http": false,
+		plain.URL:                  false,
+	} {
+		got, err := copyFiles(t, true, transferEntry{srcURL: link, name: "a", sizeHint: -1})
+		if (err == nil) != ok || (got["/home/bob/crate/a"] == "x") != ok {
+			t.Errorf("%s: got %v, %v", link, got, err)
+		}
+	}
+}
+
+func TestDownloadsOnlyFromPublicAddresses(t *testing.T) {
+	tr, err := New(context.Background(), map[string]any{"embedded_transfer_allowed_cidrs": []string{"10.1.0.0/16"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := tr.(*driver).downloader
+
+	asked := false
+	internal := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { asked = true }))
+	defer internal.Close()
+	resp, err := d.Get(internal.URL)
+	if err == nil {
+		resp.Body.Close()
+	}
+	if !errors.Is(err, client.ErrPolicyViolation) || asked {
+		t.Errorf("internal address: %v, asked %v", err, asked)
+	}
+
+	for url, ok := range map[string]bool{"https://10.1.2.3/": true, "https://10.2.2.3/": false, "https://169.254.169.254/": false} {
+		if err := d.CheckRedirect(httptest.NewRequest(http.MethodGet, url, nil), nil); (err == nil) != ok {
+			t.Errorf("redirect to %s: %v", url, err)
+		}
+	}
+	if d.Timeout != 0 {
+		t.Errorf("the client stops every download after %s", d.Timeout)
+	}
+	if _, err := New(context.Background(), map[string]any{"embedded_transfer_allowed_cidrs": []string{"10.0.0.1/8"}}); err == nil {
+		t.Error("invalid embedded_transfer_allowed_cidrs accepted")
 	}
 }
