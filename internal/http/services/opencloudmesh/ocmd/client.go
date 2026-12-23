@@ -139,12 +139,12 @@ func (c *OCMClient) Discover(ctx context.Context, endpoint string) (*wellknown.O
 	remoteurl, _ := url.JoinPath(endpoint, "/.well-known/ocm")
 	body, err := c.httpget(ctx, remoteurl, DefaultResponseLimit)
 	if err != nil || len(body) == 0 {
-		log.Debug().Err(err).Any("remote", remoteurl).Str("response", string(body)).Msg("invalid or empty response, falling back to legacy discovery")
-		remoteurl, _ := url.JoinPath(endpoint, "/ocm-provider") // legacy discovery endpoint
+		log.Debug().Err(err).Str("remote", remoteurl).Str("response", truncateForLog(body)).Msg("invalid or empty response, falling back to legacy discovery")
+		remoteurl, _ = url.JoinPath(endpoint, "/ocm-provider") // legacy discovery endpoint
 		body, err = c.httpget(ctx, remoteurl, DefaultResponseLimit)
 		if err != nil || len(body) == 0 {
-			log.Warn().Err(err).Any("remote", remoteurl).Str("response", string(body)).Msg("invalid or empty response")
-			if stderrors.Is(err, ErrResponseTooLarge) || stderrors.Is(err, client.ErrPolicyViolation) {
+			log.Warn().Err(err).Str("remote", remoteurl).Str("response", truncateForLog(body)).Msg("invalid or empty response")
+			if err != nil {
 				return nil, err
 			}
 			return nil, errtypes.InternalError("Invalid response on OCM discovery")
@@ -154,7 +154,7 @@ func (c *OCMClient) Discover(ctx context.Context, endpoint string) (*wellknown.O
 	var disco wellknown.OcmDiscoveryData
 	err = json.Unmarshal(body, &disco)
 	if err != nil {
-		log.Warn().Err(err).Any("remote", remoteurl).Str("response", string(body)).Msg("malformed response")
+		log.Warn().Err(err).Str("remote", remoteurl).Str("response", truncateForLog(body)).Msg("malformed response")
 		return nil, errtypes.InternalError("Invalid payload on OCM discovery")
 	}
 
@@ -162,6 +162,17 @@ func (c *OCMClient) Discover(ctx context.Context, endpoint string) (*wellknown.O
 	return &disco, nil
 }
 
+// maxLoggedResponse limits how much of a peer's response is written to the log.
+const maxLoggedResponse = 4096
+
+func truncateForLog(body []byte) string {
+	if len(body) > maxLoggedResponse {
+		return string(body[:maxLoggedResponse]) + "... (truncated)"
+	}
+	return string(body)
+}
+
+// httpget returns the body also when the status is not 200, for the logs.
 func (c *OCMClient) httpget(ctx context.Context, url string, limit int64) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
@@ -174,19 +185,15 @@ func (c *OCMClient) httpget(ctx context.Context, url string, limit int64) ([]byt
 		return nil, errors.Wrap(err, "error doing OCM discovery request")
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		if _, err := readOCMBody(resp.Body, limit); err != nil {
-			return nil, err
-		}
-		return nil, errtypes.InternalError("Remote does not offer a valid OCM discovery endpoint")
-	}
-
 	body, err := readOCMBody(resp.Body, limit)
 	if err != nil {
 		if err == ErrResponseTooLarge {
 			return nil, err
 		}
 		return nil, errors.Wrap(err, "malformed remote OCM discovery")
+	}
+	if resp.StatusCode != http.StatusOK {
+		return body, errtypes.InternalError("Remote does not offer a valid OCM discovery endpoint: " + resp.Status)
 	}
 	return body, nil
 }
@@ -320,12 +327,6 @@ func (c *OCMClient) parseInviteAcceptedResponse(r *http.Response) (*RemoteUser, 
 		return nil, errors.Wrap(err, "error decoding response body")
 	}
 	return nil, errtypes.InternalError(string(body))
-}
-
-// NewNotification sends a notification to the remote end. Not implemented for now.
-// https://cs3org.github.io/OCM-API/docs.html?branch=develop&repo=OCM-API&user=cs3org#/paths/~1notifications/post
-func (c *OCMClient) NewNotification(ctx context.Context, endpoint string, r *InviteAcceptedRequest) (*RemoteUser, error) {
-	return nil, errtypes.NotSupported("not implemented")
 }
 
 // ExchangeToken performs an OAuth2 authorization_code exchange against the
