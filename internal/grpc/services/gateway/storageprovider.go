@@ -21,7 +21,6 @@ package gateway
 import (
 	"context"
 	"net/url"
-	"path"
 	"slices"
 	"strings"
 	"time"
@@ -725,28 +724,8 @@ func (s *svc) getPath(ctx context.Context, ref *provider.Reference, keys ...stri
 
 // /home/MyShares/.
 func (s *svc) isSharedFolder(ctx context.Context, p string) bool {
-	return s.split(ctx, p, 2)
-}
-
-// /home/MyShares/photos/.
-func (s *svc) isShareName(ctx context.Context, p string) bool {
-	return s.split(ctx, p, 3)
-}
-
-// /home/MyShares/photos/Ibiza/beach.png.
-func (s *svc) isShareChild(ctx context.Context, p string) bool {
-	return s.split(ctx, p, 4)
-}
-
-// always validate that the path contains the share folder
-// split cannot be called with i<2.
-func (s *svc) split(ctx context.Context, p string, i int) bool {
 	log := appctx.GetLogger(ctx)
-	if i < 2 {
-		panic("split called with i < 2")
-	}
-
-	parts := s.splitPath(ctx, p)
+	parts := strings.SplitN(strings.Trim(p, "/"), "/", 4)
 
 	// validate that we have always at least two elements
 	if len(parts) < 2 {
@@ -761,29 +740,7 @@ func (s *svc) split(ctx context.Context, p string, i int) bool {
 
 	log.Debug().Msgf("gateway: split: path:%+v parts:%+v shareFolder:%+v", p, parts, s.c.ShareFolder)
 
-	if len(parts) == i && parts[i-1] != "" {
-		return true
-	}
-
-	return false
-}
-
-// path must contain a share path with share children, if not it will panic.
-// should be called after checking isShareChild == true.
-func (s *svc) splitShare(ctx context.Context, p string) (string, string) {
-	parts := s.splitPath(ctx, p)
-	if len(parts) != 4 {
-		panic("gateway: path for splitShare does not contain 4 elements:" + p)
-	}
-
-	shareName := path.Join("/", parts[0], parts[1], parts[2])
-	shareChild := path.Join("/", parts[3])
-	return shareName, shareChild
-}
-
-func (s *svc) splitPath(_ context.Context, p string) []string {
-	p = strings.Trim(p, "/")
-	return strings.SplitN(p, "/", 4) // ["home", "MyShares", "photos", "Ibiza/beach.png"]
+	return len(parts) == 2 && parts[1] != ""
 }
 
 func (s *svc) CreateSymlink(ctx context.Context, req *provider.CreateSymlinkRequest) (*provider.CreateSymlinkResponse, error) {
