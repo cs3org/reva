@@ -59,7 +59,10 @@ func TestUserTypeLabel(t *testing.T) {
 	}
 }
 
-type exchangeRegistry struct{ authregistry.RegistryAPIClient }
+type exchangeRegistry struct {
+	authregistry.RegistryAPIClient
+	empty bool
+}
 
 // exchangePeer is the gateway that the token manager calls back.
 type exchangePeer struct {
@@ -68,7 +71,10 @@ type exchangePeer struct {
 	lookupErr error
 }
 
-func (exchangeRegistry) GetAuthProviders(context.Context, *authregistry.GetAuthProvidersRequest, ...grpc.CallOption) (*authregistry.GetAuthProvidersResponse, error) {
+func (r exchangeRegistry) GetAuthProviders(context.Context, *authregistry.GetAuthProvidersRequest, ...grpc.CallOption) (*authregistry.GetAuthProvidersResponse, error) {
+	if r.empty {
+		return &authregistry.GetAuthProvidersResponse{Status: &rpc.Status{Code: rpc.Code_CODE_NOT_FOUND}}, nil
+	}
 	return &authregistry.GetAuthProvidersResponse{
 		Status:    &rpc.Status{Code: rpc.Code_CODE_OK},
 		Providers: []*authregistry.ProviderInfo{{Address: "ocm-exchange-test"}},
@@ -161,6 +167,26 @@ func TestExchangedTokenStatus(t *testing.T) {
 			}
 			if strings.Contains(res.GetStatus().GetMessage(), "details") || strings.Contains(logs.String(), tkn) {
 				t.Errorf("details in the answer %q or the token in the log", res.GetStatus().GetMessage())
+			}
+		})
+	}
+
+	// Only a share without a webapp gives NOT_FOUND to the launch page.
+	for _, tc := range []struct {
+		name, client string
+		reg          exchangeRegistry
+		want         rpc.Code
+	}{
+		{"launch without a webapp", ocmshare.WebappClientID, exchangeRegistry{}, rpc.Code_CODE_NOT_FOUND},
+		{"launch without an auth provider", ocmshare.WebappClientID, exchangeRegistry{empty: true}, rpc.Code_CODE_UNAUTHENTICATED},
+		{"WebDAV without an auth provider", "share-one", exchangeRegistry{empty: true}, rpc.Code_CODE_NOT_FOUND},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stampAuthPeers(tc.reg, &exchangePeer{share: share})
+			s := &svc{c: &config{DisableHomeCreationOnLogin: true}, tokenmgr: signer}
+			res, err := s.Authenticate(t.Context(), &gateway.AuthenticateRequest{Type: "ocmexchangedtoken", ClientId: tc.client, ClientSecret: tkn})
+			if err != nil || res.GetStatus().GetCode() != tc.want {
+				t.Errorf("got %v (%v), want %v", res.GetStatus(), err, tc.want)
 			}
 		})
 	}

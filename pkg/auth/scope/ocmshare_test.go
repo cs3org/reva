@@ -20,12 +20,17 @@ package scope
 
 import (
 	"context"
+	"slices"
+	"strings"
 	"testing"
 
 	authpb "github.com/cs3org/go-cs3apis/cs3/auth/provider/v1beta1"
+	gateway "github.com/cs3org/go-cs3apis/cs3/gateway/v1beta1"
 	userpb "github.com/cs3org/go-cs3apis/cs3/identity/user/v1beta1"
 	ocmv1beta1 "github.com/cs3org/go-cs3apis/cs3/sharing/ocm/v1beta1"
 	provider "github.com/cs3org/go-cs3apis/cs3/storage/provider/v1beta1"
+	ocmshare "github.com/cs3org/reva/v3/pkg/ocm/share"
+	"github.com/cs3org/reva/v3/pkg/permissions"
 )
 
 func TestCheckStorageRefForOCMShareWithShareID(t *testing.T) {
@@ -349,6 +354,67 @@ func TestVerifyScopeGRPCRequests(t *testing.T) {
 			}
 			if ok != tt.allowed {
 				t.Errorf("VerifyScope = %v, want %v", ok, tt.allowed)
+			}
+		})
+	}
+}
+
+func TestOCMShareScopeRights(t *testing.T) {
+	dav := func(r *permissions.Role) *ocmv1beta1.AccessMethod {
+		return ocmshare.NewWebDavAccessMethod(r.CS3ResourcePermissions(), nil, nil)
+	}
+	// Read, create and update, which has no role.
+	createUpdate := permissions.NewFileEditorRole()
+	createUpdate.CS3ResourcePermissions().CreateContainer = true
+	appView := ocmshare.NewWebappAccessMethod(&provider.ResourcePermissions{GetPath: true, ListContainer: true, Stat: true}, nil)
+	appEditor := ocmshare.NewWebappAccessMethod(permissions.NewEditorRole().CS3ResourcePermissions(), nil)
+
+	share := &ocmv1beta1.Share{
+		Id:         &ocmv1beta1.ShareId{OpaqueId: "share-abc"},
+		ResourceId: &provider.ResourceId{StorageId: "stor", OpaqueId: "res-1"},
+	}
+	ref := &provider.Reference{ResourceId: share.ResourceId}
+	requests := map[string]any{
+		"stat":     &provider.StatRequest{Ref: ref},
+		"download": &provider.InitiateFileDownloadRequest{Ref: ref},
+		"upload":   &provider.InitiateFileUploadRequest{Ref: ref},
+		"metadata": &provider.SetArbitraryMetadataRequest{Ref: ref},
+		"lock":     &provider.SetLockRequest{Ref: ref},
+		"mkdir":    &provider.CreateContainerRequest{Ref: ref},
+		"touch":    &provider.TouchFileRequest{Ref: ref},
+		"delete":   &provider.DeleteRequest{Ref: ref},
+		"move":     &provider.MoveRequest{Source: ref, Destination: ref},
+		"open":     &gateway.OpenInAppRequest{Ref: ref},
+		"path":     "/dav/ocm/share-abc",
+	}
+	for _, tc := range []struct {
+		name    string
+		methods []*ocmv1beta1.AccessMethod
+		allowed string
+	}{
+		{"viewer", []*ocmv1beta1.AccessMethod{dav(permissions.NewViewerRole())}, "stat path download"},
+		{"file editor", []*ocmv1beta1.AccessMethod{dav(permissions.NewFileEditorRole())}, "stat path download upload metadata lock"},
+		{"read, create and update", []*ocmv1beta1.AccessMethod{dav(createUpdate)}, "stat path download upload metadata lock mkdir touch"},
+		{"editor", []*ocmv1beta1.AccessMethod{dav(permissions.NewEditorRole())}, "stat path download upload metadata lock mkdir touch delete move"},
+		{"uploader", []*ocmv1beta1.AccessMethod{dav(permissions.NewUploaderRole())}, "stat path upload metadata lock"},
+		// WOPI has to fetch the file, also for a view only app.
+		{"app view", []*ocmv1beta1.AccessMethod{appView}, "stat path download open"},
+		// A scope with both methods follows WebDAV, whatever comes first.
+		{"file editor and app editor", []*ocmv1beta1.AccessMethod{dav(permissions.NewFileEditorRole()), appEditor}, "stat path download upload metadata lock open"},
+		{"app editor and file editor", []*ocmv1beta1.AccessMethod{appEditor, dav(permissions.NewFileEditorRole())}, "stat path download upload metadata lock open"},
+		{"no method", nil, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			share.AccessMethods = tc.methods
+			scopes, err := AddCodeFlowOCMShareScope(share, authpb.Role_ROLE_EDITOR, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for name, req := range requests {
+				got, err := VerifyScope(context.Background(), scopes, req)
+				if want := slices.Contains(strings.Fields(tc.allowed), name); err != nil || got != want {
+					t.Errorf("%s: allowed %t (%v), want %t", name, got, err, want)
+				}
 			}
 		})
 	}

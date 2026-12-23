@@ -17,12 +17,12 @@
             "key": "token_manager",
             "type": "string",
             "default": "\"jwt\"",
-            "source": "pkg/auth/manager/ocmexchangedtoken/ocmexchangedtoken.go#L63"
+            "source": "pkg/auth/manager/ocmexchangedtoken/ocmexchangedtoken.go#L64"
           },
           {
             "key": "token_managers",
             "type": "map[string]map[string]any",
-            "source": "pkg/auth/manager/ocmexchangedtoken/ocmexchangedtoken.go#L64"
+            "source": "pkg/auth/manager/ocmexchangedtoken/ocmexchangedtoken.go#L65"
           }
         ]
       }
