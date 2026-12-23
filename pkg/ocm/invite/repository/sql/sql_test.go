@@ -368,3 +368,25 @@ func TestSQLMalformedStoredRemoteUsers(t *testing.T) {
 		t.Fatalf("reads changed raw row count: before=%d after=%d", rawCount, afterCount)
 	}
 }
+
+// Old data can have the same contact in two spellings, one of them deleted.
+func TestAddRemoteUserKeepsTheActiveSpelling(t *testing.T) {
+	repo := newSQLiteRepository(t)
+	if repo.(*mgr).db.Name() == "mysql" {
+		t.Skip("the unique index of MySQL ignores case, so it never holds both spellings")
+	}
+	ctx := context.Background()
+	initiator := newInitiatorID()
+	for _, idp := range []string{"Cloud.Example.org", "cloud.example.org"} {
+		row := &OcmRemoteUser{Initiator: conversions.FormatUserID(initiator), OpaqueUserID: "alice", Idp: idp}
+		if err := repo.(*mgr).db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := repo.DeleteRemoteUser(ctx, initiator, &userpb.UserId{OpaqueId: "alice", Idp: "Cloud.Example.org"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.AddRemoteUser(ctx, initiator, newRemoteUser("alice", "cloud.example.org")); err != invite.ErrUserAlreadyAccepted {
+		t.Fatalf("got %v, want ErrUserAlreadyAccepted", err)
+	}
+}

@@ -279,7 +279,7 @@ func (m *manager) AddRemoteUser(ctx context.Context, initiator *userpb.UserId, r
 			}
 			continue
 		}
-		if acceptedUser.Id.GetOpaqueId() == remoteUser.Id.OpaqueId && acceptedUser.Id.GetIdp() == remoteUser.Id.Idp {
+		if acceptedUser.Id.GetOpaqueId() == remoteUser.Id.OpaqueId && strings.EqualFold(acceptedUser.Id.GetIdp(), remoteUser.Id.Idp) {
 			return invite.ErrUserAlreadyAccepted
 		}
 	}
@@ -317,7 +317,7 @@ func (m *manager) GetRemoteUser(ctx context.Context, initiator *userpb.UserId, r
 			acceptedUser.Id.GetOpaqueId(),
 			acceptedUser.Id.GetIdp(),
 		)
-		if (acceptedUser.Id.GetOpaqueId() == remoteUserID.OpaqueId) && (remoteUserID.Idp == "" || acceptedUser.Id.GetIdp() == remoteUserID.Idp) {
+		if (acceptedUser.Id.GetOpaqueId() == remoteUserID.OpaqueId) && (remoteUserID.Idp == "" || strings.EqualFold(acceptedUser.Id.GetIdp(), remoteUserID.Idp)) {
 			return acceptedUser, nil
 		}
 	}
