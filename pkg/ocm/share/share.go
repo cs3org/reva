@@ -26,6 +26,7 @@ import (
 	provider "github.com/cs3org/go-cs3apis/cs3/storage/provider/v1beta1"
 	"github.com/cs3org/reva/v3/pkg/errtypes"
 	"google.golang.org/genproto/protobuf/field_mask"
+	"google.golang.org/protobuf/proto"
 )
 
 // Repository is the interface that manipulates the OCM shares repository.
@@ -42,11 +43,11 @@ type Repository interface {
 	// GetShare gets the information for a share by the given ref.
 	GetShare(ctx context.Context, user *userpb.User, ref *ocm.ShareReference) (*ocm.Share, error)
 
-	// DeleteShare deletes the share pointed by ref.
-	DeleteShare(ctx context.Context, user *userpb.User, ref *ocm.ShareReference) error
+	// DeleteShare deletes the share pointed by ref and returns what was removed.
+	DeleteShare(ctx context.Context, user *userpb.User, ref *ocm.ShareReference) ([]*ocm.Share, error)
 
 	// UpdateShare updates the mode of the given share.
-	UpdateShare(ctx context.Context, user *userpb.User, ref *ocm.ShareReference, f ...*ocm.UpdateOCMShareRequest_UpdateField) (*ocm.Share, error)
+	UpdateShare(ctx context.Context, user *userpb.User, ref *ocm.ShareReference, f ...*ocm.UpdateOCMShareRequest_UpdateField) (*ShareUpdate, error)
 
 	// ListShares returns the shares created by the user. If md is provided is not nil,
 	// it returns only shares attached to the given resource.
@@ -62,13 +63,42 @@ type Repository interface {
 	GetReceivedShare(ctx context.Context, user *userpb.User, ref *ocm.ShareReference) (*ocm.ReceivedShare, error)
 
 	// UpdateReceivedShare updates the received share with share state.
-	UpdateReceivedShare(ctx context.Context, user *userpb.User, share *ocm.ReceivedShare, fieldMask *field_mask.FieldMask) (*ocm.ReceivedShare, error)
+	UpdateReceivedShare(ctx context.Context, user *userpb.User, share *ocm.ReceivedShare, fieldMask *field_mask.FieldMask) (*ReceivedShareUpdate, error)
 
 	// GetEmbeddedPayload returns the RO-Crate JSON payload carried by the embedded
 	// protocol of a received share, or an empty string if the share carries no
 	// embedded protocol. It is used to drive the background transfer of embedded
 	// share contents.
 	GetEmbeddedPayload(ctx context.Context, user *userpb.User, share *ocm.ReceivedShare) (string, error)
+}
+
+// ShareUpdate is an updated outgoing share.
+type ShareUpdate struct {
+	After *ocm.Share
+	// PermissionsChanged tells if the stored WebDAV rights differ from before.
+	PermissionsChanged bool
+}
+
+// ReceivedShareUpdate is an updated received share.
+type ReceivedShareUpdate struct {
+	Before *ocm.ReceivedShare
+	After  *ocm.ReceivedShare
+}
+
+// PermissionsChanged compares the WebDAV rights of the access methods. The
+// notification to the peer names no others.
+func PermissionsChanged(before, after []*ocm.AccessMethod) bool {
+	return !proto.Equal(WebDAVPermissions(before), WebDAVPermissions(after))
+}
+
+// WebDAVPermissions returns nil if there is no WebDAV method.
+func WebDAVPermissions(methods []*ocm.AccessMethod) *provider.ResourcePermissions {
+	for _, m := range methods {
+		if o := m.GetWebdavOptions(); o != nil {
+			return o.GetPermissions()
+		}
+	}
+	return nil
 }
 
 // ResourceIDFilter is an abstraction for creating filter by resource id.

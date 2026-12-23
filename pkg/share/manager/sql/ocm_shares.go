@@ -28,7 +28,6 @@ import (
 
 	userpb "github.com/cs3org/go-cs3apis/cs3/identity/user/v1beta1"
 	ocm "github.com/cs3org/go-cs3apis/cs3/sharing/ocm/v1beta1"
-	typesv1beta1 "github.com/cs3org/go-cs3apis/cs3/types/v1beta1"
 	"github.com/cs3org/reva/v3/pkg/appctx"
 	"github.com/cs3org/reva/v3/pkg/errtypes"
 	"github.com/cs3org/reva/v3/pkg/ocm/share"
@@ -36,7 +35,6 @@ import (
 	"github.com/cs3org/reva/v3/pkg/utils/cfg"
 	"github.com/pkg/errors"
 	"google.golang.org/genproto/protobuf/field_mask"
-	"google.golang.org/protobuf/proto"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
 
@@ -116,6 +114,7 @@ func (m *mgr) StoreShare(ctx context.Context, s *ocm.Share) (*ocm.Share, error) 
 				Valid: true,
 			}
 		}
+		share.ItemType = convertFromCS3ResourceType(s.SharedResourceType)
 		share.Id = id
 		share.ShareId = model.ShareID{ID: id}
 		if err := tx.Create(share).Error; err != nil {
@@ -192,18 +191,56 @@ func (m *mgr) GetShare(ctx context.Context, user *userpb.User, ref *ocm.ShareRef
 	return s, err
 }
 
-func (m *mgr) DeleteShare(ctx context.Context, user *userpb.User, ref *ocm.ShareReference) error {
-	switch {
-	case ref.GetId() != nil:
-		return m.deleteByID(ctx, user, ref.GetId())
-	case ref.GetKey() != nil:
-		return m.deleteByKey(ctx, user, ref.GetKey())
-	default:
-		return errtypes.NotFound(ref.String())
-	}
+// lockRow writes the row without changing it. That locks it until the end of the
+// transaction, so that the read before a change and the change belong together.
+func lockRow(tx *gorm.DB, row any, where ...any) error {
+	return tx.Model(row).Where(where[0], where[1:]...).UpdateColumn("mtime", gorm.Expr("mtime")).Error
 }
 
-func (m *mgr) UpdateShare(ctx context.Context, user *userpb.User, ref *ocm.ShareReference, f ...*ocm.UpdateOCMShareRequest_UpdateField) (*ocm.Share, error) {
+// DeleteShare returns the shares it deleted, thus of two simultaneous calls
+// only one reports the removal.
+func (m *mgr) DeleteShare(ctx context.Context, user *userpb.User, ref *ocm.ShareReference) ([]*ocm.Share, error) {
+	uid := user.Id.OpaqueId
+	var own *gorm.DB
+	switch {
+	case ref.GetId() != nil:
+		shareID, err := strconv.Atoi(ref.GetId().OpaqueId)
+		if err != nil {
+			return nil, errtypes.BadRequest("invalid share ID")
+		}
+		own = m.db.Where("id = ? AND (owner = ? OR initiator = ?)", shareID, uid, uid)
+	case ref.GetKey() != nil:
+		key := ref.GetKey()
+		own = m.db.Where("owner = ? AND instance = ? AND inode = ? AND share_with = ? AND (initiator = ? OR owner = ?)",
+			key.Owner.OpaqueId, key.ResourceId.StorageId, key.ResourceId.OpaqueId, formatUserID(key.Grantee.GetUserId()), uid, uid)
+	default:
+		return nil, errtypes.NotFound(ref.String())
+	}
+
+	var rows []model.OcmShare
+	err := m.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := lockRow(tx, &model.OcmShare{}, own); err != nil {
+			return err
+		}
+		if err := tx.Where(own).Find(&rows).Error; err != nil {
+			return err
+		}
+		if len(rows) == 0 {
+			return share.ErrShareNotFound
+		}
+		return tx.Delete(&rows).Error
+	})
+	if err != nil {
+		return nil, err
+	}
+	removals := make([]*ocm.Share, len(rows))
+	for i := range rows {
+		removals[i] = convertToCS3OCMShare(&rows[i], nil)
+	}
+	return removals, nil
+}
+
+func (m *mgr) UpdateShare(ctx context.Context, user *userpb.User, ref *ocm.ShareReference, f ...*ocm.UpdateOCMShareRequest_UpdateField) (*share.ShareUpdate, error) {
 	switch {
 	case ref.GetId() != nil:
 		return m.updateShareByID(ctx, user, ref.GetId(), f...)
@@ -458,58 +495,65 @@ func (m *mgr) GetReceivedShare(ctx context.Context, user *userpb.User, ref *ocm.
 	return s, err
 }
 
-func (m *mgr) UpdateReceivedShare(ctx context.Context, user *userpb.User, s *ocm.ReceivedShare, fieldMask *field_mask.FieldMask) (*ocm.ReceivedShare, error) {
+func (m *mgr) UpdateReceivedShare(ctx context.Context, user *userpb.User, s *ocm.ReceivedShare, fieldMask *field_mask.FieldMask) (*share.ReceivedShareUpdate, error) {
 	shareID, err := strconv.Atoi(s.Id.OpaqueId)
 	if err != nil {
 		return nil, errtypes.BadRequest("invalid share ID")
 	}
 
-	updates, updatedShare, err := m.translateUpdateFieldMask(s, fieldMask)
+	updates, err := m.translateUpdateFieldMask(s, fieldMask)
 	if err != nil {
 		return nil, err
 	}
 
-	result := m.db.WithContext(ctx).
-		Model(&model.OcmReceivedShare{}).
-		Where("id = ? AND share_with = ?", shareID, user.Id.OpaqueId).
-		Updates(updates)
-
-	if result.Error != nil {
-		return nil, result.Error
+	var update share.ReceivedShareUpdate
+	err = m.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var row model.OcmReceivedShare
+		if err := lockRow(tx, &row, "id = ? AND share_with = ?", shareID, user.Id.OpaqueId); err != nil {
+			return err
+		}
+		err := tx.Where("id = ? AND share_with = ?", shareID, user.Id.OpaqueId).First(&row).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return share.ErrShareNotFound
+		}
+		if err != nil {
+			return err
+		}
+		inTx := &mgr{c: m.c, db: tx}
+		if update.Before, err = inTx.getReceivedByID(ctx, user, s.Id); err != nil {
+			return err
+		}
+		if err := tx.Model(&row).Updates(updates).Error; err != nil {
+			return err
+		}
+		update.After, err = inTx.getReceivedByID(ctx, user, s.Id)
+		return err
+	})
+	if err != nil {
+		return nil, err
 	}
-	if result.RowsAffected == 0 {
-		return nil, share.ErrShareNotFound
-	}
-
-	return updatedShare, nil
+	return &update, nil
 }
 
-func (m *mgr) translateUpdateFieldMask(share *ocm.ReceivedShare, fieldMask *field_mask.FieldMask) (map[string]any, *ocm.ReceivedShare, error) {
+func (m *mgr) translateUpdateFieldMask(share *ocm.ReceivedShare, fieldMask *field_mask.FieldMask) (map[string]any, error) {
 	updates := make(map[string]any)
-	newShare := proto.Clone(share).(*ocm.ReceivedShare)
 
 	for _, mask := range fieldMask.Paths {
 		switch mask {
 		case "state":
 			updates["state"] = convertFromCS3OCMShareState(share.State)
-			newShare.State = share.State
 		case "hidden":
 			// The share state tracks the embedded transfer lifecycle, so the
 			// hidden flag is carried by the dedicated Hidden field instead.
 			updates["hidden"] = share.Hidden
-			newShare.Hidden = share.Hidden
 		default:
-			return nil, nil, errtypes.NotSupported("updating " + mask + " is not supported")
+			return nil, errtypes.NotSupported("updating " + mask + " is not supported")
 		}
 	}
 
-	now := time.Now().Unix()
-	updates["mtime"] = now
-	newShare.Mtime = &typesv1beta1.Timestamp{
-		Seconds: uint64(now),
-	}
+	updates["mtime"] = time.Now().Unix()
 
-	return updates, newShare, nil
+	return updates, nil
 }
 
 func (m *mgr) getByID(ctx context.Context, user *userpb.User, id *ocm.ShareId) (*ocm.Share, error) {
@@ -606,42 +650,6 @@ func (m *mgr) getAccessMethods(ctx context.Context, id int) ([]*ocm.AccessMethod
 	return methods, nil
 }
 
-func (m *mgr) deleteByID(ctx context.Context, user *userpb.User, id *ocm.ShareId) error {
-	shareID, err := strconv.Atoi(id.OpaqueId)
-	if err != nil {
-		return errtypes.BadRequest("invalid share ID")
-	}
-
-	result := m.db.WithContext(ctx).
-		Where("id = ? AND (owner = ? OR initiator = ?)", shareID, user.Id.OpaqueId, user.Id.OpaqueId).
-		Delete(&model.OcmShare{})
-
-	if result.Error != nil {
-		return result.Error
-	}
-	if result.RowsAffected == 0 {
-		return share.ErrShareNotFound
-	}
-
-	return nil
-}
-
-func (m *mgr) deleteByKey(ctx context.Context, user *userpb.User, key *ocm.ShareKey) error {
-	result := m.db.WithContext(ctx).
-		Where("owner = ? AND instance = ? AND inode = ? AND share_with = ? AND (initiator = ? OR owner = ?)",
-			key.Owner.OpaqueId, key.ResourceId.StorageId, key.ResourceId.OpaqueId, formatUserID(key.Grantee.GetUserId()), user.Id.OpaqueId, user.Id.OpaqueId).
-		Delete(&model.OcmShare{})
-
-	if result.Error != nil {
-		return result.Error
-	}
-	if result.RowsAffected == 0 {
-		return share.ErrShareNotFound
-	}
-
-	return nil
-}
-
 func (m *mgr) queriesUpdatesOnShare(ctx context.Context, id *ocm.ShareId, f ...*ocm.UpdateOCMShareRequest_UpdateField) (map[string]any, []func(*gorm.DB) error, error) {
 	var updates map[string]any
 	var accessMethodUpdates []func(*gorm.DB) error
@@ -678,19 +686,10 @@ func (m *mgr) queriesUpdatesOnShare(ctx context.Context, id *ocm.ShareId, f ...*
 	return updates, accessMethodUpdates, nil
 }
 
-func (m *mgr) updateShareByID(ctx context.Context, user *userpb.User, id *ocm.ShareId, f ...*ocm.UpdateOCMShareRequest_UpdateField) (*ocm.Share, error) {
+func (m *mgr) updateShareByID(ctx context.Context, user *userpb.User, id *ocm.ShareId, f ...*ocm.UpdateOCMShareRequest_UpdateField) (*share.ShareUpdate, error) {
 	shareID, err := strconv.Atoi(id.OpaqueId)
 	if err != nil {
 		return nil, errtypes.BadRequest("invalid share ID")
-	}
-
-	currentMethods, err := m.getAccessMethods(ctx, shareID)
-	if err != nil {
-		return nil, err
-	}
-
-	if err := validateImmutableFields(currentMethods, f...); err != nil {
-		return nil, err
 	}
 
 	updates, accessMethodUpdates, err := m.queriesUpdatesOnShare(ctx, id, f...)
@@ -705,32 +704,49 @@ func (m *mgr) updateShareByID(ctx context.Context, user *userpb.User, id *ocm.Sh
 	now := time.Now().Unix()
 	updates["mtime"] = now
 
+	var update share.ShareUpdate
 	err = m.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		result := tx.Model(&model.OcmShare{}).
-			Where("id = ? AND (initiator = ? OR owner = ?)", shareID, user.Id.OpaqueId, user.Id.OpaqueId).
-			Updates(updates)
-
-		if result.Error != nil {
-			return result.Error
+		var row model.OcmShare
+		if err := lockRow(tx, &row, "id = ? AND (initiator = ? OR owner = ?)", shareID, user.Id.OpaqueId, user.Id.OpaqueId); err != nil {
+			return err
 		}
-		if result.RowsAffected == 0 {
+		err := tx.Where("id = ? AND (initiator = ? OR owner = ?)", shareID, user.Id.OpaqueId, user.Id.OpaqueId).First(&row).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return share.ErrShareNotFound
 		}
-
+		if err != nil {
+			return err
+		}
+		inTx := &mgr{c: m.c, db: tx}
+		before, err := inTx.getAccessMethods(ctx, shareID)
+		if err != nil {
+			return err
+		}
+		if err := validateImmutableFields(before, f...); err != nil {
+			return err
+		}
+		if err := tx.Model(&row).Updates(updates).Error; err != nil {
+			return err
+		}
 		for _, updateFunc := range accessMethodUpdates {
 			if err := updateFunc(tx); err != nil {
 				return err
 			}
 		}
-
+		after, err := inTx.getByID(ctx, user, id)
+		if err != nil {
+			return err
+		}
+		update = share.ShareUpdate{
+			After:              after,
+			PermissionsChanged: share.PermissionsChanged(before, after.AccessMethods),
+		}
 		return nil
 	})
-
 	if err != nil {
 		return nil, err
 	}
-
-	return m.getByID(ctx, user, id)
+	return &update, nil
 }
 
 // validateImmutableFields checks that a partial update does not attempt to
@@ -814,12 +830,12 @@ func checkImmutableAccessTypes(stored, incoming []ocm.AccessType, field string) 
 	return nil
 }
 
-func (m *mgr) updateShareByKey(ctx context.Context, user *userpb.User, key *ocm.ShareKey, f ...*ocm.UpdateOCMShareRequest_UpdateField) (*ocm.Share, error) {
-	share, err := m.getByKey(ctx, user, key)
+func (m *mgr) updateShareByKey(ctx context.Context, user *userpb.User, key *ocm.ShareKey, f ...*ocm.UpdateOCMShareRequest_UpdateField) (*share.ShareUpdate, error) {
+	s, err := m.getByKey(ctx, user, key)
 	if err != nil {
 		return nil, err
 	}
-	return m.updateShareByID(ctx, user, share.Id, f...)
+	return m.updateShareByID(ctx, user, s.Id, f...)
 }
 
 func translateShareFilters(filters []*ocm.ListOCMSharesRequest_Filter) (string, []any, error) {
@@ -874,7 +890,7 @@ func translateReceivedShareFilters(filters []*ocm.ListReceivedOCMSharesRequest_F
 			switch filter := f.Term.(type) {
 			case *ocm.ListReceivedOCMSharesRequest_Filter_SharedResourceType:
 				filterQuery.WriteString("item_type = ?")
-				params = append(params, translateSharedResourceTypeToItemType(filter.SharedResourceType))
+				params = append(params, convertFromCS3ResourceType(filter.SharedResourceType))
 			case *ocm.ListReceivedOCMSharesRequest_Filter_Creator:
 				filterQuery.WriteString("initiator = ?")
 				params = append(params, filter.Creator.OpaqueId)
@@ -896,19 +912,6 @@ func translateReceivedShareFilters(filters []*ocm.ListReceivedOCMSharesRequest_F
 	}
 
 	return filterQuery.String(), params, nil
-}
-
-func translateSharedResourceTypeToItemType(t ocm.SharedResourceType) model.ItemType {
-	switch t {
-	case ocm.SharedResourceType_SHARE_RESOURCE_TYPE_FILE:
-		return model.ItemTypeFile
-	case ocm.SharedResourceType_SHARE_RESOURCE_TYPE_CONTAINER:
-		return model.ItemTypeFolder
-	case ocm.SharedResourceType_SHARE_RESOURCE_TYPE_EMBEDDED:
-		return model.ItemTypeEmbedded
-	default:
-		return model.ItemTypeFile
-	}
 }
 
 func groupFiltersByType(filters []*ocm.ListOCMSharesRequest_Filter) map[ocm.ListOCMSharesRequest_Filter_Type][]*ocm.ListOCMSharesRequest_Filter {

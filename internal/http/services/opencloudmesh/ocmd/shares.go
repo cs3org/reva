@@ -306,7 +306,7 @@ func (h *sharesHandler) CreateShare(w http.ResponseWriter, r *http.Request) {
 		Owner:              owner,
 		Sender:             sender,
 		ShareWith:          userRes.User.Id,
-		SharedResourceType: getResourceTypeFromOCMRequest(req.ResourceType),
+		SharedResourceType: ParseResourceType(req.ResourceType),
 		RecipientType:      getOCMShareType(req.ShareType),
 		Protocols:          protocols,
 	}
@@ -471,7 +471,8 @@ func (h *sharesHandler) getCreateShareRequest(r *http.Request) (*NewShareRequest
 	return &req, nil
 }
 
-func getResourceTypeFromOCMRequest(t string) ocm.SharedResourceType {
+// ParseResourceType returns the CS3 type of an OCM resourceType.
+func ParseResourceType(t string) ocm.SharedResourceType {
 	switch t {
 	case "file":
 		return ocm.SharedResourceType_SHARE_RESOURCE_TYPE_FILE
@@ -485,6 +486,21 @@ func getResourceTypeFromOCMRequest(t string) ocm.SharedResourceType {
 	//	return ocm.SharedResourceType_SHARE_RESOURCE_TYPE_EMBEDDED
 	default:
 		return ocm.SharedResourceType_SHARE_RESOURCE_TYPE_INVALID
+	}
+}
+
+// ResourceTypeName is the inverse of ParseResourceType. It returns
+// an empty string for an unknown type.
+func ResourceTypeName(t ocm.SharedResourceType) string {
+	switch t {
+	case ocm.SharedResourceType_SHARE_RESOURCE_TYPE_FILE:
+		return "file"
+	case ocm.SharedResourceType_SHARE_RESOURCE_TYPE_CONTAINER:
+		return "folder"
+	case ocm.SharedResourceType_SHARE_RESOURCE_TYPE_EMBEDDED:
+		return "ro-crate"
+	default:
+		return ""
 	}
 }
 

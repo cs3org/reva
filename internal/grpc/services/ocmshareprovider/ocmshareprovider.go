@@ -38,6 +38,7 @@ import (
 
 	"github.com/cs3org/reva/v3/pkg/appctx"
 	"github.com/cs3org/reva/v3/pkg/errtypes"
+	"github.com/cs3org/reva/v3/pkg/ocm/client"
 	"github.com/cs3org/reva/v3/pkg/ocm/embedded"
 	"github.com/cs3org/reva/v3/pkg/ocm/httpsig"
 	"github.com/cs3org/reva/v3/pkg/ocm/share"
@@ -82,6 +83,13 @@ type config struct {
 	Webapps         []webapp                  `docs:";Web applications offered on outbound OCM shares, each with a name and the media types it opens. The webapp protocol is offered only if this list is not empty." mapstructure:"webapps"`
 	WebAppEndpoint  string                    `docs:";Absolute URL of the webapp opener. Required when webapps is not empty." mapstructure:"webapp_endpoint" validate:"required_with=Webapps"`
 	SigningKey      string                    `docs:";Path to the PEM file of the Ed25519 private key that signs the shares that this server sends. Use the key of the wellknown ocmprovider." mapstructure:"signing_key" validate:"required"`
+	// OCMClientUseEnvProxy lets the notifications to other servers honor
+	// HTTP_PROXY, HTTPS_PROXY, and NO_PROXY. Off by default.
+	OCMClientUseEnvProxy bool `mapstructure:"ocm_client_use_env_proxy"`
+	// AllowedFederationCIDRs is an explicit private-network exception list for
+	// the notifications to other servers. Empty by default; any invalid entry
+	// aborts initialization.
+	AllowedFederationCIDRs []string `mapstructure:"allowed_federation_cidrs"`
 }
 
 type webapp struct {
@@ -95,6 +103,7 @@ type service struct {
 	client      *ocmd.OCMClient
 	transferrer embedded.Transferrer
 	signingKey  *httpsig.Key
+	notifier    ocmd.Notifier
 }
 
 func (c *config) ApplyDefaults() {
@@ -140,6 +149,10 @@ func New(ctx context.Context, m map[string]any) (rgrpc.Service, error) {
 	if decodeErr != nil {
 		return nil, decodeErr
 	}
+	allowedCIDRs, err := client.ParseFederationCIDRs(c.AllowedFederationCIDRs)
+	if err != nil {
+		return nil, errors.Wrap(err, "ocmshareprovider: invalid allowed_federation_cidrs")
+	}
 
 	repo, err := getShareRepository(ctx, &c)
 	if err != nil {
@@ -156,20 +169,23 @@ func New(ctx context.Context, m map[string]any) (rgrpc.Service, error) {
 		return nil, err
 	}
 
-	ocmcl := ocmd.NewClient(time.Duration(c.ClientTimeout)*time.Second, c.ClientInsecure)
+	timeout := time.Duration(c.ClientTimeout) * time.Second
+	ocmcl := ocmd.NewClient(timeout, c.ClientInsecure)
 	service := &service{
 		conf:        &c,
 		repo:        repo,
 		client:      ocmcl,
 		transferrer: transferrer,
 		signingKey:  key,
+		notifier:    ocmd.NewAsyncNotifier(client.TransportConfig{Timeout: timeout, AllowedFederationCIDRs: allowedCIDRs, UseEnvProxy: c.OCMClientUseEnvProxy}, key),
 	}
 
 	return service, nil
 }
 
 func (s *service) Close() error {
-	return nil
+	// Only the notifier: a running embedded copy still needs the repository.
+	return s.notifier.Close()
 }
 
 func (s *service) UnprotectedEndpoints() []string {
@@ -201,17 +217,22 @@ func (s *service) webdavURL(share *ocm.Share) string {
 	return p
 }
 
-func (s *service) getWebdavProtocol(share *ocm.Share, m *ocm.AccessMethod_WebdavOptions) *ocmd.WebDAV {
-	var perms []string
-	if m.WebdavOptions.Permissions.InitiateFileDownload {
-		perms = append(perms, "read")
+// webdavPermissionNames returns the OCM names of p, for a new share and for the
+// notification that its rights changed.
+func webdavPermissionNames(p *providerpb.ResourcePermissions) []string {
+	var names []string
+	if p.GetInitiateFileDownload() {
+		names = append(names, "read")
 	}
-	if m.WebdavOptions.Permissions.InitiateFileUpload {
-		perms = append(perms, "write")
+	if p.GetInitiateFileUpload() {
+		names = append(names, "write")
 	}
+	return names
+}
 
+func (s *service) getWebdavProtocol(share *ocm.Share, m *ocm.AccessMethod_WebdavOptions) *ocmd.WebDAV {
 	return &ocmd.WebDAV{
-		Permissions:  perms,
+		Permissions:  webdavPermissionNames(m.WebdavOptions.GetPermissions()),
 		Requirements: m.WebdavOptions.Requirements,
 		URI:          s.webdavURL(share),
 		SharedSecret: share.Token,
@@ -390,6 +411,7 @@ func (s *service) CreateOCMShare(ctx context.Context, req *ocm.CreateOCMShareReq
 		}, nil
 	}
 	ocmshare.AccessMethods = methods
+	ocmshare.SharedResourceType = ocmd.ParseResourceType(resType)
 
 	// An empty normalized protocol list fails before NewShare.
 	protocols := s.getProtocols(ocmshare, apps)
@@ -459,10 +481,9 @@ func (s *service) CreateOCMShare(ctx context.Context, req *ocm.CreateOCMShareReq
 }
 
 func (s *service) RemoveOCMShare(ctx context.Context, req *ocm.RemoveOCMShareRequest) (*ocm.RemoveOCMShareResponse, error) {
-	// TODO (gdelmont): notify the remote provider using the /notification ocm endpoint
-	// https://cs3org.github.io/OCM-API/docs.html?branch=develop&repo=OCM-API&user=cs3org#/paths/~1notifications/post
 	user := appctx.ContextMustGetUser(ctx)
-	if err := s.repo.DeleteShare(ctx, user, req.Ref); err != nil {
+	removals, err := s.repo.DeleteShare(ctx, user, req.Ref)
+	if err != nil {
 		if errors.Is(err, share.ErrShareNotFound) {
 			return &ocm.RemoveOCMShareResponse{
 				Status: status.NewNotFound(ctx, "share does not exist"),
@@ -471,6 +492,9 @@ func (s *service) RemoveOCMShare(ctx context.Context, req *ocm.RemoveOCMShareReq
 		return &ocm.RemoveOCMShareResponse{
 			Status: status.NewStatusFromErrType(ctx, "error removing share", err),
 		}, nil
+	}
+	for _, removal := range removals {
+		s.notifyUnshared(ctx, removal)
 	}
 
 	return &ocm.RemoveOCMShareResponse{
@@ -548,7 +572,7 @@ func (s *service) UpdateOCMShare(ctx context.Context, req *ocm.UpdateOCMShareReq
 			Status: status.NewOK(ctx),
 		}, nil
 	}
-	_, err := s.repo.UpdateShare(ctx, user, req.Ref, req.Field...)
+	update, err := s.repo.UpdateShare(ctx, user, req.Ref, req.Field...)
 	if err != nil {
 		if errors.Is(err, share.ErrShareNotFound) {
 			return &ocm.UpdateOCMShareResponse{
@@ -559,6 +583,7 @@ func (s *service) UpdateOCMShare(ctx context.Context, req *ocm.UpdateOCMShareReq
 			Status: status.NewStatusFromErrType(ctx, "error updating share", err),
 		}, nil
 	}
+	s.notifyPermissionChange(ctx, update)
 
 	res := &ocm.UpdateOCMShareResponse{
 		Status: status.NewOK(ctx),
@@ -605,7 +630,7 @@ func (s *service) UpdateReceivedOCMShare(ctx context.Context, req *ocm.UpdateRec
 			return s.processEmbeddedShare(ctx, user, req, payload)
 		}
 	}
-	_, err := s.repo.UpdateReceivedShare(ctx, user, req.Share, req.UpdateMask)
+	update, err := s.repo.UpdateReceivedShare(ctx, user, req.Share, req.UpdateMask)
 	if err != nil {
 		if errors.Is(err, share.ErrShareNotFound) {
 			return &ocm.UpdateReceivedOCMShareResponse{
@@ -616,6 +641,7 @@ func (s *service) UpdateReceivedOCMShare(ctx context.Context, req *ocm.UpdateRec
 			Status: status.NewStatusFromErrType(ctx, "error updating received share", err),
 		}, nil
 	}
+	s.notifyReceivedState(ctx, update)
 
 	res := &ocm.UpdateReceivedOCMShareResponse{
 		Status: status.NewOK(ctx),
