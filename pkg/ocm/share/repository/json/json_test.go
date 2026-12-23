@@ -31,6 +31,7 @@ import (
 
 	"github.com/cs3org/reva/v3/pkg/ocm/share"
 	"github.com/cs3org/reva/v3/pkg/permissions"
+	"google.golang.org/protobuf/proto"
 )
 
 func setup(t *testing.T) (share.Repository, func()) {
@@ -339,5 +340,39 @@ func TestUpdateShareRejectsNewRequirementsOnLegacyShare(t *testing.T) {
 	})
 	if err == nil {
 		t.Fatal("expected error when adding requirements to a legacy share")
+	}
+}
+
+// A share whose expiration is removed has no expiration, not one in 1970.
+func TestUpdateExpiration(t *testing.T) {
+	mgr, cleanup := setup(t)
+	defer cleanup()
+
+	ctx := context.Background()
+	user := testUser()
+	stored, err := mgr.StoreShare(ctx, testShare("exp-tok", codeFlowMethods()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := &ocm.ShareReference{Spec: &ocm.ShareReference_Id{Id: stored.Id}}
+	date := &typespb.Timestamp{Seconds: 1900000000}
+	// Over grpc a removed expiration arrives as an empty timestamp.
+	for _, exp := range []*typespb.Timestamp{date, {}, date, nil} {
+		if _, err := mgr.UpdateShare(ctx, user, ref, &ocm.UpdateOCMShareRequest_UpdateField{
+			Field: &ocm.UpdateOCMShareRequest_UpdateField_Expiration{Expiration: exp},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		got, err := mgr.GetShare(ctx, user, ref)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := date
+		if exp.GetSeconds() == 0 {
+			want = nil
+		}
+		if !proto.Equal(got.Expiration, want) {
+			t.Errorf("set to %v: got %v, want %v", exp, got.Expiration, want)
+		}
 	}
 }
