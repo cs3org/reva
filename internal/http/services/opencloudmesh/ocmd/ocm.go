@@ -46,8 +46,8 @@ type config struct {
 	// incoming OCM share when auto-registering its remote sender/owner as accepted users.
 	MachineSecret string `mapstructure:"machine_secret"`
 	// AutoAcceptProviders is a list of regular expressions matched against the sender's
-	// provider domain. A match activates auto-registration of the share's remote users
-	// for all OCM share types (embedded shares are always auto-registered).
+	// provider domain, ignoring case. A match activates auto-registration of the share's
+	// remote users for all OCM share types (embedded shares are always auto-registered).
 	AutoAcceptProviders []string `mapstructure:"auto_accept_providers"`
 	// TrustForwardedFor reads the sender IP from X-Forwarded-For. Enable it only
 	// behind a reverse proxy that sets the header, else peers can spoof it.
