@@ -285,6 +285,22 @@ func (s *svc) spaces(base string) enterFunc {
 	}
 }
 
+// ocmHeadersForLog hides the headers that can carry a credential. A third-party
+// copy can have one in the URL of its source or destination.
+func ocmHeadersForLog(headers http.Header) http.Header {
+	headers = headers.Clone()
+	for _, name := range []string{
+		"Authorization", "Proxy-Authorization", "TransferHeaderAuthorization", "Cookie",
+		"X-Auth-Token", "OCM-Token", "Public-Token", "X-Reva-Transfer", appctx.TokenHeader,
+		"Source", "Destination",
+	} {
+		if len(headers.Values(name)) > 0 {
+			headers.Set(name, "***")
+		}
+	}
+	return headers
+}
+
 // ocm serves a share received from another provider. The request carries its
 // own credentials, either an exchanged JWT or the legacy shared secret, so it
 // is authenticated here rather than by the auth middleware.
@@ -322,31 +338,41 @@ func (s *svc) ocm(base string) enterFunc {
 			authType = "ocmshares"
 			mode = "legacy"
 		} else {
-			log.Info().Any("url", r.URL.Path).Any("headers", r.Header).Msg("unauthenticated remote OCM access")
+			log.Info().Any("url", r.URL.Path).Any("headers", ocmHeadersForLog(r.Header)).Msg("unauthenticated remote OCM access")
 			w.WriteHeader(http.StatusUnauthorized)
 			return nil, "", false
 		}
 
+		hideToken := func(msg string) string {
+			if token == "" {
+				return msg
+			}
+			return strings.ReplaceAll(msg, token, "***")
+		}
+		// Some servers put the shared secret in the path.
+		refused := log.With().Str("ocmshare", hideToken(ocmshare)).Str("remote", r.RemoteAddr).Str("mode", mode).Logger()
+
 		authRes, err := handleOCMAuth(ctx, c, ocmshare, token, authType)
 		switch {
 		case err != nil:
-			log.Info().Err(err).Str("mode", mode).Msg("error authenticating remote OCM access")
+			refused.Error().Str("error", hideToken(err.Error())).Msg("error authenticating remote OCM access")
 			w.WriteHeader(http.StatusInternalServerError)
 			return nil, "", false
 		case authRes.Status.Code == rpc.Code_CODE_PERMISSION_DENIED:
-			log.Info().Str("token", token).Str("mode", mode).Msg("permission denied in remote OCM access")
+			refused.Info().Msg("permission denied in remote OCM access")
 			w.WriteHeader(http.StatusUnauthorized)
 			return nil, "", false
 		case authRes.Status.Code == rpc.Code_CODE_UNAUTHENTICATED:
-			log.Info().Str("token", token).Str("mode", mode).Msg("unauthorized token in remote OCM access")
+			refused.Info().Msg("unauthorized token in remote OCM access")
 			w.WriteHeader(http.StatusUnauthorized)
 			return nil, "", false
 		case authRes.Status.Code == rpc.Code_CODE_NOT_FOUND:
-			log.Info().Str("token", token).Str("mode", mode).Msg("invalid token in remote OCM access")
+			refused.Info().Msg("invalid token in remote OCM access")
 			w.WriteHeader(http.StatusUnauthorized)
 			return nil, "", false
 		case authRes.Status.Code != rpc.Code_CODE_OK:
-			log.Error().Str("token", token).Str("mode", mode).Interface("status", authRes.Status).Msg("grpc auth request failed in remote OCM access")
+			refused.Error().Str("code", authRes.Status.Code.String()).Str("error", hideToken(authRes.Status.Message)).
+				Msg("grpc auth request failed in remote OCM access")
 			w.WriteHeader(http.StatusInternalServerError)
 			return nil, "", false
 		}

@@ -219,7 +219,6 @@ func configCommand(rt *cli.Runtime) *cobra.Command {
 
 func openCommand(rt *cli.Runtime) *cobra.Command {
 	var viewMode, app string
-	var appInsecure, appSkipVerify bool
 	cmd := &cobra.Command{
 		Use:               "open <path>",
 		Short:             "Open a file in an app and print the app URL",
@@ -230,18 +229,10 @@ func openCommand(rt *cli.Runtime) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			opaque := &types.Opaque{Map: map[string]*types.OpaqueEntry{}}
-			if appInsecure {
-				opaque.Map["insecure"] = &types.OpaqueEntry{}
-			}
-			if appSkipVerify {
-				opaque.Map["skip-verify"] = &types.OpaqueEntry{}
-			}
 			res, err := client.OpenInApp(ctx, &gateway.OpenInAppRequest{
 				Ref:      &provider.Reference{Path: args[0]},
 				ViewMode: utils.GetViewMode(viewMode),
 				App:      app,
-				Opaque:   opaque,
 			})
 			if err != nil {
 				return err
@@ -254,8 +245,6 @@ func openCommand(rt *cli.Runtime) *cobra.Command {
 	}
 	cmd.Flags().StringVar(&viewMode, "viewmode", "view", "view mode: view, read or write")
 	cmd.Flags().StringVar(&app, "app", "", "the app to use (default: the default app for the mime type)")
-	cmd.Flags().BoolVar(&appInsecure, "app-insecure", false, "let the app provider connect to the app without transport security")
-	cmd.Flags().BoolVar(&appSkipVerify, "app-skip-verify", false, "let the app provider skip the certificate check of the app")
 	return cmd
 }
 

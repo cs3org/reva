@@ -19,6 +19,7 @@
 package eos
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -28,6 +29,8 @@ import (
 	provider "github.com/cs3org/go-cs3apis/cs3/storage/provider/v1beta1"
 	"github.com/cs3org/reva/v3/pkg/reconciliation"
 	"github.com/cs3org/reva/v3/pkg/sharehierarchy"
+	"github.com/cs3org/reva/v3/pkg/storage/fs/eos/acl"
+	eosclient "github.com/cs3org/reva/v3/pkg/storage/fs/eos/client"
 	"github.com/cs3org/reva/v3/pkg/storage/fs/eos/nsdump"
 )
 
@@ -264,5 +267,40 @@ func TestNSDumpInfo(t *testing.T) {
 				t.Errorf("version of = %q, want %q", info.VersionOf, tt.wantVersionOf)
 			}
 		})
+	}
+}
+
+type aclClient struct {
+	eosclient.EOSClient
+	isDir bool
+	got   string
+}
+
+func (c *aclClient) GetFileInfoByPath(context.Context, eosclient.Authorization, string) (*eosclient.FileInfo, error) {
+	return &eosclient.FileInfo{IsDir: c.isDir}, nil
+}
+
+func (c *aclClient) AddACL(_ context.Context, _ eosclient.Authorization, _ string, _ uint, a *acl.Entry, _ bool) error {
+	c.got = a.Permissions
+	return nil
+}
+
+func TestAddNodeACLOnFile(t *testing.T) {
+	for _, tc := range []struct {
+		path  string
+		isDir bool
+		want  string
+	}{
+		{"/eos/a/doc", false, "rwx!d"},
+		{"/eos/a/.sys.v#.doc/", true, "rwx!d"},
+		{"/eos/a/", true, "rwx+d"},
+	} {
+		c := &aclClient{isDir: tc.isDir}
+		if err := (&Eosfs{c: c}).AddNodeACL(t.Context(), tc.path, *user("1", sharehierarchy.PermRW)); err != nil {
+			t.Fatal(err)
+		}
+		if c.got != tc.want {
+			t.Errorf("%s got %q, want %q", tc.path, c.got, tc.want)
+		}
 	}
 }

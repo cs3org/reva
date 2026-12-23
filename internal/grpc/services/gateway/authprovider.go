@@ -40,6 +40,15 @@ import (
 	"github.com/cs3org/reva/v3/pkg/sharedconf"
 )
 
+func mintFailure(ctx context.Context, authType string, err error) *rpc.Status {
+	err = errors.Wrap(err, "authsvc: error in MintToken")
+	if authType == "ocmexchangedtoken" {
+		// The token was accepted, thus this is a server fault.
+		return status.NewInternal(ctx, err, "error creating access token")
+	}
+	return status.NewUnauthenticated(ctx, err, "error creating access token")
+}
+
 func (s *svc) Authenticate(ctx context.Context, req *gateway.AuthenticateRequest) (*gateway.AuthenticateResponse, error) {
 	log := appctx.GetLogger(ctx)
 
@@ -116,11 +125,7 @@ func (s *svc) Authenticate(ctx context.Context, req *gateway.AuthenticateRequest
 	// token obtained from the updated scope in the context.
 	token, err := s.tokenmgr.MintToken(ctx, u, res.TokenScope)
 	if err != nil {
-		err = errors.Wrap(err, "authsvc: error in MintToken")
-		res := &gateway.AuthenticateResponse{
-			Status: status.NewUnauthenticated(ctx, err, "error creating access token"),
-		}
-		return res, nil
+		return &gateway.AuthenticateResponse{Status: mintFailure(ctx, req.Type, err)}, nil
 	}
 
 	ctx = appctx.ContextSetToken(ctx, token)
@@ -141,11 +146,7 @@ func (s *svc) Authenticate(ctx context.Context, req *gateway.AuthenticateRequest
 
 	token, err = s.tokenmgr.MintToken(ctx, u, scope)
 	if err != nil {
-		err = errors.Wrap(err, "authsvc: error in MintToken")
-		res := &gateway.AuthenticateResponse{
-			Status: status.NewUnauthenticated(ctx, err, "error creating access token"),
-		}
-		return res, nil
+		return &gateway.AuthenticateResponse{Status: mintFailure(ctx, req.Type, err)}, nil
 	}
 
 	// One line per login, with the account type, for the usage metrics.

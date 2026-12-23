@@ -20,6 +20,7 @@ package ocmexchangedtoken
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	authpb "github.com/cs3org/go-cs3apis/cs3/auth/provider/v1beta1"
@@ -101,7 +102,7 @@ func TestAuthenticateEmptyShareIDSingleScopeAllows(t *testing.T) {
 	}
 }
 
-func TestAuthenticateEmptyShareIDMultiScopeRejects(t *testing.T) {
+func TestAuthenticateMultiScopeRejects(t *testing.T) {
 	mgr := testJWTManager()
 	u := &userpb.User{
 		Id: &userpb.UserId{OpaqueId: "remote-user", Idp: "remote.example.com", Type: userpb.UserType_USER_TYPE_FEDERATED},
@@ -129,12 +130,15 @@ func TestAuthenticateEmptyShareIDMultiScopeRejects(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, _, err = mgr.Authenticate(context.Background(), "", tok)
-	if err == nil {
-		t.Fatal("expected error for empty shareID with multiple scoped shares")
-	}
-	if _, ok := err.(errtypes.InvalidCredentials); !ok {
-		t.Errorf("expected InvalidCredentials, got %T: %v", err, err)
+	// Naming one of them doesn't help, the user has only one role.
+	for _, target := range []string{"", "share-one"} {
+		_, _, err = mgr.Authenticate(context.Background(), target, tok)
+		if _, ok := err.(errtypes.InvalidCredentials); !ok {
+			t.Errorf("target %q: expected InvalidCredentials, got %T: %v", target, err, err)
+		}
+		if err != nil && !strings.Contains(err.Error(), "exactly one") {
+			t.Errorf("target %q: refused for another reason: %v", target, err)
+		}
 	}
 }
 

@@ -116,6 +116,8 @@ const (
 	// OcmPermissionView is the OCM webapp `view` permission. The value is
 	// above the legacy OCS deny (32) and none (64) bits.
 	OcmPermissionView OcmPermissions = 128
+	// OcmPermissionFileEditor is the File Editor role. The legacy values can't tell it from Editor.
+	OcmPermissionFileEditor OcmPermissions = 1024
 )
 
 // ShareID only contains IDs of shares and public links. This is because the Web UI requires
