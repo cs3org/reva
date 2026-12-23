@@ -150,6 +150,7 @@ func TestNotificationsReceiverMatrix(t *testing.T) {
 		{"known unhandled", "application/json", `{"notificationType":"CONTACT_REMOVED","senderDomain":"` + host + `","shareType":"user","notification":{"user":{"userId":"a@peer.example","targetUserId":"b@local.example"}}}`, 501, 0, reqres.APIErrorUnimplemented, false},
 		{"malformed JSON", "application/json", `{`, 400, 0, reqres.APIErrorInvalidParameter, false},
 		{"invalid envelope", "application/json", `{"notificationType":"FUTURE","resourceType":"file"}`, 400, 0, reqres.APIErrorInvalidParameter, false},
+		{"withdrawal without resource type", "application/json", `{"notificationType":"SHARE_UNSHARED","senderDomain":"` + host + `","shareType":"user","notification":{"file":{"providerId":"42"}}}`, 400, 0, reqres.APIErrorInvalidParameter, false},
 		{"invalid known payload", "application/json", `{"notificationType":"USER_REMOVED","senderDomain":"` + host + `","shareType":"user","notification":{"user":{"userId":"invalid"}}}`, 400, 0, reqres.APIErrorInvalidParameter, false},
 		{"invalid request", "application/json", `{"notificationType":"REQUEST_RESHARE",` + envelope + `,"notification":{"file":{"shareWith":"b@peer.example"}}}`, 400, 0, reqres.APIErrorInvalidParameter, false},
 		{"non JSON", "text/plain", valid, 400, 0, reqres.APIErrorInvalidParameter, false},
