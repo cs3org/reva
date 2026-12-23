@@ -268,6 +268,19 @@ func TestCrateEntries(t *testing.T) {
 			want: nil,
 		},
 		{
+			name: "other forms allowed by RO-Crate",
+			payload: `{"@graph":[
+				{"@id":"f1","@type":"File","url":"https://src.example.org/a.pdf","contentSize":1234,"encodingFormat":["application/pdf",{"@id":"https://www.nationalarchives.gov.uk/PRONOM/fmt/19"}]},
+				{"@id":"in","@type":"FormalParameter","name":["a","b"],"encodingFormat":{"@id":"http://edamontology.org/format_2330"}},
+				{"@id":"ds","@type":"Dataset","distribution":{"@type":"DataDownload","contentUrl":"https://zenodo.org/records/1/files/b.csv/content"}},
+				{"@id":"./","@type":"Dataset","distribution":{"@id":"https://src.example.org/all.zip"}}
+			]}`,
+			want: []transferEntry{
+				{srcURL: "https://src.example.org/a.pdf", name: "a.pdf", sizeHint: 1234},
+				{srcURL: "https://zenodo.org/records/1/files/b.csv/content", name: "b.csv", sizeHint: -1},
+			},
+		},
+		{
 			name: "mixed plain and zenodo, order preserved",
 			payload: `{"@graph":[
 				{"@id":"f1","@type":"File","url":"https://src.example.org/a.txt"},
