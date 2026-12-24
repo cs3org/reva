@@ -45,6 +45,9 @@ type OutgoingNotification struct {
 	ResourceType string                   `json:"resourceType,omitempty"`
 	ShareType    string                   `json:"shareType,omitempty"`
 	Notification OutgoingNotificationBody `json:"notification"`
+	// StillCurrent, if set, is asked right before the POST: the share can
+	// change again while the peer is discovered. If false, nothing is sent.
+	StillCurrent func(context.Context) bool `json:"-"`
 }
 
 // OutgoingNotificationBody is the nested notification object.
@@ -96,6 +99,10 @@ func (c *OCMClient) NewNotification(ctx context.Context, domain string, n *Outgo
 	endpoint, err := c.notificationsEndpoint(ctx, domain)
 	if err == nil && endpoint == "" {
 		log.Info().Msg("remote OCM server does not support notifications")
+		return nil
+	}
+	if err == nil && n.StillCurrent != nil && !n.StillCurrent(ctx) {
+		log.Info().Msg("OCM notification skipped, the share changed again")
 		return nil
 	}
 	var response []byte

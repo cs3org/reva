@@ -25,6 +25,7 @@ import (
 	"testing"
 
 	ocm "github.com/cs3org/go-cs3apis/cs3/sharing/ocm/v1beta1"
+	"github.com/cs3org/reva/v3/internal/http/services/opencloudmesh/ocmd"
 	"github.com/cs3org/reva/v3/pkg/ocm/share"
 )
 
@@ -37,6 +38,9 @@ func TestCreateOCMShareWireAndStoreMatch(t *testing.T) {
 		},
 		disco: capableDiscovery(),
 	}.run(t)
+	if want := ocmd.ParseResourceType(wire.ResourceType); stored.SharedResourceType != want || wire.ResourceType != "file" {
+		t.Fatalf("stored type %v, sent %q", stored.SharedResourceType, wire.ResourceType)
+	}
 	assertNoWebapp(t, wire, stored)
 	assertWebDAVRetained(t, wire, stored)
 	if len(stored.AccessMethods) != 1 {

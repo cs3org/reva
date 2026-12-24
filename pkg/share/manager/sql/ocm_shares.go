@@ -28,7 +28,6 @@ import (
 
 	userpb "github.com/cs3org/go-cs3apis/cs3/identity/user/v1beta1"
 	ocm "github.com/cs3org/go-cs3apis/cs3/sharing/ocm/v1beta1"
-	typesv1beta1 "github.com/cs3org/go-cs3apis/cs3/types/v1beta1"
 	"github.com/cs3org/reva/v3/pkg/appctx"
 	"github.com/cs3org/reva/v3/pkg/errtypes"
 	"github.com/cs3org/reva/v3/pkg/ocm/share"
@@ -36,7 +35,6 @@ import (
 	"github.com/cs3org/reva/v3/pkg/utils/cfg"
 	"github.com/pkg/errors"
 	"google.golang.org/genproto/protobuf/field_mask"
-	"google.golang.org/protobuf/proto"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
 
@@ -116,6 +114,7 @@ func (m *mgr) StoreShare(ctx context.Context, s *ocm.Share) (*ocm.Share, error) 
 				Valid: true,
 			}
 		}
+		share.ItemType = convertFromCS3ResourceType(s.SharedResourceType)
 		share.Id = id
 		share.ShareId = model.ShareID{ID: id}
 		if err := tx.Create(share).Error; err != nil {
@@ -192,18 +191,26 @@ func (m *mgr) GetShare(ctx context.Context, user *userpb.User, ref *ocm.ShareRef
 	return s, err
 }
 
-func (m *mgr) DeleteShare(ctx context.Context, user *userpb.User, ref *ocm.ShareReference) error {
+func (m *mgr) DeleteShare(ctx context.Context, user *userpb.User, ref *ocm.ShareReference) (*ocm.Share, error) {
+	s, err := m.GetShare(ctx, user, ref)
+	if err != nil {
+		return nil, err
+	}
 	switch {
 	case ref.GetId() != nil:
-		return m.deleteByID(ctx, user, ref.GetId())
+		err = m.deleteByID(ctx, user, ref.GetId())
 	case ref.GetKey() != nil:
-		return m.deleteByKey(ctx, user, ref.GetKey())
+		err = m.deleteByKey(ctx, user, ref.GetKey())
 	default:
-		return errtypes.NotFound(ref.String())
+		err = errtypes.NotFound(ref.String())
 	}
+	if err != nil {
+		return nil, err
+	}
+	return s, nil
 }
 
-func (m *mgr) UpdateShare(ctx context.Context, user *userpb.User, ref *ocm.ShareReference, f ...*ocm.UpdateOCMShareRequest_UpdateField) (*ocm.Share, error) {
+func (m *mgr) UpdateShare(ctx context.Context, user *userpb.User, ref *ocm.ShareReference, f ...*ocm.UpdateOCMShareRequest_UpdateField) (*share.ShareUpdate, error) {
 	switch {
 	case ref.GetId() != nil:
 		return m.updateShareByID(ctx, user, ref.GetId(), f...)
@@ -458,13 +465,17 @@ func (m *mgr) GetReceivedShare(ctx context.Context, user *userpb.User, ref *ocm.
 	return s, err
 }
 
-func (m *mgr) UpdateReceivedShare(ctx context.Context, user *userpb.User, s *ocm.ReceivedShare, fieldMask *field_mask.FieldMask) (*ocm.ReceivedShare, error) {
+func (m *mgr) UpdateReceivedShare(ctx context.Context, user *userpb.User, s *ocm.ReceivedShare, fieldMask *field_mask.FieldMask) (*share.ReceivedShareUpdate, error) {
 	shareID, err := strconv.Atoi(s.Id.OpaqueId)
 	if err != nil {
 		return nil, errtypes.BadRequest("invalid share ID")
 	}
 
-	updates, updatedShare, err := m.translateUpdateFieldMask(s, fieldMask)
+	updates, err := m.translateUpdateFieldMask(s, fieldMask)
+	if err != nil {
+		return nil, err
+	}
+	before, err := m.getReceivedByID(ctx, user, s.Id)
 	if err != nil {
 		return nil, err
 	}
@@ -481,35 +492,32 @@ func (m *mgr) UpdateReceivedShare(ctx context.Context, user *userpb.User, s *ocm
 		return nil, share.ErrShareNotFound
 	}
 
-	return updatedShare, nil
+	after, err := m.getReceivedByID(ctx, user, s.Id)
+	if err != nil {
+		return nil, err
+	}
+	return &share.ReceivedShareUpdate{Before: before, After: after}, nil
 }
 
-func (m *mgr) translateUpdateFieldMask(share *ocm.ReceivedShare, fieldMask *field_mask.FieldMask) (map[string]any, *ocm.ReceivedShare, error) {
+func (m *mgr) translateUpdateFieldMask(share *ocm.ReceivedShare, fieldMask *field_mask.FieldMask) (map[string]any, error) {
 	updates := make(map[string]any)
-	newShare := proto.Clone(share).(*ocm.ReceivedShare)
 
 	for _, mask := range fieldMask.Paths {
 		switch mask {
 		case "state":
 			updates["state"] = convertFromCS3OCMShareState(share.State)
-			newShare.State = share.State
 		case "hidden":
 			// The share state tracks the embedded transfer lifecycle, so the
 			// hidden flag is carried by the dedicated Hidden field instead.
 			updates["hidden"] = share.Hidden
-			newShare.Hidden = share.Hidden
 		default:
-			return nil, nil, errtypes.NotSupported("updating " + mask + " is not supported")
+			return nil, errtypes.NotSupported("updating " + mask + " is not supported")
 		}
 	}
 
-	now := time.Now().Unix()
-	updates["mtime"] = now
-	newShare.Mtime = &typesv1beta1.Timestamp{
-		Seconds: uint64(now),
-	}
+	updates["mtime"] = time.Now().Unix()
 
-	return updates, newShare, nil
+	return updates, nil
 }
 
 func (m *mgr) getByID(ctx context.Context, user *userpb.User, id *ocm.ShareId) (*ocm.Share, error) {
@@ -678,7 +686,7 @@ func (m *mgr) queriesUpdatesOnShare(ctx context.Context, id *ocm.ShareId, f ...*
 	return updates, accessMethodUpdates, nil
 }
 
-func (m *mgr) updateShareByID(ctx context.Context, user *userpb.User, id *ocm.ShareId, f ...*ocm.UpdateOCMShareRequest_UpdateField) (*ocm.Share, error) {
+func (m *mgr) updateShareByID(ctx context.Context, user *userpb.User, id *ocm.ShareId, f ...*ocm.UpdateOCMShareRequest_UpdateField) (*share.ShareUpdate, error) {
 	shareID, err := strconv.Atoi(id.OpaqueId)
 	if err != nil {
 		return nil, errtypes.BadRequest("invalid share ID")
@@ -730,7 +738,14 @@ func (m *mgr) updateShareByID(ctx context.Context, user *userpb.User, id *ocm.Sh
 		return nil, err
 	}
 
-	return m.getByID(ctx, user, id)
+	after, err := m.getByID(ctx, user, id)
+	if err != nil {
+		return nil, err
+	}
+	return &share.ShareUpdate{
+		After:              after,
+		PermissionsChanged: share.PermissionsChanged(currentMethods, after.AccessMethods),
+	}, nil
 }
 
 // validateImmutableFields checks that a partial update does not attempt to
@@ -814,12 +829,12 @@ func checkImmutableAccessTypes(stored, incoming []ocm.AccessType, field string) 
 	return nil
 }
 
-func (m *mgr) updateShareByKey(ctx context.Context, user *userpb.User, key *ocm.ShareKey, f ...*ocm.UpdateOCMShareRequest_UpdateField) (*ocm.Share, error) {
-	share, err := m.getByKey(ctx, user, key)
+func (m *mgr) updateShareByKey(ctx context.Context, user *userpb.User, key *ocm.ShareKey, f ...*ocm.UpdateOCMShareRequest_UpdateField) (*share.ShareUpdate, error) {
+	s, err := m.getByKey(ctx, user, key)
 	if err != nil {
 		return nil, err
 	}
-	return m.updateShareByID(ctx, user, share.Id, f...)
+	return m.updateShareByID(ctx, user, s.Id, f...)
 }
 
 func translateShareFilters(filters []*ocm.ListOCMSharesRequest_Filter) (string, []any, error) {
@@ -874,7 +889,7 @@ func translateReceivedShareFilters(filters []*ocm.ListReceivedOCMSharesRequest_F
 			switch filter := f.Term.(type) {
 			case *ocm.ListReceivedOCMSharesRequest_Filter_SharedResourceType:
 				filterQuery.WriteString("item_type = ?")
-				params = append(params, translateSharedResourceTypeToItemType(filter.SharedResourceType))
+				params = append(params, convertFromCS3ResourceType(filter.SharedResourceType))
 			case *ocm.ListReceivedOCMSharesRequest_Filter_Creator:
 				filterQuery.WriteString("initiator = ?")
 				params = append(params, filter.Creator.OpaqueId)
@@ -896,19 +911,6 @@ func translateReceivedShareFilters(filters []*ocm.ListReceivedOCMSharesRequest_F
 	}
 
 	return filterQuery.String(), params, nil
-}
-
-func translateSharedResourceTypeToItemType(t ocm.SharedResourceType) model.ItemType {
-	switch t {
-	case ocm.SharedResourceType_SHARE_RESOURCE_TYPE_FILE:
-		return model.ItemTypeFile
-	case ocm.SharedResourceType_SHARE_RESOURCE_TYPE_CONTAINER:
-		return model.ItemTypeFolder
-	case ocm.SharedResourceType_SHARE_RESOURCE_TYPE_EMBEDDED:
-		return model.ItemTypeEmbedded
-	default:
-		return model.ItemTypeFile
-	}
 }
 
 func groupFiltersByType(filters []*ocm.ListOCMSharesRequest_Filter) map[ocm.ListOCMSharesRequest_Filter_Type][]*ocm.ListOCMSharesRequest_Filter {
