@@ -268,8 +268,11 @@ func TestNotificationsSignatureRejectsTampering(t *testing.T) {
 			if tc.want == http.StatusCreated && len(handled.seen) != 1 {
 				t.Fatal("valid signed request did not reach the notification handler")
 			}
-			if strings.Contains(rr.Body.String(), marker) || strings.Contains(logs.String(), marker) {
-				t.Fatal("untrusted signature input appeared in response or logs")
+			if strings.Contains(rr.Body.String(), marker) {
+				t.Fatal("untrusted signature input appeared in response")
+			}
+			if tc.want != http.StatusCreated && (!strings.Contains(logs.String(), `"error":`) || !strings.Contains(logs.String(), `"peer":"`+peer.Listener.Addr().String())) {
+				t.Fatalf("reason or remote server missing in the logs: %s", logs.String())
 			}
 		})
 	}
@@ -305,7 +308,7 @@ func TestNotificationsUnimplementedRequestAuthenticatesFirst(t *testing.T) {
 	}
 }
 
-func TestNotificationDiscoveryDoesNotLogPeerResponse(t *testing.T) {
+func TestNotificationDiscoveryLogsPeerResponse(t *testing.T) {
 	const marker = "untrusted-discovery-marker"
 	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(marker))
@@ -323,8 +326,8 @@ func TestNotificationDiscoveryDoesNotLogPeerResponse(t *testing.T) {
 	if rr.Code != http.StatusInternalServerError {
 		t.Fatalf("status %d, want 500", rr.Code)
 	}
-	if strings.Contains(logs.String(), marker) || strings.Contains(rr.Body.String(), marker) {
-		t.Fatal("discovery response appeared in the notification logs or response")
+	if !strings.Contains(logs.String(), marker) || strings.Contains(rr.Body.String(), marker) {
+		t.Fatalf("want the discovery response in the logs only: %s %s", rr.Body.String(), logs.String())
 	}
 }
 

@@ -204,8 +204,10 @@ func (s *svc) createOCMShare(ctx context.Context, gw gateway.GatewayAPIClient, r
 	recipientProviderInfo, err := gw.GetInfoByDomain(ctx, &ocmprovider.GetInfoByDomainRequest{
 		Domain: recipientID.Idp,
 	})
-	if err != nil || recipientProviderInfo.Status.Code != rpc.Code_CODE_OK {
-		return nil, errors.New("error sending a grpc GetInfoByDomain request" + recipientProviderInfo.Status.Message)
+	if err != nil || recipientProviderInfo.GetStatus().GetCode() != rpc.Code_CODE_OK {
+		const msg = "error sending a grpc GetInfoByDomain request"
+		appctx.GetLogger(ctx).Error().Err(err).Str("status", recipientProviderInfo.GetStatus().GetMessage()).Msg(msg)
+		return nil, errors.New(msg)
 	}
 
 	perm := UnifiedRoleToOCMPermissions(role)

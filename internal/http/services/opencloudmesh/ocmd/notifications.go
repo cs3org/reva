@@ -146,17 +146,14 @@ func (h *notifHandler) authenticate(ctx context.Context, w http.ResponseWriter, 
 		reqres.WriteError(w, r, reqres.APIErrorServerError, "error discovering the sending OCM server", nil)
 		return errors.New("unsupported sender host")
 	}
-	// Discovery may log peer-supplied response data; this route reports only
-	// fixed categories for untrusted notification senders.
-	discard := zerolog.Nop()
-	disco, err := h.ocmClient.Discover(appctx.WithLogger(ctx, &discard), base)
+	disco, err := h.ocmClient.Discover(ctx, base)
 	if err != nil {
-		notificationLog(log.Info(), n).Str("outcome", "rejected").Msg("notification sender discovery failed")
+		notificationLog(log.Info(), n).Err(err).Str("outcome", "rejected").Msg("notification sender discovery failed")
 		reqres.WriteError(w, r, reqres.APIErrorServerError, "error discovering the sending OCM server", nil)
 		return err
 	}
 	if err := verifySignature(ctx, h.ocmClient, r, body, h.endpoint, h.strictHTTPSig, disco); err != nil {
-		notificationLog(log.Info(), n).Str("outcome", "rejected").Msg("notification signature verification failed")
+		notificationLog(log.Info(), n).Err(err).Str("outcome", "rejected").Msg("notification signature verification failed")
 		reqres.WriteError(w, r, reqres.APIErrorUnauthenticated, "invalid HTTP signature", nil)
 		return err
 	}
@@ -197,5 +194,5 @@ func notificationLog(e *zerolog.Event, n *Notification) *zerolog.Event {
 	if n == nil {
 		return e
 	}
-	return e.Str("class", string(n.Class))
+	return e.Str("class", string(n.Class)).Str("peer", n.SenderDomain)
 }
