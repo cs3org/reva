@@ -340,23 +340,23 @@ func (m *mgr) getByKey(ctx context.Context, key *ocm.ShareKey) (*ocm.Share, erro
 	return nil, share.ErrShareNotFound
 }
 
-func (m *mgr) DeleteShare(ctx context.Context, user *userpb.User, ref *ocm.ShareReference) error {
+func (m *mgr) DeleteShare(ctx context.Context, user *userpb.User, ref *ocm.ShareReference) (*ocm.Share, error) {
 	m.Lock()
 	defer m.Unlock()
 
 	if err := m.load(); err != nil {
-		return err
+		return nil, err
 	}
 
 	for id, share := range m.model.Shares {
 		if sharesEqual(ref, share) {
 			if utils.UserEqual(user.Id, share.Owner) || utils.UserEqual(user.Id, share.Creator) {
 				delete(m.model.Shares, id)
-				return m.save()
+				return share, m.save()
 			}
 		}
 	}
-	return errtypes.NotFound(ref.String())
+	return nil, errtypes.NotFound(ref.String())
 }
 
 func sharesEqual(ref *ocm.ShareReference, s *ocm.Share) bool {
@@ -382,7 +382,7 @@ func receivedShareEqual(ref *ocm.ShareReference, s *ocm.ReceivedShare) bool {
 	return false
 }
 
-func (m *mgr) UpdateShare(ctx context.Context, user *userpb.User, ref *ocm.ShareReference, f ...*ocm.UpdateOCMShareRequest_UpdateField) (*ocm.Share, error) {
+func (m *mgr) UpdateShare(ctx context.Context, user *userpb.User, ref *ocm.ShareReference, f ...*ocm.UpdateOCMShareRequest_UpdateField) (*share.ShareUpdate, error) {
 	m.Lock()
 	defer m.Unlock()
 
@@ -409,6 +409,7 @@ func (m *mgr) UpdateShare(ctx context.Context, user *userpb.User, ref *ocm.Share
 	if !utils.UserEqual(user.Id, s.Owner) && !utils.UserEqual(user.Id, s.Creator) {
 		return nil, share.ErrShareNotFound
 	}
+	before := cloneShare(s).AccessMethods
 
 	for _, field := range f {
 		switch u := field.Field.(type) {
@@ -432,7 +433,10 @@ func (m *mgr) UpdateShare(ctx context.Context, user *userpb.User, ref *ocm.Share
 		return nil, errors.Wrap(err, "error saving model")
 	}
 
-	return s, nil
+	return &share.ShareUpdate{
+		After:              s,
+		PermissionsChanged: share.PermissionsChanged(before, s.AccessMethods),
+	}, nil
 }
 
 func mergeAccessMethod(s *ocm.Share, incoming *ocm.AccessMethod) error {
@@ -601,11 +605,12 @@ func (m *mgr) GetReceivedShare(ctx context.Context, user *userpb.User, ref *ocm.
 	return nil, errtypes.NotFound(ref.String())
 }
 
-func (m *mgr) UpdateReceivedShare(ctx context.Context, user *userpb.User, share *ocm.ReceivedShare, fieldMask *field_mask.FieldMask) (*ocm.ReceivedShare, error) {
-	rs, err := m.GetReceivedShare(ctx, user, &ocm.ShareReference{Spec: &ocm.ShareReference_Id{Id: share.Id}})
+func (m *mgr) UpdateReceivedShare(ctx context.Context, user *userpb.User, s *ocm.ReceivedShare, fieldMask *field_mask.FieldMask) (*share.ReceivedShareUpdate, error) {
+	rs, err := m.GetReceivedShare(ctx, user, &ocm.ShareReference{Spec: &ocm.ShareReference_Id{Id: s.Id}})
 	if err != nil {
 		return nil, err
 	}
+	before := cloneReceivedShare(rs)
 
 	m.Lock()
 	defer m.Unlock()
@@ -617,8 +622,8 @@ func (m *mgr) UpdateReceivedShare(ctx context.Context, user *userpb.User, share 
 	for _, mask := range fieldMask.Paths {
 		switch mask {
 		case "state":
-			rs.State = share.State
-			m.model.ReceivedShares[share.Id.OpaqueId].State = share.State
+			rs.State = s.State
+			m.model.ReceivedShares[s.Id.OpaqueId].State = s.State
 		// TODO case "mount_point":
 		default:
 			return nil, errtypes.NotSupported("updating " + mask + " is not supported")
@@ -629,7 +634,7 @@ func (m *mgr) UpdateReceivedShare(ctx context.Context, user *userpb.User, share 
 		return nil, errors.Wrap(err, "error saving model")
 	}
 
-	return rs, nil
+	return &share.ReceivedShareUpdate{Before: before, After: rs}, nil
 }
 
 func (m *mgr) GetEmbeddedPayload(ctx context.Context, user *userpb.User, share *ocm.ReceivedShare) (string, error) {
