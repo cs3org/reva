@@ -1302,8 +1302,8 @@ func TestDiscoverPreservesFinalSizeAndPolicyErrors(t *testing.T) {
 				if errors.Is(err, ErrResponseTooLarge) || errors.Is(err, client.ErrPolicyViolation) {
 					t.Fatalf("generic response error leaked a sentinel: %v", err)
 				}
-				if !strings.Contains(string(ie), "Invalid response") {
-					t.Fatalf("error = %v, want Invalid response", err)
+				if !strings.Contains(string(ie), "valid OCM discovery endpoint") && !strings.Contains(string(ie), "Invalid response") {
+					t.Fatalf("error = %v, want response error", err)
 				}
 				if strings.Contains(string(ie), "Invalid payload") {
 					t.Fatalf("got payload error, want response error: %v", err)
@@ -1614,4 +1614,57 @@ func (s *statusCaptureTransport) RoundTrip(req *http.Request) (*http.Response, e
 		s.status = resp.StatusCode
 	}
 	return resp, err
+}
+
+func TestDiscoverReportsTheCause(t *testing.T) {
+	dialErr := errors.New("connection refused by peer")
+	valid := `{"enabled":true,"endPoint":"https://peer.example/ocm","capabilities":["notifications"]}`
+	for _, tc := range []struct {
+		name    string
+		status  int
+		body    string
+		dialErr error
+		wantErr string
+		wantLog []string
+	}{
+		{name: "not reachable", dialErr: dialErr, wantErr: dialErr.Error(), wantLog: []string{dialErr.Error()}},
+		{name: "error status", status: 404, body: "nothing here", wantErr: "404 Not Found", wantLog: []string{"404 Not Found", "nothing here"}},
+		{name: "empty", status: 200, wantErr: "Invalid response on OCM discovery"},
+		{name: "long body", status: 502, body: strings.Repeat("a", 5000), wantErr: "502", wantLog: []string{strings.Repeat("a", 4096) + "... (truncated)"}},
+		{name: "malformed", status: 200, body: "not JSON", wantErr: "Invalid payload", wantLog: []string{"not JSON", "invalid character"}},
+		{name: "valid", status: 200, body: valid, wantLog: []string{"notifications", "https://peer.example/ocm"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var logs bytes.Buffer
+			logger := zerolog.New(&logs)
+			c := NewClient(time.Second, false)
+			c.client.Transport = roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+				if tc.dialErr != nil {
+					return nil, tc.dialErr
+				}
+				return &http.Response{
+					StatusCode: tc.status, Status: fmt.Sprintf("%d %s", tc.status, http.StatusText(tc.status)),
+					Header: http.Header{}, Body: io.NopCloser(strings.NewReader(tc.body)),
+				}, nil
+			})
+			_, err := c.Discover(appctx.WithLogger(t.Context(), &logger), "peer.example")
+			if tc.wantErr == "" && err != nil || tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
+				t.Fatalf("error %v, want %q", err, tc.wantErr)
+			}
+			if tc.dialErr != nil && !errors.Is(err, tc.dialErr) {
+				t.Fatalf("cause lost: %v", err)
+			}
+			// The last line is the warning, or the discovery document.
+			lines := strings.Split(strings.TrimSpace(logs.String()), "\n")
+			remote := "https://peer.example/.well-known/ocm"
+			if len(lines) == 2 {
+				remote = "https://peer.example/ocm-provider"
+			}
+			for _, s := range append(tc.wantLog, remote) {
+				if !strings.Contains(lines[len(lines)-1], s) {
+					t.Errorf("%q not logged: %s", s, logs.String())
+				}
+			}
+		})
+	}
 }

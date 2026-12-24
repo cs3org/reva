@@ -275,7 +275,7 @@ func (h *sharesHandler) CreateShare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := verifySignature(ctx, h.ocmClient, r, body, h.endpoint, h.strictHTTPSig, disco); err != nil {
-		reqres.WriteError(w, r, reqres.APIErrorUnauthenticated, "invalid HTTP signature", err)
+		reqres.WriteError(w, r, reqres.APIErrorUnauthenticated, "invalid HTTP signature", fmt.Errorf("signature of %s: %w", sender.Idp, err))
 		return
 	}
 

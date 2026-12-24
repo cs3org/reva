@@ -119,7 +119,7 @@ func (h *invitesHandler) AcceptInvite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := verifySignature(ctx, h.ocmClient, r, body, h.endpoint, h.strictHTTPSig, disco); err != nil {
-		reqres.WriteError(w, r, reqres.APIErrorUntrustedService, "invalid HTTP signature", err)
+		reqres.WriteError(w, r, reqres.APIErrorUntrustedService, "invalid HTTP signature", fmt.Errorf("signature of %s: %w", req.RecipientProvider, err))
 		return
 	}
 
