@@ -43,10 +43,8 @@ import (
 	rpc "github.com/cs3org/go-cs3apis/cs3/rpc/v1beta1"
 	ocm "github.com/cs3org/go-cs3apis/cs3/sharing/ocm/v1beta1"
 	"github.com/cs3org/reva/v3/internal/http/services/wellknown"
-	"github.com/cs3org/reva/v3/pkg/appctx"
 	"github.com/cs3org/reva/v3/pkg/errtypes"
 	"github.com/cs3org/reva/v3/pkg/ocm/client"
-	"github.com/rs/zerolog"
 	"github.com/studio-b12/gowebdav"
 	"google.golang.org/grpc"
 )
@@ -824,25 +822,6 @@ func writeWebDAVPropfind(w http.ResponseWriter, isDir bool) {
 	_, _ = w.Write([]byte(webDAVPropfindXML(isDir)))
 }
 
-func legacyCreateShareBody(senderAddr string) []byte {
-	body, _ := json.Marshal(map[string]any{
-		"shareWith":    "marie@local.example.org",
-		"name":         "test.txt",
-		"providerId":   "provider-id",
-		"owner":        fmt.Sprintf("einstein@%s", senderAddr),
-		"sender":       fmt.Sprintf("einstein@%s", senderAddr),
-		"shareType":    "user",
-		"resourceType": "file",
-		"protocol": map[string]any{
-			"name": "ocm10format",
-			"options": map[string]any{
-				"sharedSecret": "secret",
-			},
-		},
-	})
-	return body
-}
-
 func discoveryAndDAVServer(t *testing.T, discoHits, davHits *int, isDir bool) *httptest.Server {
 	t.Helper()
 	mux := http.NewServeMux()
@@ -979,100 +958,44 @@ func TestGowebDAVPublicOnlyTransportRejectsHTTPSDowngrade(t *testing.T) {
 	}
 }
 
-func TestCreateShareLegacyWebDAVStatUsesStoredTransport(t *testing.T) {
-	t.Run("default probe is blocked before the dav server receives a request", func(t *testing.T) {
-		var discoHits, davHits int
-		srv := discoveryAndDAVServer(t, &discoHits, &davHits, true)
-		defer srv.Close()
+func TestCreateShareReadsOnlyTheNewForm(t *testing.T) {
+	const secret = "incoming-create-share-secret"
+	tests := []struct {
+		name     string
+		protocol map[string]any
+		want     int
+	}{
+		{"relative uri", map[string]any{"webdav": map[string]any{"uri": "item", "sharedSecret": secret, "permissions": []string{"read"}}}, http.StatusCreated},
+		{"no uri", map[string]any{"webdav": map[string]any{"sharedSecret": secret, "permissions": []string{"read"}}}, http.StatusBadRequest},
+		{"OCM 1.0", map[string]any{"name": "webdav", "options": map[string]any{"sharedSecret": secret}}, http.StatusBadRequest},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := ocmDiscoveryServer(t, "webdav", "file")
+			defer srv.Close()
+			gw := &sharesMockGW{createResp: &ocmincoming.CreateOCMIncomingShareResponse{Status: &rpc.Status{Code: rpc.Code_CODE_OK}}}
+			stampGateway(gw)
 
-		h := initSharesHandler(t, &config{})
-		h.ocmClient = NewPublicOnlyClientWithConfig(client.TransportConfig{
-			Timeout:       10 * time.Second,
-			AllowLoopback: true,
+			var logs bytes.Buffer
+			rr := postShareLogged(t, initSharesHandler(t, &config{AllowLoopbackFederation: true}), shareBody(srv.Listener.Addr().String(), "file", tt.protocol), &logs)
+			if rr.Code != tt.want {
+				t.Fatalf("CreateShare() status = %d, want %d", rr.Code, tt.want)
+			}
+			if stored := gw.createCalls == 1; stored != (tt.want == http.StatusCreated) {
+				t.Errorf("stored = %v with status %d", stored, rr.Code)
+			}
+			if strings.Contains(rr.Body.String(), secret) {
+				t.Errorf("answer contains the secret: %s", rr.Body)
+			}
+			if rr.Code == http.StatusCreated && (strings.Contains(logs.String(), secret) || !strings.Contains(logs.String(), secretLogPlaceholder)) {
+				t.Errorf("secret not masked in the log: %s", logs.String())
+			}
 		})
-		stampGateway(&sharesMockGW{
-			createResp: &ocmincoming.CreateOCMIncomingShareResponse{
-				Status: &rpc.Status{Code: rpc.Code_CODE_OK},
-			},
-		})
-
-		req := httptest.NewRequest(http.MethodPost, "/ocm/shares", bytes.NewReader(legacyCreateShareBody(srv.Listener.Addr().String())))
-		req.Header.Set("Content-Type", "application/json")
-		req.RemoteAddr = "192.0.2.15:12345"
-		rr := httptest.NewRecorder()
-		h.CreateShare(rr, req)
-
-		if discoHits == 0 {
-			t.Fatal("discovery must run so the Stat probe is reached")
-		}
-		if davHits != 0 {
-			t.Fatalf("dav hits = %d, want 0 (probe must refuse loopback)", davHits)
-		}
-	})
-
-	t.Run("allow_loopback_federation stats the remote resource", func(t *testing.T) {
-		const incomingSecret = "incoming-create-share-secret"
-		var davHits int
-		srv := discoveryAndDAVServer(t, nil, &davHits, true)
-		defer srv.Close()
-
-		h := initSharesHandler(t, &config{AllowLoopbackFederation: true})
-		stampGateway(&sharesMockGW{
-			createResp: &ocmincoming.CreateOCMIncomingShareResponse{
-				Status: &rpc.Status{Code: rpc.Code_CODE_OK},
-			},
-		})
-
-		body, err := json.Marshal(map[string]any{
-			"shareWith":    "marie@local.example.org",
-			"name":         "test.txt",
-			"providerId":   "provider-id",
-			"owner":        fmt.Sprintf("einstein@%s", srv.Listener.Addr().String()),
-			"sender":       fmt.Sprintf("einstein@%s", srv.Listener.Addr().String()),
-			"shareType":    "user",
-			"resourceType": "file",
-			"protocol": map[string]any{
-				"name": "ocm10format",
-				"options": map[string]any{
-					"sharedSecret": incomingSecret,
-				},
-			},
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		var logBuf bytes.Buffer
-		logger := zerolog.New(&logBuf)
-		req := httptest.NewRequest(http.MethodPost, "/ocm/shares", bytes.NewReader(body))
-		req.Header.Set("Content-Type", "application/json")
-		req.RemoteAddr = "192.0.2.15:12345"
-		req = req.WithContext(appctx.WithLogger(req.Context(), &logger))
-		rr := httptest.NewRecorder()
-		h.CreateShare(rr, req)
-
-		if rr.Code != http.StatusCreated {
-			t.Fatalf("CreateShare() status = %d, want %d", rr.Code, http.StatusCreated)
-		}
-		if davHits == 0 {
-			t.Fatal("expected the legacy WebDAV Stat probe to reach the server")
-		}
-		logs := logBuf.String()
-		if strings.Contains(logs, incomingSecret) {
-			t.Fatalf("CreateOCMIncomingShare logs contain secret: %s", logs)
-		}
-		if !strings.Contains(logs, "CreateOCMIncomingShare payload") || !strings.Contains(logs, "provider-id") {
-			t.Fatalf("CreateOCMIncomingShare logs missing payload fields: %s", logs)
-		}
-		if !strings.Contains(logs, secretLogPlaceholder) {
-			t.Fatalf("CreateOCMIncomingShare logs missing placeholder: %s", logs)
-		}
-	})
+	}
 }
 
 func TestCreateShareAsksIfFileIsFolder(t *testing.T) {
 	const file, folder = ocm.SharedResourceType_SHARE_RESOURCE_TYPE_FILE, ocm.SharedResourceType_SHARE_RESOURCE_TYPE_CONTAINER
-	legacy := map[string]any{"name": "webdav", "options": map[string]any{"sharedSecret": "secret"}}
 	webdav := func(uri string, requirements ...string) map[string]any {
 		return map[string]any{"webdav": map[string]any{
 			"uri": uri, "sharedSecret": "secret", "permissions": []string{"read"}, "requirements": requirements,
@@ -1088,7 +1011,6 @@ func TestCreateShareAsksIfFileIsFolder(t *testing.T) {
 		wantAsks int
 		want     ocm.SharedResourceType
 	}{
-		{name: "folder in the old format", protocol: legacy, isDir: true, wantAsks: 1, want: folder},
 		{name: "folder", protocol: webdav(nextcloud), isDir: true, wantAsks: 1, want: folder},
 		{name: "file", protocol: webdav(nextcloud), wantAsks: 1, want: file},
 		{name: "no answer in time", protocol: webdav(nextcloud), isDir: true, noAnswer: true, wantAsks: 1, want: file},

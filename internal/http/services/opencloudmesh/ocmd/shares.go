@@ -104,7 +104,7 @@ func (h *sharesHandler) init(c *config) error {
 	}
 	tcfg.AllowedFederationCIDRs = allowedCIDRs
 
-	// Inbound discovery and legacy WebDAV probing share this TransportConfig,
+	// Inbound discovery and WebDAV probing share this TransportConfig,
 	// so both use the same address and transport policy.
 	// One public-only OCMClient so Discover and ExchangeToken share the same dial guard.
 	// A discovered token URL cannot skip policy by using a second, unguarded client.
@@ -284,7 +284,7 @@ func (h *sharesHandler) CreateShare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	protocols, _, err := h.getAndResolveProtocols(req.Protocols, req.ResourceType, disco)
+	protocols, err := h.getAndResolveProtocols(req.Protocols, req.ResourceType, disco)
 	if err != nil || len(protocols) == 0 {
 		rejectShare(w, r, err)
 		return
@@ -497,12 +497,11 @@ func getOCMShareType(st string) ocm.RecipientType {
 	}
 }
 
-func (h *sharesHandler) getAndResolveProtocols(p Protocols, resType string, disco *wellknown.OcmDiscoveryData) (protos []*ocm.Protocol, legacy bool, err error) {
-	protos = make([]*ocm.Protocol, 0, len(p))
-	legacy = false
+func (h *sharesHandler) getAndResolveProtocols(p Protocols, resType string, disco *wellknown.OcmDiscoveryData) ([]*ocm.Protocol, error) {
+	protos := make([]*ocm.Protocol, 0, len(p))
 
 	if err := ScreenIncomingWebapps(p, h.receiverWebappTargets(), h.receiverAdmitMFA()); err != nil {
-		return nil, false, err
+		return nil, err
 	}
 
 	for _, data := range p {
@@ -519,7 +518,7 @@ func (h *sharesHandler) getAndResolveProtocols(p Protocols, resType string, disc
 			}
 		}
 		if protoInfo == nil {
-			return nil, false, fmt.Errorf("the remote OCM server does not advertise the %s OCM protocol for %s", protocolName, resType)
+			return nil, fmt.Errorf("the remote OCM server does not advertise the %s OCM protocol for %s", protocolName, resType)
 		}
 
 		switch protocolName {
@@ -528,13 +527,13 @@ func (h *sharesHandler) getAndResolveProtocols(p Protocols, resType string, disc
 		case "webapp":
 			opts := ocmProto.GetWebappOptions()
 			if opts == nil {
-				return nil, false, errors.New("protocol webapp missing options")
+				return nil, errors.New("protocol webapp missing options")
 			}
 			if _, tokenErr := WebappTokenEndpoint(disco); tokenErr != nil {
-				return nil, false, tokenErr
+				return nil, tokenErr
 			}
 			if _, uriErr := ValidateAbsoluteWebappURI(opts.Uri); uriErr != nil {
-				return nil, false, uriErr
+				return nil, uriErr
 			}
 			protos = append(protos, ocmProto)
 			continue
@@ -542,19 +541,19 @@ func (h *sharesHandler) getAndResolveProtocols(p Protocols, resType string, disc
 			protos = append(protos, ocmProto)
 			continue
 		default:
-			return nil, false, fmt.Errorf("unsupported OCM protocol: %s", protocolName)
+			return nil, fmt.Errorf("unsupported OCM protocol: %s", protocolName)
 		}
 
 		// Absolute URIs should already be clean sender-owned endpoints. Validate
 		// again here so malformed values fail before any discovery-based rewriting.
 		if err := validateProtocolURI(protocolName, uri); err != nil {
-			return nil, false, err
+			return nil, err
 		}
 
 		// If the `uri` contains a hostname, use it as is
 		u, err := url.Parse(uri)
 		if err != nil {
-			return nil, false, errors.Wrapf(err, "error parsing protocol URI '%s'", uri)
+			return nil, errors.Wrapf(err, "error parsing protocol URI '%s'", uri)
 		}
 		if u.Host != "" {
 			protos = append(protos, ocmProto)
@@ -562,26 +561,23 @@ func (h *sharesHandler) getAndResolveProtocols(p Protocols, resType string, disc
 		}
 
 		// otherwise use as endpoint the owner's server from the payload, if found:
-		// this can be accepted for `webdav` legacy shares where the `uri` is actually a
-		// (relative) path or missing
+		// this can be accepted for `webdav` shares where the `uri` is actually a (relative) path
 		if protocolName != "webdav" {
-			return nil, false, fmt.Errorf("invalid protocol URI: missing host for protocol '%s'", protocolName)
+			return nil, fmt.Errorf("invalid protocol URI: missing host for protocol '%s'", protocolName)
 		}
 		protoRoot, ok := protoInfo.(string)
 		if !ok {
-			return nil, false, fmt.Errorf("missing host in URI '%s' and root webdav path not advertised by the remote OCM server", uri)
+			return nil, fmt.Errorf("missing host in URI '%s' and root webdav path not advertised by the remote OCM server", uri)
 		}
 
 		u, err = url.Parse(disco.Endpoint)
 		if err != nil {
-			return nil, false, errors.Wrapf(err, "error parsing remote OCM endpoint '%s'", disco.Endpoint)
+			return nil, errors.Wrapf(err, "error parsing remote OCM endpoint '%s'", disco.Endpoint)
 		}
 		if strings.HasPrefix(uri, "/") {
 			u.Path = uri
 		} else if uri == "" {
-			// case of an OCM v1.0 share with no uri, use root
-			u.Path = protoRoot
-			legacy = true
+			return nil, errors.New("protocol webdav missing uri")
 		} else {
 			// relative uri: prepend the found protocol root
 			u.Path = filepath.Join(protoRoot, uri)
@@ -590,7 +586,7 @@ func (h *sharesHandler) getAndResolveProtocols(p Protocols, resType string, disc
 		protos = append(protos, ocmProto)
 	}
 
-	return protos, legacy, nil
+	return protos, nil
 }
 
 type statusWriter struct {

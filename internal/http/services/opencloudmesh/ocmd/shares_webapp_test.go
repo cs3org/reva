@@ -408,12 +408,12 @@ func TestCreateShareWebappIngest(t *testing.T) {
 			Permissions: []string{"read"}, Requirements: []string{"must-exchange-token"},
 			Targets: []string{"blank"},
 		}
-		protos, legacy, err := h.getAndResolveProtocols(Protocols{first, second}, "file", &wellknown.OcmDiscoveryData{})
+		protos, err := h.getAndResolveProtocols(Protocols{first, second}, "file", &wellknown.OcmDiscoveryData{})
 		if err == nil || !strings.Contains(err.Error(), "ambiguous") {
 			t.Fatalf("err %v", err)
 		}
-		if protos != nil || legacy {
-			t.Fatalf("protocols %#v legacy %v", protos, legacy)
+		if protos != nil {
+			t.Fatalf("protocols %#v", protos)
 		}
 		if hits.Load() != before {
 			t.Fatalf("discovery hits %d", hits.Load()-before)
@@ -423,7 +423,7 @@ func TestCreateShareWebappIngest(t *testing.T) {
 	t.Run("typed nil webapp does not discover", func(t *testing.T) {
 		before := hits.Load()
 		h := webappReceiveHandler(t, []string{"blank"})
-		_, _, err := h.getAndResolveProtocols(Protocols{(*Webapp)(nil)}, "file", &wellknown.OcmDiscoveryData{})
+		_, err := h.getAndResolveProtocols(Protocols{(*Webapp)(nil)}, "file", &wellknown.OcmDiscoveryData{})
 		if err == nil || !strings.Contains(err.Error(), "nil webapp") {
 			t.Fatalf("err %v", err)
 		}

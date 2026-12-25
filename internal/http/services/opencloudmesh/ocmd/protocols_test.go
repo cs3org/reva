@@ -45,7 +45,7 @@ func TestUnmarshalProtocol(t *testing.T) {
 		},
 		{
 			raw: `{"name":"foo","options":{"unsupported":"value"}}`,
-			err: "missing sharedSecret from options",
+			err: "protocol options not supported",
 		},
 		{
 			raw: `{"name":"foo","options":"super-secret-value"}`,
@@ -53,17 +53,11 @@ func TestUnmarshalProtocol(t *testing.T) {
 		},
 		{
 			raw: `{"name":"foo","options":{"sharedSecret":["super-secret-value"]}}`,
-			err: "missing sharedSecret from options",
+			err: "protocol options not supported",
 		},
 		{
-			raw: `{"name":"ocm10format","options":{"sharedSecret":"secret"}}`,
-			expected: []Protocol{
-				&WebDAV{
-					SharedSecret: "secret",
-					Permissions:  []string{"read", "write", "share"},
-					URI:          "",
-				},
-			},
+			raw: `{"name":"ocm10format","options":{"sharedSecret":"super-secret-value"}}`,
+			err: "protocol options not supported",
 		},
 		{
 			raw: `{"name":"multi","options":{},"webdav":{"sharedSecret":"secret","permissions":["read","write"],"requirements":["req"],"uri":"https://example.org"}}`,
