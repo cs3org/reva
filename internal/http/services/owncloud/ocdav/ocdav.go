@@ -65,6 +65,9 @@ const (
 
 var (
 	errInvalidValue = errors.New("invalid value")
+	// errDestinationOutsideShare is a destination the caller may not use: not
+	// below the endpoint, or in another OCM share than the source
+	errDestinationOutsideShare = errors.New("destination is outside the share")
 
 	nameRules = [...]nameRule{
 		nameNotEmpty{},
@@ -359,6 +362,15 @@ func addAccessHeaders(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// destinationErrorStatus is the status for a Destination header that
+// extractDestination refused.
+func destinationErrorStatus(err error) int {
+	if errors.Is(err, errDestinationOutsideShare) {
+		return http.StatusForbidden
+	}
+	return http.StatusBadRequest
+}
+
 func extractDestination(r *http.Request, ns string) (string, error) {
 	dstHeader := r.Header.Get(HeaderDestination)
 	if dstHeader == "" {
@@ -370,6 +382,17 @@ func extractDestination(r *http.Request, ns string) (string, error) {
 	}
 
 	baseURI := r.Context().Value(ctxKeyBaseURI).(string)
+	if route, ok := r.Context().Value(ctxOCM).(ocmRoute); ok {
+		rel, found := strings.CutPrefix(dstURL.Path, baseURI+"/")
+		if !found {
+			return "", errDestinationOutsideShare
+		}
+		internalPath, err := route.destination(rel)
+		if err != nil {
+			return "", err
+		}
+		return path.Join(ns, internalPath), nil
+	}
 	// TODO check if path is on same storage, return 502 on problems, see https://tools.ietf.org/html/rfc4918#section-9.9.4
 	// Strip the base URI from the destination. The destination might contain redirection prefixes which need to be handled
 	destination := strings.TrimPrefix(dstURL.Path, baseURI)

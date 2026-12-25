@@ -351,25 +351,28 @@ func (s *svc) ocm(base string) enterFunc {
 			return nil, "", false
 		}
 
-		// Basic auth does not carry the shareId, so recover the canonical one
-		// through a token lookup.
-		if mode == "legacy" && ocmshare == "" {
-			shareRes, shareErr := c.GetOCMShareByToken(ctx, &ocmv1beta1.GetOCMShareByTokenRequest{Token: token})
-			if shareErr == nil && shareRes.GetStatus().GetCode() == rpc.Code_CODE_OK {
-				ocmshare = shareRes.GetShare().GetId().GetOpaqueId()
+		// Basic auth and a request for the bare root do not carry the shareId, so
+		// look it up. The secret itself must not end up in paths and logs.
+		if ocmshare == "" && authType == "ocmshares" {
+			shareRes, err := c.GetOCMShareByToken(ctx, &ocmv1beta1.GetOCMShareByTokenRequest{Token: token})
+			if err != nil || shareRes.GetStatus().GetCode() != rpc.Code_CODE_OK {
+				log.Error().Err(err).Stringer("code", shareRes.GetStatus().GetCode()).Str("remote", r.RemoteAddr).Str("mode", mode).Msg("error getting the share in remote OCM access")
+				w.WriteHeader(http.StatusInternalServerError)
+				return nil, "", false
 			}
+			ocmshare = shareRes.GetShare().GetId().GetOpaqueId()
 		}
 
-		internalPath, updateIncomingURL := ocmInternalPath(authType, token, ocmshare, relPath)
+		internalPath := path.Join("/", ocmshare, relPath)
 		r.URL.Path = internalPath
-		if updateIncomingURL {
+		if authType == "ocmexchangedtoken" {
 			ctx = context.WithValue(ctx, ctxKeyIncomingURL, internalPath)
 		}
 
 		ctx = appctx.ContextSetToken(ctx, authRes.Token)
 		ctx = appctx.ContextSetUser(ctx, authRes.User)
 		ctx = metadata.AppendToOutgoingContext(ctx, appctx.TokenHeader, authRes.Token)
-		ctx = context.WithValue(ctx, ctxOCM, true)
+		ctx = context.WithValue(ctx, ctxOCM, ocmRoute{shareID: ocmshare, shareInURL: mode == "bearer"})
 		ctx = context.WithValue(ctx, ctxKeyBaseURI, base)
 
 		log.Info().Str("mode", mode).Str("ocmshare", ocmshare).Interface("user", authRes.User).Msg("remote OCM access authenticated")
