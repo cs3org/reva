@@ -59,11 +59,11 @@ func TestRegistryDispatchOutcomes(t *testing.T) {
 	}
 
 	req, err := r.Parse([]byte(`{"notificationType":"REQUEST_SHARE","senderDomain":"b.example.org","resourceType":"collection"}`))
-	if code, ok := NotificationErrorCodeOf(err); !ok || code != NotificationErrNotImplemented || req.Class != NotificationClassRequest {
-		t.Fatalf("request status %v", err)
+	if code, ok := NotificationErrorCodeOf(err); !ok || code != NotificationErrMissingField || req.Class != NotificationClassMalformed {
+		t.Fatalf("request without a collection status %v", err)
 	}
-	if out, err := r.Dispatch(ctx, req); out != DispatchNotImplemented || err != nil {
-		t.Fatalf("request %s %v", out, err)
+	if out, err := r.Dispatch(ctx, req); out != DispatchIgnored || err != nil {
+		t.Fatalf("request without a collection %s %v", out, err)
 	}
 }
 
@@ -90,7 +90,7 @@ func TestRegistryRegistrationRules(t *testing.T) {
 	if err := r.SetHandler(NotificationShareAccepted, nil); err == nil {
 		t.Fatal("nil handler accepted")
 	}
-	for _, typ := range []string{NotificationRequestShare, NotificationRequestReshare, "OCM_SERVER_ADDED", "OCM_SERVER_REMOVED"} {
+	for _, typ := range []string{NotificationRequestShare, NotificationRequestReshare, "OCM_SERVER_ADDED", "OCM_SERVER_LEFT"} {
 		if err := r.SetHandler(typ, h); err == nil {
 			t.Fatalf("request %q has a handler slot", typ)
 		}

@@ -32,6 +32,7 @@ import (
 	rpc "github.com/cs3org/go-cs3apis/cs3/rpc/v1beta1"
 	"github.com/cs3org/reva/v3/internal/http/services/reqres"
 	"github.com/cs3org/reva/v3/pkg/appctx"
+	"github.com/cs3org/reva/v3/pkg/errtypes"
 	"github.com/cs3org/reva/v3/pkg/service"
 	"github.com/cs3org/reva/v3/pkg/utils"
 	"github.com/rs/zerolog"
@@ -47,11 +48,15 @@ type notifHandler struct {
 	ocmClient         *OCMClient
 }
 
-func (h *notifHandler) init(c *config) {
+func (h *notifHandler) init(c *config) error {
 	h.registry = NewNotificationRegistry()
 	h.endpoint = c.Endpoint
 	h.strictHTTPSig = c.HTTPSigMode == "strict"
 	h.trustForwardedFor = c.TrustForwardedFor
+	return errors.Join(
+		h.registry.SetHandler(NotificationShareUnshared, TypeHandlerFunc(handleGrantNotification)),
+		h.registry.SetHandler(NotificationShareChangePermission, TypeHandlerFunc(handleGrantNotification)),
+	)
 }
 
 // Notifications receives OCM notifications and returns an empty 201 on success.
@@ -81,8 +86,15 @@ func (h *notifHandler) Notifications(w http.ResponseWriter, r *http.Request) {
 	outcome, err := h.registry.Dispatch(ctx, n)
 	switch {
 	case err != nil:
-		notificationLog(log.Warn(), n).Str("outcome", "failed").Msg("OCM notification handler failed")
-		reqres.WriteError(w, r, reqres.APIErrorServerError, "error handling OCM notification", nil)
+		notificationLog(log.Warn(), n).Err(err).Str("type", n.Type).Interface("file", n.File).Str("outcome", "failed").Msg("OCM notification handler failed")
+		switch err.(type) {
+		case errtypes.IsNotSupported:
+			reqres.WriteError(w, r, reqres.APIErrorUnimplemented, "change not supported", nil)
+		case errtypes.IsBadRequest:
+			reqres.WriteError(w, r, reqres.APIErrorInvalidParameter, "invalid change", nil)
+		default:
+			reqres.WriteError(w, r, reqres.APIErrorServerError, "error handling OCM notification", nil)
+		}
 		return
 	case outcome == DispatchNotImplemented || (outcome == DispatchIgnored && n.Class == NotificationClassSpec):
 		notificationLog(log.Info(), n).Str("outcome", string(DispatchNotImplemented)).Msg("OCM notification type not implemented")
@@ -90,6 +102,8 @@ func (h *notifHandler) Notifications(w http.ResponseWriter, r *http.Request) {
 		return
 	case outcome == DispatchIgnored:
 		notificationLog(log.Info(), n).Str("outcome", string(outcome)).Msg("OCM notification ignored")
+	default:
+		notificationLog(log.Info(), n).Str("type", n.Type).Interface("file", n.File).Str("outcome", string(outcome)).Msg("OCM notification handled")
 	}
 	w.WriteHeader(http.StatusCreated)
 }
@@ -152,7 +166,9 @@ func (h *notifHandler) authenticate(ctx context.Context, w http.ResponseWriter, 
 		reqres.WriteError(w, r, reqres.APIErrorServerError, "error discovering the sending OCM server", nil)
 		return err
 	}
-	if err := verifySignature(ctx, h.ocmClient, r, body, h.endpoint, h.strictHTTPSig, disco); err != nil {
+	// A share is only changed by a signed notification.
+	strict := h.strictHTTPSig || n.Type == NotificationShareUnshared || n.Type == NotificationShareChangePermission
+	if err := verifySignature(ctx, h.ocmClient, r, body, h.endpoint, strict, disco); err != nil {
 		notificationLog(log.Info(), n).Err(err).Str("outcome", "rejected").Msg("notification signature verification failed")
 		reqres.WriteError(w, r, reqres.APIErrorUnauthenticated, "invalid HTTP signature", nil)
 		return err

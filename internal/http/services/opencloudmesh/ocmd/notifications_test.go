@@ -31,6 +31,7 @@ import (
 	"testing"
 
 	gateway "github.com/cs3org/go-cs3apis/cs3/gateway/v1beta1"
+	incoming "github.com/cs3org/go-cs3apis/cs3/ocm/incoming/v1beta1"
 	ocmprovider "github.com/cs3org/go-cs3apis/cs3/ocm/provider/v1beta1"
 	rpc "github.com/cs3org/go-cs3apis/cs3/rpc/v1beta1"
 	"github.com/cs3org/reva/v3/internal/http/services/reqres"
@@ -125,17 +126,49 @@ func checkResponse(t *testing.T, rr *httptest.ResponseRecorder, status int, apiC
 	}
 }
 
+type grantGW struct {
+	notificationsMockGW
+	status *rpc.Status
+	err    error
+}
+
+func (g *grantGW) DeleteOCMIncomingShare(context.Context, *incoming.DeleteOCMIncomingShareRequest, ...grpc.CallOption) (*incoming.DeleteOCMIncomingShareResponse, error) {
+	return &incoming.DeleteOCMIncomingShareResponse{Status: g.status}, g.err
+}
+
+func TestFailedShareChangeIsAServerError(t *testing.T) {
+	key := newSigningKey(t)
+	peer := signingServer(t, key)
+	t.Cleanup(peer.Close)
+	body := `{"notificationType":"SHARE_UNSHARED","senderDomain":"` + peer.Listener.Addr().String() + `","resourceType":"file","notification":{"file":{"providerId":"42"}}}`
+	for name, gw := range map[string]*grantGW{
+		"refused":       {status: &rpc.Status{Code: rpc.Code_CODE_PERMISSION_DENIED}},
+		"gateway error": {status: &rpc.Status{Code: rpc.Code_CODE_OK}, err: errors.New("gateway error")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			req := newNotificationTestRequest(http.MethodPost, notificationTestEndpoint, body)
+			req.Header.Set("Content-Type", "application/json")
+			if err := key.Sign(req, []byte(body)); err != nil {
+				t.Fatal(err)
+			}
+			rr := httptest.NewRecorder()
+			handlerFor(newNotificationTestService(t, "permissive", gw)).ServeHTTP(rr, req)
+			checkResponse(t, rr, http.StatusInternalServerError, reqres.APIErrorServerError)
+		})
+	}
+}
+
 func TestNotificationsReceiverMatrix(t *testing.T) {
 	s, host := newNotificationsService(t)
 	h := handlerFor(s)
 	calls := 0
-	for _, typ := range []string{NotificationShareUnshared, NotificationUserRemoved} {
+	for _, typ := range []string{NotificationShareAccepted, NotificationUserRemoved} {
 		if err := s.notifications.registry.SetHandler(typ, TypeHandlerFunc(func(context.Context, *Notification) error { calls++; return nil })); err != nil {
 			t.Fatal(err)
 		}
 	}
 	envelope := `"senderDomain":"` + host + `","resourceType":"file"`
-	valid := `{"notificationType":"SHARE_UNSHARED",` + envelope + `,"notification":{"file":{"providerId":"42"}}}`
+	valid := `{"notificationType":"SHARE_ACCEPTED",` + envelope + `,"notification":{"file":{"providerId":"42"}}}`
 	for _, tc := range []struct {
 		name, contentType, body string
 		status, calls           int
@@ -145,7 +178,7 @@ func TestNotificationsReceiverMatrix(t *testing.T) {
 		{"known", "application/json", valid, 201, 1, "", false},
 		{"charset", "application/json; charset=utf-8", valid, 201, 1, "", false},
 		{"unknown", "application/json", `{"notificationType":"FUTURE",` + envelope + `}`, 201, 0, "", true},
-		{"padded", "application/json", `{"notificationType":" SHARE_UNSHARED ",` + envelope + `}`, 201, 0, "", true},
+		{"padded", "application/json", `{"notificationType":" SHARE_ACCEPTED ",` + envelope + `}`, 201, 0, "", true},
 		{"whitespace", "application/json", `{"notificationType":" \t",` + envelope + `}`, 201, 0, "", true},
 		{"known unhandled", "application/json", `{"notificationType":"CONTACT_REMOVED","senderDomain":"` + host + `","shareType":"user","notification":{"user":{"userId":"a@peer.example","targetUserId":"b@local.example"}}}`, 501, 0, reqres.APIErrorUnimplemented, false},
 		{"malformed JSON", "application/json", `{`, 400, 0, reqres.APIErrorInvalidParameter, false},
@@ -205,7 +238,7 @@ func TestNotificationsDefaultHandlersMakeNoEffectCalls(t *testing.T) {
 	t.Cleanup(unrelatedPeer.Close)
 	s, host := newNotificationsService(t)
 	h := handlerFor(s)
-	for _, typ := range []string{"SHARE_ACCEPTED", "SHARE_DECLINED", "SHARE_UNSHARED", "SHARE_CHANGE_PERMISSION"} {
+	for _, typ := range []string{"SHARE_ACCEPTED", "SHARE_DECLINED"} {
 		rr, _ := postNotification(t, h, "application/json", `{"notificationType":"`+typ+`","senderDomain":"`+host+`","resourceType":"file","notification":{"file":{"providerId":"42"}}}`)
 		checkResponse(t, rr, http.StatusNotImplemented, reqres.APIErrorUnimplemented)
 	}
@@ -229,7 +262,7 @@ func TestNotificationsDiagnosticsCarryNoCallerText(t *testing.T) {
 		{"opaque envelope object", `"sharedSecret":{"value":"` + value + `"},`, `"file":{"providerId":"42"}`, 501, reqres.APIErrorUnimplemented},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			body := `{"notificationType":"SHARE_UNSHARED","senderDomain":"` + host + `","resourceType":"file",` + tc.extra + `"notification":{` + tc.payload + `}}`
+			body := `{"notificationType":"SHARE_ACCEPTED","senderDomain":"` + host + `","resourceType":"file",` + tc.extra + `"notification":{` + tc.payload + `}}`
 			rr, logs := postNotification(t, handlerFor(s), "application/json", body)
 			checkResponse(t, rr, tc.status, tc.apiCode)
 			if strings.Contains(rr.Body.String()+logs, key) || strings.Contains(rr.Body.String()+logs, value) {
@@ -241,11 +274,11 @@ func TestNotificationsDiagnosticsCarryNoCallerText(t *testing.T) {
 
 func TestNotificationsHandlerFailure(t *testing.T) {
 	s, host := newNotificationsService(t)
-	body := `{"notificationType":"SHARE_UNSHARED","senderDomain":"` + host + `","resourceType":"file","notification":{"message":"payload-marker","file":{"providerId":"42"}}}`
+	body := `{"notificationType":"SHARE_ACCEPTED","senderDomain":"` + host + `","resourceType":"file","notification":{"message":"payload-marker","file":{"providerId":"42"}}}`
 	for _, fail := range []bool{true, false} {
 		t.Run(fmt.Sprintf("fail=%t", fail), func(t *testing.T) {
 			calls := 0
-			if err := s.notifications.registry.SetHandler(NotificationShareUnshared, TypeHandlerFunc(func(context.Context, *Notification) error {
+			if err := s.notifications.registry.SetHandler(NotificationShareAccepted, TypeHandlerFunc(func(context.Context, *Notification) error {
 				calls++
 				if fail {
 					return errors.New("handler-error-marker payload-marker")
@@ -258,8 +291,8 @@ func TestNotificationsHandlerFailure(t *testing.T) {
 			if calls != 1 {
 				t.Fatalf("handler calls %d, want 1", calls)
 			}
-			if strings.Contains(logs+rr.Body.String(), "handler-error-marker") || strings.Contains(logs+rr.Body.String(), "payload-marker") {
-				t.Fatal("handler error or payload appeared in diagnostics")
+			if strings.Contains(logs, "handler-error-marker") != fail || strings.Contains(rr.Body.String(), "marker") {
+				t.Fatalf("want the handler error in the logs only: %s %s", rr.Body.String(), logs)
 			}
 			if fail {
 				checkResponse(t, rr, 500, reqres.APIErrorServerError)
@@ -286,7 +319,7 @@ func (m *notificationsDenyGW) IsProviderAllowed(context.Context, *ocmprovider.Is
 
 func TestNotificationsSignatureModeMatrix(t *testing.T) {
 	body := func(domain string) string {
-		return `{"notificationType":"SHARE_UNSHARED","senderDomain":"` + domain + `","resourceType":"file","notification":{"file":{"providerId":"42"}}}`
+		return `{"notificationType":"SHARE_ACCEPTED","senderDomain":"` + domain + `","resourceType":"file","notification":{"file":{"providerId":"42"}}}`
 	}
 
 	t.Run("permissive unsigned advertiser rejected", func(t *testing.T) {
@@ -417,4 +450,64 @@ func TestNotificationsSignatureModeMatrix(t *testing.T) {
 			t.Fatalf("untrusted sender value leaked into the response")
 		}
 	})
+}
+
+func TestSignedCollectionNotification(t *testing.T) {
+	key := newSigningKey(t)
+	peer := signingServer(t, key)
+	t.Cleanup(peer.Close)
+	sender := peer.Listener.Addr().String()
+	service := newNotificationTestService(t, "strict", &notificationsMockGW{})
+	grants := &recordingHandler{}
+	if err := service.notifications.registry.SetHandler(NotificationShareDeclined, grants); err != nil {
+		t.Fatal(err)
+	}
+	h := handlerFor(service)
+	const local = "owner@receiver.example.org:8443"
+	const scope = `"resourceType":"collection","collectionId":"catalog-7"`
+	const request = scope + `,"shareType":"user"`
+	requester := "user@directory@" + sender
+	collection := func(owner, recipient, permissions string) string {
+		return fmt.Sprintf(`{"collection":{"owner":%q,"shareWith":%q,"permissions":%s}}`, owner, recipient, permissions)
+	}
+	for _, tc := range []struct {
+		name, typ, address, payload string
+		want                        int
+	}{
+		{"request", "REQUEST_SHARE", request, collection(local, requester, "[]"), 501},
+		{"missing ID", "REQUEST_SHARE", `"resourceType":"collection","shareType":"user"`, collection(local, requester, "[]"), 400},
+		{"missing share type", "REQUEST_SHARE", scope, collection(local, requester, "[]"), 400},
+		{"wrong resource type", "REQUEST_SHARE", strings.Replace(request, `"collection"`, `"file"`, 1), collection(local, requester, "[]"), 400},
+		{"creation size on request", "REQUEST_SHARE", request + `,"collectionSize":1`, collection(local, requester, "[]"), 400},
+		{"missing permissions", "REQUEST_SHARE", request, fmt.Sprintf(`{"collection":{"owner":%q,"shareWith":%q}}`, local, requester), 400},
+		{"unknown permission", "REQUEST_SHARE", request, collection(local, requester, `["unknown"]`), 400},
+		{"malformed recipient", "REQUEST_SHARE", request, collection(local, "user", "[]"), 400},
+		{"decline", "SHARE_DECLINED", scope, fmt.Sprintf(`{"collection":{"shareWith":%q},"file":{"providerId":"grant-1"}}`, local), 501},
+		{"decline with collection size", "SHARE_DECLINED", scope + `,"collectionSize":1`, fmt.Sprintf(`{"collection":{"shareWith":%q}}`, local), 501},
+		{"decline without target", "SHARE_DECLINED", scope, `{"file":{"providerId":"grant-1"}}`, 400},
+		{"file decline", "SHARE_DECLINED", `"resourceType":"file"`, `{"file":{"providerId":"grant-1"}}`, 201},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := fmt.Sprintf(`{"notificationType":%q,"senderDomain":%q,%s,"notification":%s}`, tc.typ, sender, tc.address, tc.payload)
+			req := newNotificationTestRequest(http.MethodPost, notificationTestEndpoint, body)
+			req.Header.Set("Content-Type", "application/json")
+			if err := key.Sign(req, []byte(body)); err != nil {
+				t.Fatal(err)
+			}
+			before := len(grants.seen)
+			rr := httptest.NewRecorder()
+			h.ServeHTTP(rr, req)
+			if rr.Code != tc.want {
+				t.Errorf("status %d, want %d", rr.Code, tc.want)
+			}
+			// Only the ordinary file decline reaches the grant handler.
+			want := 0
+			if tc.want == http.StatusCreated {
+				want = 1
+			}
+			if calls := len(grants.seen) - before; calls != want {
+				t.Errorf("file grant handler calls %d, want %d", calls, want)
+			}
+		})
+	}
 }

@@ -22,7 +22,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"net/url"
 	"strconv"
 	"strings"
 	"unicode"
@@ -44,7 +43,7 @@ const (
 	NotificationUserRemoved           = "USER_REMOVED"
 	NotificationGroupRemoved          = "GROUP_REMOVED"
 	NotificationServerAdded           = "OCM_SERVER_ADDED"
-	NotificationServerRemoved         = "OCM_SERVER_REMOVED"
+	NotificationServerLeft            = "OCM_SERVER_LEFT"
 )
 
 // NotificationClass describes the validation result.
@@ -196,6 +195,14 @@ func decodeNotification(body []byte) (*Notification, error) {
 	if n.ResourceType == "" && n.ShareType == "" {
 		return nil, missingField("resourceType or shareType")
 	}
+	if n.Type == NotificationRequestShare || (n.Type == NotificationShareDeclined && n.ResourceType == "collection") {
+		if _, err := memberString(members, "collectionId", "collectionId", true); err != nil {
+			return nil, err
+		}
+		if n.Type == NotificationRequestShare && members["collectionSize"] != nil {
+			return nil, invalidField("collectionSize")
+		}
+	}
 	if raw, ok := members["notification"]; ok {
 		if err := n.decodePayload(raw); err != nil {
 			return nil, err
@@ -248,12 +255,9 @@ func memberString(obj map[string]json.RawMessage, key, field string, required bo
 }
 
 // The schema does not restrict these identifiers, so an empty string is valid.
-func memberText(obj map[string]json.RawMessage, key, field string, required bool) error {
+func memberText(obj map[string]json.RawMessage, key, field string) error {
 	raw, ok := obj[key]
 	if !ok {
-		if required {
-			return missingField(field)
-		}
 		return nil
 	}
 	var s string
@@ -321,9 +325,9 @@ func payloadAddress(obj map[string]json.RawMessage, object, key string) (string,
 }
 
 // An absent list returns nil. A present empty list returns a non-nil empty slice.
-func filePermissions(file map[string]json.RawMessage) ([]string, error) {
-	const field = "notification.file.permissions"
-	raw, ok := file["permissions"]
+func notificationPermissions(obj map[string]json.RawMessage, object string) ([]string, error) {
+	field := "notification." + object + ".permissions"
+	raw, ok := obj["permissions"]
 	if !ok {
 		return nil, nil
 	}
@@ -380,7 +384,7 @@ func validateShareState(n *Notification) error {
 	if f.ProviderID, err = payloadString(file, "file", "providerId"); err != nil {
 		return err
 	}
-	if f.Permissions, err = filePermissions(file); err != nil {
+	if f.Permissions, err = notificationPermissions(file, "file"); err != nil {
 		return err
 	}
 	n.File = f
@@ -402,11 +406,36 @@ func validateRequestReshare(n *Notification) error {
 	if f.ShareWith, err = payloadAddress(file, "file", "shareWith"); err != nil {
 		return err
 	}
-	if f.Permissions, err = filePermissions(file); err != nil {
+	if f.Permissions, err = notificationPermissions(file, "file"); err != nil {
 		return err
 	}
 	n.File = f
 	return nil
+}
+
+// validateCollection checks a request to share a collection, or the decline of one.
+func validateCollection(n *Notification) error {
+	if err := n.requireResourceType("collection"); err != nil {
+		return err
+	}
+	collection, err := n.payloadObject("collection")
+	if err != nil {
+		return err
+	}
+	if _, err := payloadAddress(collection, "collection", "shareWith"); err != nil || n.Type == NotificationShareDeclined {
+		return err
+	}
+	if n.ShareType == "" {
+		return missingField("shareType")
+	}
+	if _, err := payloadAddress(collection, "collection", "owner"); err != nil {
+		return err
+	}
+	permissions, err := notificationPermissions(collection, "collection")
+	if err == nil && permissions == nil {
+		return missingField("notification.collection.permissions")
+	}
+	return err
 }
 
 func validateServerMembership(n *Notification) error {
@@ -420,29 +449,15 @@ func validateServerMembership(n *Notification) error {
 	if err != nil {
 		return err
 	}
-	if err := memberText(federation, "federationId", "notification.federation.federationId", true); err != nil {
-		return err
-	}
-	rawURL, err := payloadString(federation, "federation", "url")
+	id, err := payloadString(federation, "federation", "federationId")
 	if err != nil {
 		return err
 	}
-	parsed, err := url.Parse(rawURL)
-	const urlField = "notification.federation.url"
-	if err != nil || requireAbsoluteHTTPURL(parsed) != nil {
-		return invalidField(urlField)
-	}
-	if _, err := providerdomain.CanonicalOCMHost(parsed.Host); err != nil {
-		return invalidField(urlField)
-	}
-	if path := parsed.EscapedPath(); path != "" && path != "/" {
-		return invalidField(urlField)
-	}
-	if strings.ContainsAny(rawURL, "?#") {
-		return invalidField(urlField)
+	if strings.Trim(id, "abcdefghijklmnopqrstuvwxyz0123456789-") != "" {
+		return invalidField("notification.federation.federationId")
 	}
 	for _, key := range []string{"name", "mlsGroupId"} {
-		if err := memberText(federation, key, "notification.federation."+key, false); err != nil {
+		if err := memberText(federation, key, "notification.federation."+key); err != nil {
 			return err
 		}
 	}
@@ -528,8 +543,8 @@ var builtinContracts = map[string]ValidateNotificationFunc{
 
 // Valid events of these types are recognized but have no handler.
 var requestContracts = map[string]ValidateNotificationFunc{
-	NotificationRequestShare:   nil,
+	NotificationRequestShare:   validateCollection,
 	NotificationRequestReshare: validateRequestReshare,
 	NotificationServerAdded:    validateServerMembership,
-	NotificationServerRemoved:  validateServerMembership,
+	NotificationServerLeft:     validateServerMembership,
 }
