@@ -132,6 +132,15 @@ func TestAcceptInviteInvalidArgumentUsesBackendMessage(t *testing.T) {
 
 func newSigningKey(t *testing.T) *httpsig.Key {
 	t.Helper()
+	key, err := httpsig.LoadKey(newSigningKeyFile(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return key
+}
+
+func newSigningKeyFile(t *testing.T) string {
+	t.Helper()
 	_, private, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -144,11 +153,7 @@ func newSigningKey(t *testing.T) *httpsig.Key {
 	if err := os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	key, err := httpsig.LoadKey(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return key
+	return path
 }
 
 // signingServer is a remote OCM server that advertises http-sig and publishes the public part of key.

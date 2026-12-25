@@ -56,6 +56,7 @@ func (h *notifHandler) init(c *config) error {
 	return errors.Join(
 		h.registry.SetHandler(NotificationShareUnshared, TypeHandlerFunc(handleGrantNotification)),
 		h.registry.SetHandler(NotificationShareChangePermission, TypeHandlerFunc(handleGrantNotification)),
+		h.registry.SetHandler(NotificationContactRemoved, TypeHandlerFunc(handleContactRemoved)),
 	)
 }
 
@@ -86,7 +87,7 @@ func (h *notifHandler) Notifications(w http.ResponseWriter, r *http.Request) {
 	outcome, err := h.registry.Dispatch(ctx, n)
 	switch {
 	case err != nil:
-		notificationLog(log.Warn(), n).Err(err).Str("type", n.Type).Interface("file", n.File).Str("outcome", "failed").Msg("OCM notification handler failed")
+		notificationLog(log.Warn(), n).Err(err).Str("type", n.Type).Interface("file", n.File).Interface("user", n.User).Str("outcome", "failed").Msg("OCM notification handler failed")
 		switch err.(type) {
 		case errtypes.IsNotSupported:
 			reqres.WriteError(w, r, reqres.APIErrorUnimplemented, "change not supported", nil)
@@ -103,7 +104,7 @@ func (h *notifHandler) Notifications(w http.ResponseWriter, r *http.Request) {
 	case outcome == DispatchIgnored:
 		notificationLog(log.Info(), n).Str("outcome", string(outcome)).Msg("OCM notification ignored")
 	default:
-		notificationLog(log.Info(), n).Str("type", n.Type).Interface("file", n.File).Str("outcome", string(outcome)).Msg("OCM notification handled")
+		notificationLog(log.Info(), n).Str("type", n.Type).Interface("file", n.File).Interface("user", n.User).Str("outcome", string(outcome)).Msg("OCM notification handled")
 	}
 	w.WriteHeader(http.StatusCreated)
 }
@@ -166,8 +167,8 @@ func (h *notifHandler) authenticate(ctx context.Context, w http.ResponseWriter, 
 		reqres.WriteError(w, r, reqres.APIErrorServerError, "error discovering the sending OCM server", nil)
 		return err
 	}
-	// A share is only changed by a signed notification.
-	strict := h.strictHTTPSig || n.Type == NotificationShareUnshared || n.Type == NotificationShareChangePermission
+	// Shares and contacts are only changed by a signed notification.
+	strict := h.strictHTTPSig || n.Type == NotificationShareUnshared || n.Type == NotificationShareChangePermission || n.Type == NotificationContactRemoved
 	if err := verifySignature(ctx, h.ocmClient, r, body, h.endpoint, strict, disco); err != nil {
 		notificationLog(log.Info(), n).Err(err).Str("outcome", "rejected").Msg("notification signature verification failed")
 		reqres.WriteError(w, r, reqres.APIErrorUnauthenticated, "invalid HTTP signature", nil)
