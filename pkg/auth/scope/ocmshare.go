@@ -174,7 +174,8 @@ func checkStorageRefForOCMShare(s *ocmv1beta1.Share, r *provider.Reference, ns s
 	// Bare namespace root (e.g. "/ocm") is allowed for mount-point PROPFIND. Safety: empty-share
 	// exchanged-token auth requires exactly one OCM share scope, so multi-share ambiguity is
 	// rejected before reaching here.
-	refPath := r.GetPath()
+	// The path is cleaned first, as the driver does, so a later ".." cannot move it to another share.
+	refPath := path.Clean(r.GetPath())
 	if refPath == ns {
 		return true
 	}
@@ -240,6 +241,7 @@ func AddOCMShareScope(share *ocmv1beta1.Share, role authpb.Role, scopes map[stri
 	scopeShare := ocmv1beta1.Share{
 		ResourceId:    share.ResourceId,
 		Id:            share.Id,
+		Name:          share.Name,
 		Token:         share.Token,
 		Creator:       share.Creator,
 		AccessMethods: share.AccessMethods,
@@ -269,6 +271,7 @@ func AddCodeFlowOCMShareScope(share *ocmv1beta1.Share, role authpb.Role, scopes 
 	scopeShare := ocmv1beta1.Share{
 		ResourceId:    share.ResourceId,
 		Id:            share.Id,
+		Name:          share.Name,
 		Creator:       share.Creator,
 		AccessMethods: share.AccessMethods,
 	}

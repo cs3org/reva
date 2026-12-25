@@ -68,8 +68,8 @@ func (s *svc) handlePathCopy(w http.ResponseWriter, r *http.Request, ns string) 
 	// Local copy: in this case Destination is mandatory
 	dst, err := extractDestination(r, ns)
 	if err != nil {
-		appctx.GetLogger(ctx).Warn().Msg("HTTP COPY: failed to extract destination")
-		w.WriteHeader(http.StatusBadRequest)
+		appctx.GetLogger(ctx).Warn().Err(err).Msg("HTTP COPY: failed to extract destination")
+		w.WriteHeader(destinationErrorStatus(err))
 		return
 	}
 
@@ -382,7 +382,8 @@ func (s *svc) prepareCopy(ctx context.Context, w http.ResponseWriter, r *http.Re
 			return nil
 		}
 
-		if overwrite == "F" {
+		if overwrite == "F" || ctx.Value(ctxOCM) != nil {
+			// a share cannot replace a file in one step, and deleting first would lose it if the copy fails
 			log.Warn().Str("overwrite", overwrite).Msg("dst already exists")
 			w.WriteHeader(http.StatusPreconditionFailed)
 			m := fmt.Sprintf("Could not overwrite Resource %v", dstRef.Path)

@@ -23,7 +23,6 @@ import (
 	"encoding/base64"
 	"net/http"
 	"path"
-	"path/filepath"
 	"strings"
 
 	gatewayv1beta1 "github.com/cs3org/go-cs3apis/cs3/gateway/v1beta1"
@@ -176,13 +175,25 @@ func isJWT(token string) bool {
 	return true
 }
 
-// Legacy direct-secret DAV access still routes internally by token. Exchanged-
-// token access routes by share ID because code-flow tokens do not carry the
-// shared secret.
-func ocmInternalPath(authType, token, shareID, relPath string) (string, bool) {
-	internalPath := filepath.Join("/", token, relPath)
-	if authType == "ocmexchangedtoken" {
-		return filepath.Join("/", shareID, relPath), true
+// ocmRoute is how a remote request reached a share. The destination of a MOVE or
+// a COPY has to be routed like the source is, or it lands outside the share.
+type ocmRoute struct {
+	shareID string
+	// shareInURL is set when the client puts the share id in the URL. The
+	// legacy Basic mode does not: its secret alone names the share.
+	shareInURL bool
+}
+
+// destination returns where the path of a Destination header, taken relative to
+// the base URI, lives in the share's namespace.
+func (o ocmRoute) destination(rel string) (string, error) {
+	if o.shareInURL {
+		share, rest := segment(rel)
+		if share != o.shareID {
+			return "", errDestinationOutsideShare
+		}
+		rel = rest
 	}
-	return internalPath, false
+	// anchoring the path at the root keeps dot-dot segments inside the share
+	return path.Join("/", o.shareID, path.Clean("/"+rel)), nil
 }

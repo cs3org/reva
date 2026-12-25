@@ -519,3 +519,26 @@ func TestCodeFlowOCMShareScopeCarriesOfferedApps(t *testing.T) {
 		t.Fatal("the shared secret must not be in the token scope")
 	}
 }
+
+// A path is cleaned before it is matched, so a later dot dot cannot move it to another share.
+func TestCheckStorageRefPathIsCleanedBeforeTheCheck(t *testing.T) {
+	s := &ocmv1beta1.Share{
+		Id:         &ocmv1beta1.ShareId{OpaqueId: "share123"},
+		ResourceId: &provider.ResourceId{StorageId: "stor", OpaqueId: "res"},
+		Token:      "longlivedtoken",
+	}
+	for path, want := range map[string]bool{
+		"/ocm/share123/../other/file.txt":   false,
+		"/ocm/share123/a/../../other/f.txt": false,
+		"/ocm/share123/../longlivedtoken/f": true,
+		"/ocm/share123/a/../b.txt":          true,
+		"/ocm/share123/./a/b.txt":           true,
+		"/ocm/share123/a..b/c.txt":          true,
+		"/ocm/share123//a.txt":              true,
+		"/ocm/share1234/file.txt":           false,
+	} {
+		if got := checkStorageRefForOCMShare(s, &provider.Reference{Path: path}, "/ocm"); got != want {
+			t.Errorf("checkStorageRefForOCMShare(%q) = %v, want %v", path, got, want)
+		}
+	}
+}
