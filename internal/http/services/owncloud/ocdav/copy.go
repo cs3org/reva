@@ -146,6 +146,8 @@ func (s *svc) executePathCopy(ctx context.Context, client gateway.GatewayAPIClie
 					message: m,
 				}, "")
 				HandleWebdavError(log, w, b, err)
+			} else {
+				HandleErrorStatus(log, w, createRes.Status)
 			}
 			return nil
 		}
