@@ -108,8 +108,16 @@ func (h *invitesHandler) AcceptInvite(w http.ResponseWriter, r *http.Request) {
 		reqres.WriteError(w, r, reqres.APIErrorServerError, "error sending a grpc is provider allowed request", err)
 		return
 	}
-	if providerAllowedResp.Status.Code != rpc.Code_CODE_OK {
-		reqres.WriteError(w, r, reqres.APIErrorUntrustedService, "provider not trusted", errors.New(providerAllowedResp.Status.Message))
+	providerStatus := providerAllowedResp.GetStatus()
+	switch providerStatus.GetCode() {
+	case rpc.Code_CODE_OK:
+	case rpc.Code_CODE_NOT_FOUND, rpc.Code_CODE_PERMISSION_DENIED, rpc.Code_CODE_INVALID_ARGUMENT:
+		// JSON reports an unlisted provider as not found. Mentix reports an IP mismatch as invalid.
+		reqres.WriteError(w, r, reqres.APIErrorUntrustedService, "provider not trusted", errors.New(providerStatus.GetMessage()))
+		return
+	default:
+		reqres.WriteError(w, r, reqres.APIErrorServerError, "error verifying provider authorization",
+			fmt.Errorf("provider authorizer status %s: %s", providerStatus.GetCode(), providerStatus.GetMessage()))
 		return
 	}
 
