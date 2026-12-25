@@ -200,7 +200,7 @@ func (s *svc) createLocalShare(ctx context.Context, gw gateway.GatewayAPIClient,
 	return resp, nil
 }
 
-func (s *svc) createOCMShare(ctx context.Context, gw gateway.GatewayAPIClient, resourceId *provider.ResourceId, recipientID *userpb.UserId, role string) (*ocm.CreateOCMShareResponse, error) {
+func (s *svc) createOCMShare(ctx context.Context, gw gateway.GatewayAPIClient, resourceId *provider.ResourceId, recipientID *userpb.UserId, role string, exp *types.Timestamp) (*ocm.CreateOCMShareResponse, error) {
 	recipientProviderInfo, err := gw.GetInfoByDomain(ctx, &ocmprovider.GetInfoByDomainRequest{
 		Domain: recipientID.Idp,
 	})
@@ -222,6 +222,7 @@ func (s *svc) createOCMShare(ctx context.Context, gw gateway.GatewayAPIClient, r
 			share.NewWebDavAccessMethod(perm, []ocm.AccessType{ocm.AccessType_ACCESS_TYPE_REMOTE}, []string{}),
 			share.NewWebappAccessMethod(perm, share.DefaultWebappRequirements),
 		},
+		Expiration: exp,
 	})
 
 	if err != nil {
@@ -362,7 +363,7 @@ func (s *svc) share(w http.ResponseWriter, r *http.Request) {
 				handleBadRequest(ctx, errors.New("invalid remote recipient address, must be remote_user_id@remote_ocm_fqdn"), w)
 				return
 			}
-			resp, err := s.createOCMShare(ctx, gw, resourceId, ocmUser, roles[0])
+			resp, err := s.createOCMShare(ctx, gw, resourceId, ocmUser, roles[0], exp)
 			if err != nil {
 				log.Error().Err(err).Msg("")
 				handleError(ctx, err, w)
@@ -660,12 +661,9 @@ func (s *svc) getSharedByMe(w http.ResponseWriter, r *http.Request) {
 			},
 		})
 		if err != nil {
-			handleError(ctx, err, w)
-			log.Fatal().Err(err).Msg("ListOCMShares returned error - user will not be able to see their OCM shares")
-		} else if OCMShares != nil {
-			if OCMShares.Status == nil || OCMShares.Status.Code != rpc.Code_CODE_OK {
-				handleRpcStatus(ctx, OCMShares.Status, "ocgraph: failed to perform ListOCMShares ", w)
-			}
+			log.Error().Err(err).Msg("ListExistingOCMShares returned error - user will not be able to see their OCM shares")
+		} else if OCMShares.GetStatus().GetCode() != rpc.Code_CODE_OK {
+			log.Error().Any("status", OCMShares.GetStatus()).Msg("ListExistingOCMShares unsuccessful - user will not be able to see their OCM shares")
 		}
 	}
 

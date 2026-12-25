@@ -100,6 +100,14 @@ func (h *Handler) createFederatedCloudShare(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
+	var expiration *types.Timestamp
+	if expireDate := r.FormValue("expireDate"); expireDate != "" {
+		if expiration, err = conversions.ParseTimestamp(expireDate); err != nil {
+			response.WriteOCSError(w, r, response.MetaBadRequest.StatusCode, "invalid datetime format", err)
+			return
+		}
+	}
+
 	createShareResponse, err := c.CreateOCMShare(ctx, &ocm.CreateOCMShareRequest{
 		ResourceId: resource.Id,
 		Grantee: &provider.Grantee{
@@ -113,6 +121,7 @@ func (h *Handler) createFederatedCloudShare(w http.ResponseWriter, r *http.Reque
 			share.NewWebDavAccessMethod(role.CS3ResourcePermissions(), []ocm.AccessType{ocm.AccessType_ACCESS_TYPE_REMOTE}, []string{}),
 			share.NewWebappAccessMethod(role.CS3ResourcePermissions(), share.DefaultWebappRequirements),
 		},
+		Expiration: expiration,
 	})
 	if err != nil {
 		response.WriteOCSError(w, r, response.MetaServerError.StatusCode, "error sending a grpc create ocm share request", err)
@@ -318,7 +327,8 @@ func (h *Handler) listOutcomingFederatedShares(ctx context.Context, gw gatewayv1
 		}
 
 		if status.Code != rpc.Code_CODE_OK {
-			return nil, err
+			appctx.GetLogger(ctx).Debug().Interface("share", s.Id).Interface("status", status).Msg("could not stat share, skipping")
+			continue
 		}
 
 		err = h.addFileInfo(ctx, sd, info)

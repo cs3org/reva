@@ -624,6 +624,43 @@ func TestUpdateOCMShare(t *testing.T) {
 	}
 }
 
+// A share whose expiration is removed has no expiration, not one in 1970.
+func TestUpdateExpiration(t *testing.T) {
+	mgr, err, teardown := setupSuiteOcmShares(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer teardown(t)
+
+	ctx := getUserContext("123456")
+	user, _ := appctx.ContextGetUser(ctx)
+	stored, err := storeOcmShareWithID(mgr, ctx, getOcmShare(getOcmAccessMethods("viewer"), getUserOcmShareGrantee("sharee1"), user.Id, getResourceId(), "sometoken"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := &ocm.ShareReference{Spec: &ocm.ShareReference_Id{Id: stored.Id}}
+	date := &typesv1beta1.Timestamp{Seconds: 1900000000}
+	// Over grpc a removed expiration arrives as an empty timestamp.
+	for _, exp := range []*typesv1beta1.Timestamp{date, {}, date, nil} {
+		if _, err := mgr.UpdateShare(ctx, user, ref, &ocm.UpdateOCMShareRequest_UpdateField{
+			Field: &ocm.UpdateOCMShareRequest_UpdateField_Expiration{Expiration: exp},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		got, err := mgr.GetShare(ctx, user, ref)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := date
+		if exp.GetSeconds() == 0 {
+			want = nil
+		}
+		if !proto.Equal(got.Expiration, want) {
+			t.Errorf("set to %v: got %v, want %v", exp, got.Expiration, want)
+		}
+	}
+}
+
 func TestListOCMSharesWithOwnerFilter(t *testing.T) {
 	mgr, err, teardown := setupSuiteOcmShares(t)
 	defer teardown(t)
