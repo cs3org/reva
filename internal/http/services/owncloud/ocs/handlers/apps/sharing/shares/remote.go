@@ -19,6 +19,7 @@
 package shares
 
 import (
+	"cmp"
 	"context"
 	"net/http"
 	"path/filepath"
@@ -241,9 +242,9 @@ func (h *Handler) mapUserIdsReceivedFederatedShare(ctx context.Context, gw gatew
 
 func (h *Handler) mapUserIdsFederatedShare(ctx context.Context, gw gatewayv1beta1.GatewayAPIClient, sd *conversions.ShareData) {
 	if sd.ShareWith != "" {
+		// The address stays: contacts have no username, and the contact can be gone.
 		user := h.mustGetRemoteUser(ctx, gw, sd.ShareWith)
-		sd.ShareWith = user.Username
-		sd.ShareWithDisplayname = user.DisplayName
+		sd.ShareWithDisplayname = cmp.Or(user.DisplayName, sd.ShareWith)
 	}
 
 	if sd.UIDOwner != "" {

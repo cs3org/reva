@@ -135,12 +135,12 @@ func (f *fakeRepo) FindRemoteUsers(_ context.Context, _ *userpb.UserId, _ string
 	return f.findRes, f.findErr
 }
 
-func (f *fakeRepo) DeleteRemoteUser(_ context.Context, initiator *userpb.UserId, _ *userpb.UserId) error {
+func (f *fakeRepo) DeleteRemoteUser(_ context.Context, initiator *userpb.UserId, _ *userpb.UserId) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.deleteRemoteUserCalls++
 	f.lastDeleteInitiator = initiator
-	return f.deleteErr
+	return false, f.deleteErr
 }
 
 func (f *fakeRepo) totalCalls() int {
