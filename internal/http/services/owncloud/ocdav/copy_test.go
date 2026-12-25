@@ -66,6 +66,46 @@ func TestCopyFailsWhenUploadFails(t *testing.T) {
 	}
 }
 
+// A subfolder that cannot be created is reported, and the folders next to it are still copied.
+func TestFolderCopyReportsAFolderItCannotCreate(t *testing.T) {
+	var created []string
+	gw := mockgateway.NewMockGatewayAPIClient(t)
+	gw.EXPECT().CreateContainer(mock.Anything, mock.Anything).RunAndReturn(
+		func(_ context.Context, req *provider.CreateContainerRequest, _ ...grpc.CallOption) (*provider.CreateContainerResponse, error) {
+			if req.GetRef().GetPath() == "/dst/a" {
+				return &provider.CreateContainerResponse{Status: &rpc.Status{Code: rpc.Code_CODE_NOT_FOUND}}, nil
+			}
+			created = append(created, req.GetRef().GetPath())
+			return &provider.CreateContainerResponse{Status: &rpc.Status{Code: rpc.Code_CODE_OK}}, nil
+		})
+	gw.EXPECT().ListContainer(mock.Anything, mock.Anything).RunAndReturn(
+		func(_ context.Context, req *provider.ListContainerRequest, _ ...grpc.CallOption) (*provider.ListContainerResponse, error) {
+			res := &provider.ListContainerResponse{Status: &rpc.Status{Code: rpc.Code_CODE_OK}}
+			if req.GetRef().GetPath() == "/src" {
+				res.Infos = []*provider.ResourceInfo{
+					{Type: provider.ResourceType_RESOURCE_TYPE_CONTAINER, Path: "/src/a"},
+					{Type: provider.ResourceType_RESOURCE_TYPE_CONTAINER, Path: "/src/b"},
+				}
+			}
+			return res, nil
+		})
+	cp := &copy{
+		sourceInfo:  &provider.ResourceInfo{Type: provider.ResourceType_RESOURCE_TYPE_CONTAINER, Path: "/src"},
+		destination: &provider.Reference{Path: "/dst"},
+		depth:       "infinity",
+	}
+	w := httptest.NewRecorder()
+
+	err := (&svc{c: &Config{}}).executePathCopy(context.Background(), gw, w, httptest.NewRequest(MethodCopy, "/src", nil), cp)
+
+	if err != nil || w.Code != http.StatusNotFound {
+		t.Fatalf("error %v and status %d, want no error and %d", err, w.Code, http.StatusNotFound)
+	}
+	if len(created) != 2 || created[1] != "/dst/b" {
+		t.Fatalf("created %v, want /dst and /dst/b", created)
+	}
+}
+
 func TestMoveAndCopyReportFailedStat(t *testing.T) {
 	tests := []struct {
 		name     string

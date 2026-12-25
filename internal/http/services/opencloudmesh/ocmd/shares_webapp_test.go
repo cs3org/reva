@@ -408,12 +408,12 @@ func TestCreateShareWebappIngest(t *testing.T) {
 			Permissions: []string{"read"}, Requirements: []string{"must-exchange-token"},
 			Targets: []string{"blank"},
 		}
-		protos, legacy, err := h.getAndResolveProtocols(Protocols{first, second}, "file", &wellknown.OcmDiscoveryData{})
+		protos, err := h.getAndResolveProtocols(Protocols{first, second}, "file", &wellknown.OcmDiscoveryData{})
 		if err == nil || !strings.Contains(err.Error(), "ambiguous") {
 			t.Fatalf("err %v", err)
 		}
-		if protos != nil || legacy {
-			t.Fatalf("protocols %#v legacy %v", protos, legacy)
+		if protos != nil {
+			t.Fatalf("protocols %#v", protos)
 		}
 		if hits.Load() != before {
 			t.Fatalf("discovery hits %d", hits.Load()-before)
@@ -423,7 +423,7 @@ func TestCreateShareWebappIngest(t *testing.T) {
 	t.Run("typed nil webapp does not discover", func(t *testing.T) {
 		before := hits.Load()
 		h := webappReceiveHandler(t, []string{"blank"})
-		_, _, err := h.getAndResolveProtocols(Protocols{(*Webapp)(nil)}, "file", &wellknown.OcmDiscoveryData{})
+		_, err := h.getAndResolveProtocols(Protocols{(*Webapp)(nil)}, "file", &wellknown.OcmDiscoveryData{})
 		if err == nil || !strings.Contains(err.Error(), "nil webapp") {
 			t.Fatalf("err %v", err)
 		}
@@ -563,8 +563,11 @@ func TestCreateShareParserErrorLogsPayload(t *testing.T) {
 	if strings.Contains(rr.Body.String(), secret) {
 		t.Fatalf("secret leaked in response %s", rr.Body.String())
 	}
-	if !strings.Contains(logs.String(), secret) {
-		t.Fatalf("rejected payload missing from logs %s", logs.String())
+	if !strings.Contains(logs.String(), "unexpected EOF") || !strings.Contains(logs.String(), "sharedSecret") {
+		t.Fatalf("cause or payload missing from logs %s", logs.String())
+	}
+	if strings.Contains(logs.String(), secret) {
+		t.Fatalf("secret in logs %s", logs.String())
 	}
 }
 
@@ -764,7 +767,7 @@ func TestCreateShareWebappDiscoveryUsesConfiguredPolicy(t *testing.T) {
 			if logs.Len() == 0 {
 				t.Fatal("expected captured logs")
 			}
-			if strings.Contains(body, marker) || (rr.Code < http.StatusBadRequest && strings.Contains(logged, marker)) {
+			if strings.Contains(body, marker) || strings.Contains(logged, marker) {
 				t.Fatalf("secret marker leaked body %s logs %s", body, logged)
 			}
 			if rr.Code != tt.wantStatus {

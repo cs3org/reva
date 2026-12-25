@@ -258,21 +258,8 @@ func (p *Protocols) UnmarshalJSON(data []byte) error {
 				return errors.New("malformed protocol options")
 			}
 			if len(opt) > 0 {
-				// This is an OCM 1.0 payload: parse the secret and assume max
-				// permissions, as in the OCM 1.0 model the remote server would check
-				// (and would not tell to the sharee!) which permissions are enabled
-				// on the share. Also, in this case the URL has to be resolved via
-				// discovery, see shares.go.
-				ss, ok := opt["sharedSecret"].(string)
-				if !ok {
-					return errors.New("missing sharedSecret from options")
-				}
-				res = &WebDAV{
-					SharedSecret: ss,
-					Permissions:  []string{"read", "write", "share"},
-					URI:          "",
-				}
-				*p = append(*p, res)
+				// This is an OCM 1.0 payload. Do not quote it, it holds the secret.
+				return errors.New("protocol options not supported")
 			}
 			continue
 		}

@@ -22,6 +22,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	stdlog "log"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -37,6 +39,7 @@ import (
 	"google.golang.org/genproto/protobuf/field_mask"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 
 	_ "github.com/go-sql-driver/mysql"
 )
@@ -48,17 +51,22 @@ type mgr struct {
 
 func NewOCMShareManager(ctx context.Context, m map[string]any) (share.Repository, error) {
 	log := appctx.GetLogger(ctx)
-	log.Debug().Interface("config", m).Msg("creating OCM share manager")
 	var c Config
 	if err := cfg.Decode(m, &c); err != nil {
 		return nil, err
 	}
+	log.Debug().Str("engine", c.Engine).Str("host", c.DBHost).Str("db", c.DBName).Msg("creating OCM share manager")
 
 	db, err := getDb(c)
 	if err != nil {
 		log.Debug().Err(err).Msg("error getting db client")
 		return nil, err
 	}
+
+	// gorm's default logger, but without the values, which can be secrets.
+	db.Logger = logger.New(stdlog.New(os.Stdout, "\r\n", stdlog.LstdFlags), logger.Config{
+		SlowThreshold: 200 * time.Millisecond, LogLevel: logger.Warn, Colorful: true, ParameterizedQueries: true,
+	})
 
 	err = db.AutoMigrate(&model.OcmShare{}, &model.OcmShareProtocol{},
 		&model.OcmReceivedShare{}, &model.OcmReceivedShareProtocol{})
@@ -660,7 +668,12 @@ func (m *mgr) queriesUpdatesOnShare(ctx context.Context, id *ocm.ShareId, f ...*
 			if updates == nil {
 				updates = make(map[string]any)
 			}
-			updates["expiration"] = u.Expiration.Seconds
+			// A nil expiration arrives over grpc as an empty timestamp.
+			expiration := datatypes.NullTime{}
+			if u.Expiration.GetSeconds() != 0 {
+				expiration = datatypes.NullTime{V: time.Unix(int64(u.Expiration.Seconds), 0), Valid: true}
+			}
+			updates["expiration"] = expiration
 		case *ocm.UpdateOCMShareRequest_UpdateField_AccessMethods:
 			switch t := u.AccessMethods.Term.(type) {
 			case *ocm.AccessMethod_WebdavOptions:

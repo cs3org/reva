@@ -80,11 +80,16 @@ func (s *svc) handleOCMShare(ctx context.Context, share *GenericShare) (*libregr
 		return nil, err
 	}
 
-	// Here we assume that the OCM shares offered by us always contain both `webdav` and `webapp` access methods with
-	// identical permissions, therefore we use the first one here (`webdav`) to generate the libregraph representation
-	unifiedRoleDefinition, role := CS3ResourcePermissionsToUnifiedRole(ctx, share.ocmshare.AccessMethods[0].GetWebdavOptions().Permissions), ""
-	if unifiedRoleDefinition != nil {
-		role = *unifiedRoleDefinition.Id
+	// WebDAV and the web app normally have the same permissions. A share can also have only one of them, or none.
+	var perms *provider.ResourcePermissions
+	for _, m := range share.ocmshare.AccessMethods {
+		if o := m.GetWebdavOptions(); o != nil {
+			perms = o.Permissions
+			break
+		}
+		if o := m.GetWebappOptions(); o != nil {
+			perms = o.Permissions
+		}
 	}
 
 	perm := &libregraph.Permission{
@@ -93,7 +98,11 @@ func (s *svc) handleOCMShare(ctx context.Context, share *GenericShare) (*libregr
 		CreatedDateTime:    *cs3TimestampToNullableTime(share.ocmshare.GetCtime()),
 		GrantedToV2:        grantedTo,
 		Invitation:         invitation,
-		Roles:              []string{role},
+		// The web client needs the actions, even an empty list, when it doesn't know the role.
+		LibreGraphPermissionsActions: append([]string{}, CS3ResourcePermissionsToLibregraphActions(perms)...),
+	}
+	if definition := CS3ResourcePermissionsToUnifiedRole(ctx, perms); definition != nil {
+		perm.Roles = []string{*definition.Id}
 	}
 	return perm, nil
 }

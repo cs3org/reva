@@ -70,7 +70,7 @@ func (h *tokenHandler) ExchangeToken(w http.ResponseWriter, r *http.Request) {
 	log := appctx.GetLogger(ctx)
 
 	// The signature covers the exact body bytes, thus keep a copy to verify it.
-	body, err := io.ReadAll(r.Body)
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxRequestBody))
 	if err != nil {
 		writeTokenError(w, http.StatusBadRequest, "invalid_request")
 		return

@@ -21,7 +21,6 @@ package ocmd
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -48,6 +47,7 @@ import (
 	"github.com/cs3org/reva/v3/internal/http/services/wellknown"
 	"github.com/cs3org/reva/v3/pkg/appctx"
 	"github.com/cs3org/reva/v3/pkg/ocm/client"
+	"github.com/cs3org/reva/v3/pkg/ocm/providerdomain"
 	"github.com/cs3org/reva/v3/pkg/service"
 	"github.com/cs3org/reva/v3/pkg/utils"
 	"github.com/go-playground/validator/v10"
@@ -57,9 +57,13 @@ import (
 
 var validate = validator.New()
 
-// errInvalidShareRequest is the fixed parser failure for an incoming share.
-// It is not wrapped around the decoder error, which can quote the body.
+// errInvalidShareRequest is the fixed response for an invalid incoming share.
+// The cause is only logged, it can quote the body.
 var errInvalidShareRequest = errors.New("invalid OCM share request")
+
+// maxShareBody is larger, because an embedded share brings its whole RO-Crate.
+// The gRPC server behind it takes no more than this either.
+const maxShareBody = 4 << 20
 
 type sharesHandler struct {
 	exposeRecipientDisplayName bool
@@ -100,14 +104,15 @@ func (h *sharesHandler) init(c *config) error {
 	}
 	tcfg.AllowedFederationCIDRs = allowedCIDRs
 
-	// Inbound discovery and legacy WebDAV probing share this TransportConfig,
+	// Inbound discovery and WebDAV probing share this TransportConfig,
 	// so both use the same address and transport policy.
 	// One public-only OCMClient so Discover and ExchangeToken share the same dial guard.
 	// A discovered token URL cannot skip policy by using a second, unguarded client.
 	h.ocmClient = NewPublicOnlyClientWithConfig(tcfg)
 	h.webdavTransport = client.NewPublicOnlyRoundTripper(tcfg)
 	for _, p := range c.AutoAcceptProviders {
-		re, err := regexp.Compile(p)
+		// The sender's host is in lower case by now, the rule might not be.
+		re, err := regexp.Compile("(?i)" + p)
 		if err != nil {
 			return errors.Wrapf(err, "invalid auto_accept_providers regex %q", p)
 		}
@@ -179,7 +184,7 @@ func (h *sharesHandler) CreateShare(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	log := appctx.GetLogger(ctx)
 	// The signature covers the exact body bytes, thus keep a copy to verify it.
-	body, err := io.ReadAll(r.Body)
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxShareBody))
 	if err != nil {
 		reqres.WriteError(w, r, reqres.APIErrorInvalidParameter, "error reading the request body", err)
 		return
@@ -190,7 +195,7 @@ func (h *sharesHandler) CreateShare(w http.ResponseWriter, r *http.Request) {
 	w = sw
 	defer func() {
 		if sw.status >= http.StatusBadRequest {
-			log.Info().Int("status", sw.status).Str("remote", r.RemoteAddr).Bytes("payload", body).Msg("OCM /shares request rejected, full payload")
+			log.Info().Err(err).Int("status", sw.status).Str("remote", r.RemoteAddr).Str("payload", maskPayload(body)).Msg("OCM /shares request rejected, full payload")
 		}
 	}()
 	req, err := h.getCreateShareRequest(r)
@@ -204,14 +209,20 @@ func (h *sharesHandler) CreateShare(w http.ResponseWriter, r *http.Request) {
 		Str("resource_type", req.ResourceType).
 		Msg("OCM /shares request received")
 
-	sender, err := parseOCMUser(req.Sender)
+	// All three addresses are checked as received, before any lookup.
+	sender, err := ocmUser(req.Sender)
 	if err != nil {
 		reqres.WriteError(w, r, reqres.APIErrorInvalidParameter, "error with remote sender", err)
 		return
 	}
-	owner, err := parseOCMUser(req.Owner)
+	owner, err := ocmUser(req.Owner)
 	if err != nil {
 		reqres.WriteError(w, r, reqres.APIErrorInvalidParameter, "error with remote owner", err)
+		return
+	}
+	shareWith, err := ocmUser(req.ShareWith)
+	if err != nil {
+		reqres.WriteError(w, r, reqres.APIErrorInvalidParameter, "error with shareWith user", err)
 		return
 	}
 
@@ -257,12 +268,6 @@ func (h *sharesHandler) CreateShare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	shareWith, err := parseOCMUser(req.ShareWith)
-	if err != nil {
-		reqres.WriteError(w, r, reqres.APIErrorInvalidParameter, "error with shareWith user", err)
-		return
-	}
-
 	userRes, err := gatewayClient.GetUser(ctx, &userpb.GetUserRequest{
 		UserId: &userpb.UserId{OpaqueId: shareWith.OpaqueId}, SkipFetchingUserGroups: true,
 	})
@@ -305,22 +310,25 @@ func (h *sharesHandler) CreateShare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	protocols, legacy, err := h.getAndResolveProtocols(req.Protocols, req.ResourceType, disco)
+	protocols, err := h.getAndResolveProtocols(req.Protocols, req.ResourceType, disco)
 	if err != nil || len(protocols) == 0 {
 		rejectShare(w, r, err)
 		return
 	}
 
-	if legacy && req.ResourceType == "file" {
-		// in case of legacy OCM v1.0 shares, we have to PROPFIND the remote resource to check the type,
-		// because remote systems such as Nextcloud may send "file" even if the resource is a folder.
-		c := gowebdav.NewClient(protocols[0].GetWebdavOptions().Uri, "", "")
-		c.SetHeader("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(protocols[0].GetWebdavOptions().SharedSecret+":")))
+	if dav := protocols[0].GetWebdavOptions(); req.ResourceType == "file" && len(dav.GetRequirements()) == 0 &&
+		strings.HasSuffix(dav.GetUri(), "/public.php/webdav/") {
+		// Nextcloud sends "file" even if the resource is a folder, so we have to PROPFIND the remote resource to
+		// check the type. With requirements the secret alone doesn't open it. A CERNBox would refuse the question,
+		// there the share exists only after our answer.
+		c := gowebdav.NewAuthClient(dav.Uri, gowebdav.NewPreemptiveAuth(&gowebdav.BasicAuth{}))
+		c.SetInterceptor(func(_ string, rq *http.Request) { rq.SetBasicAuth(dav.SharedSecret, "") })
 		c.SetTransport(h.webdavTransport)
+		c.SetTimeout(3 * time.Second) // Nextcloud waits 5 seconds for our answer
 		target, err := c.Stat("")
 		if err != nil {
-			log.Info().Err(err).Str("endpoint", protocols[0].GetWebdavOptions().Uri).Msg("error stating remote resource, assuming file")
-		} else if target.IsDir() {
+			log.Info().Err(err).Str("endpoint", dav.Uri).Msg("error stating remote resource, assuming file")
+		} else if f, _ := target.(*gowebdav.File); f != nil && f.IsDir() { // nil if the answer was cut off
 			req.ResourceType = "folder"
 		}
 	}
@@ -446,30 +454,19 @@ func (h *sharesHandler) impersonate(ctx context.Context, user *userpb.User) (con
 	return userCtx, nil
 }
 
-// parseOCMUser parses an OCM address "<id>@<provider>" from an incoming share
-// request and cleans up the opaque id before we try to resolve it.
-//
-// We are the receiving side here. The remote server sends us three addresses:
-// shareWith is the recipient on our side, while sender and owner are the person
-// on the remote side who is sharing. The spec says the id part should be the bare
-// user id, with the host kept separate. Some peers do not follow that: oCIS tacks
-// the host onto the id ("id@host") and OpenCloud tacks on the host with a scheme
-// ("id@https://host"), and by the time it reaches us it is doubled up as
-// "id@host@host".
-//
-// GetUserIdFromOCMAddress only peels off the final "@host", so the id we get back
-// still has a leftover host glued to it. That leftover then makes the lookup miss:
-// for shareWith we cannot find the local recipient, and for sender/owner we cannot
-// match the remote user we already stored when the invitation was accepted (we
-// store that one bare). NormalizeRemoteUserID trims the leftover host, but only
-// when it matches the provider we just parsed, so a well-formed id is left alone.
-func parseOCMUser(addr string) (*userpb.UserId, error) {
-	u, err := GetUserIdFromOCMAddress(addr)
+// ocmUser parses an OCM address and puts the host in lower case. The address is
+// checked first, then a host repeated in the ID is removed: oCIS and OpenCloud
+// send "id@host@host", but invitations store the bare ID.
+func ocmUser(addr string) (*userpb.UserId, error) {
+	id, host, err := providerdomain.ParseOCMAddress(addr)
 	if err != nil {
 		return nil, err
 	}
-	u.OpaqueId = NormalizeRemoteUserID(u.OpaqueId, u.Idp)
-	return u, nil
+	return &userpb.UserId{
+		OpaqueId: NormalizeRemoteUserID(id, host),
+		Idp:      host,
+		Type:     userpb.UserType_USER_TYPE_FEDERATED,
+	}, nil
 }
 
 func (h *sharesHandler) getCreateShareRequest(r *http.Request) (*NewShareRequest, error) {
@@ -477,7 +474,7 @@ func (h *sharesHandler) getCreateShareRequest(r *http.Request) (*NewShareRequest
 	contentType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err == nil && contentType == "application/json" {
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			return nil, errInvalidShareRequest
+			return nil, err
 		}
 	} else {
 		return nil, errInvalidShareRequest
@@ -542,12 +539,11 @@ func getOCMShareType(st string) ocm.RecipientType {
 	}
 }
 
-func (h *sharesHandler) getAndResolveProtocols(p Protocols, resType string, disco *wellknown.OcmDiscoveryData) (protos []*ocm.Protocol, legacy bool, err error) {
-	protos = make([]*ocm.Protocol, 0, len(p))
-	legacy = false
+func (h *sharesHandler) getAndResolveProtocols(p Protocols, resType string, disco *wellknown.OcmDiscoveryData) ([]*ocm.Protocol, error) {
+	protos := make([]*ocm.Protocol, 0, len(p))
 
 	if err := ScreenIncomingWebapps(p, h.receiverWebappTargets(), h.receiverAdmitMFA()); err != nil {
-		return nil, false, err
+		return nil, err
 	}
 
 	for _, data := range p {
@@ -564,7 +560,7 @@ func (h *sharesHandler) getAndResolveProtocols(p Protocols, resType string, disc
 			}
 		}
 		if protoInfo == nil {
-			return nil, false, fmt.Errorf("the remote OCM server does not advertise the %s OCM protocol for %s", protocolName, resType)
+			return nil, fmt.Errorf("the remote OCM server does not advertise the %s OCM protocol for %s", protocolName, resType)
 		}
 
 		switch protocolName {
@@ -573,13 +569,13 @@ func (h *sharesHandler) getAndResolveProtocols(p Protocols, resType string, disc
 		case "webapp":
 			opts := ocmProto.GetWebappOptions()
 			if opts == nil {
-				return nil, false, errors.New("protocol webapp missing options")
+				return nil, errors.New("protocol webapp missing options")
 			}
 			if _, tokenErr := WebappTokenEndpoint(disco); tokenErr != nil {
-				return nil, false, tokenErr
+				return nil, tokenErr
 			}
 			if _, uriErr := ValidateAbsoluteWebappURI(opts.Uri); uriErr != nil {
-				return nil, false, uriErr
+				return nil, uriErr
 			}
 			protos = append(protos, ocmProto)
 			continue
@@ -587,19 +583,19 @@ func (h *sharesHandler) getAndResolveProtocols(p Protocols, resType string, disc
 			protos = append(protos, ocmProto)
 			continue
 		default:
-			return nil, false, fmt.Errorf("unsupported OCM protocol: %s", protocolName)
+			return nil, fmt.Errorf("unsupported OCM protocol: %s", protocolName)
 		}
 
 		// Absolute URIs should already be clean sender-owned endpoints. Validate
 		// again here so malformed values fail before any discovery-based rewriting.
 		if err := validateProtocolURI(protocolName, uri); err != nil {
-			return nil, false, err
+			return nil, err
 		}
 
 		// If the `uri` contains a hostname, use it as is
 		u, err := url.Parse(uri)
 		if err != nil {
-			return nil, false, errors.Wrapf(err, "error parsing protocol URI '%s'", uri)
+			return nil, errors.Wrapf(err, "error parsing protocol URI '%s'", uri)
 		}
 		if u.Host != "" {
 			protos = append(protos, ocmProto)
@@ -607,26 +603,23 @@ func (h *sharesHandler) getAndResolveProtocols(p Protocols, resType string, disc
 		}
 
 		// otherwise use as endpoint the owner's server from the payload, if found:
-		// this can be accepted for `webdav` legacy shares where the `uri` is actually a
-		// (relative) path or missing
+		// this can be accepted for `webdav` shares where the `uri` is actually a (relative) path
 		if protocolName != "webdav" {
-			return nil, false, fmt.Errorf("invalid protocol URI: missing host for protocol '%s'", protocolName)
+			return nil, fmt.Errorf("invalid protocol URI: missing host for protocol '%s'", protocolName)
 		}
 		protoRoot, ok := protoInfo.(string)
 		if !ok {
-			return nil, false, fmt.Errorf("missing host in URI '%s' and root webdav path not advertised by the remote OCM server", uri)
+			return nil, fmt.Errorf("missing host in URI '%s' and root webdav path not advertised by the remote OCM server", uri)
 		}
 
 		u, err = url.Parse(disco.Endpoint)
 		if err != nil {
-			return nil, false, errors.Wrapf(err, "error parsing remote OCM endpoint '%s'", disco.Endpoint)
+			return nil, errors.Wrapf(err, "error parsing remote OCM endpoint '%s'", disco.Endpoint)
 		}
 		if strings.HasPrefix(uri, "/") {
 			u.Path = uri
 		} else if uri == "" {
-			// case of an OCM v1.0 share with no uri, use root
-			u.Path = protoRoot
-			legacy = true
+			return nil, errors.New("protocol webdav missing uri")
 		} else {
 			// relative uri: prepend the found protocol root
 			u.Path = filepath.Join(protoRoot, uri)
@@ -635,7 +628,7 @@ func (h *sharesHandler) getAndResolveProtocols(p Protocols, resType string, disc
 		protos = append(protos, ocmProto)
 	}
 
-	return protos, legacy, nil
+	return protos, nil
 }
 
 type statusWriter struct {

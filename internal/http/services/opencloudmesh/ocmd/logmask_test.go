@@ -83,24 +83,6 @@ func TestMaskNewShareSecrets(t *testing.T) {
 		}
 	})
 
-	t.Run("legacy options block", func(t *testing.T) {
-		raw := `{"name":"ocm10format","options":{"sharedSecret":"legacy-options-secret"}}`
-		var protocols Protocols
-		if err := json.Unmarshal([]byte(raw), &protocols); err != nil {
-			t.Fatal(err)
-		}
-		req := &NewShareRequest{
-			ShareWith: "user@remote.example",
-			Name:      "notes.txt",
-			Protocols: protocols,
-		}
-		legacyJSON := `{"protocol":{"name":"ocm10format","options":{"sharedSecret":"legacy-options-secret"}}}`
-		masked := maskNewShareSecrets(req, legacyJSON)
-		if strings.Contains(masked, "legacy-options-secret") {
-			t.Fatalf("masked legacy options still contain secret: %s", masked)
-		}
-	})
-
 	t.Run("json escaped secret", func(t *testing.T) {
 		req := reqWebDAV(jsonEscSecret)
 		body, err := req.toJSON()
@@ -160,4 +142,20 @@ func TestMaskNewShareSecrets(t *testing.T) {
 			t.Fatalf("expected both secrets masked separately: %s", masked)
 		}
 	})
+}
+
+func TestMaskPayload(t *testing.T) {
+	for in, want := range map[string]string{
+		`{"shareWith":"a@b","protocol":{"webdav":{"sharedSecret":"s3\"cret","uri":"https://u:p@h/x"}}}`: `{"shareWith":"a@b","protocol":{"webdav":{"sharedSecret":"***","uri":"https://***@h/x"}}}`,
+		`{"SharedSecret" : "abc", "name": broken`:                                                       `{"SharedSecret" : "***", "name": broken`,
+		`{"name":"x","sharedSecret":"cut in the mid`:                                                    `{"name":"x","sharedSecret":"***"`,
+		`{"sharedSecret":12345,"name":"x"}`:                                                             `{"sharedSecret":"***","name":"x"}`,
+		`{"userID":"u","token":"abc"}`:                                                                  `{"userID":"u","token":"***"}`,
+		`{"uri":"https:\/\/u:p@h\/x"}`:                                                                  `{"uri":"https:\/\/***@h\/x"}`,
+		`{"owner":"marie@https://cernbox.cern.ch/dav"}`:                                                 `{"owner":"marie@https://cernbox.cern.ch/dav"}`,
+	} {
+		if got := maskPayload([]byte(in)); got != want {
+			t.Errorf("%s\n got %s\nwant %s", in, got, want)
+		}
+	}
 }

@@ -5,7 +5,9 @@ import (
 	"errors"
 	"log"
 	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -18,6 +20,7 @@ import (
 	"github.com/cs3org/reva/v3/pkg/permissions"
 
 	"github.com/cs3org/reva/v3/pkg/appctx"
+	invitesql "github.com/cs3org/reva/v3/pkg/ocm/invite/repository/sql"
 	"github.com/cs3org/reva/v3/pkg/ocm/share"
 	"google.golang.org/genproto/protobuf/field_mask"
 	"google.golang.org/protobuf/proto"
@@ -253,6 +256,40 @@ func findWebDAVProtocol(protocols []*ocm.Protocol) *ocm.WebDAVProtocol {
 // ===========================
 //        Actual tests
 // ===========================
+
+// The stores print failed queries to stdout.
+func TestFailedQueriesDoNotPrintSecrets(t *testing.T) {
+	out, err := os.Create(filepath.Join(t.TempDir(), "stdout"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func(old *os.File) { os.Stdout = old }(os.Stdout)
+	os.Stdout = out
+
+	conf := map[string]any{"db_engine": "sqlite", "db_name": filepath.Join(t.TempDir(), "ocm.sqlite")}
+	shares, err := NewOCMShareManager(t.Context(), conf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	invites, err := invitesql.New(t.Context(), conf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := &ocm.ShareReference{Spec: &ocm.ShareReference_Token{Token: "share-secret"}}
+	if _, err := shares.GetShare(getUserContext("123456"), nil, ref); err == nil {
+		t.Fatal("found a share")
+	}
+	if _, err := invites.GetToken(t.Context(), "invite-secret"); err == nil {
+		t.Fatal("found an invite")
+	}
+	logs, err := os.ReadFile(out.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(string(logs), "record not found") != 2 || strings.Contains(string(logs), "-secret") {
+		t.Fatalf("logs %s", logs)
+	}
+}
 
 func TestGetOCMShareById(t *testing.T) {
 	mgr, err, teardown := setupSuiteOcmShares(t)
@@ -667,6 +704,43 @@ func TestUpdateOCMShare(t *testing.T) {
 	if updatedShare.After.Expiration.Seconds <= share.Expiration.Seconds {
 		t.Error("Expected expiration to be updated to a later time")
 		t.FailNow()
+	}
+}
+
+// A share whose expiration is removed has no expiration, not one in 1970.
+func TestUpdateExpiration(t *testing.T) {
+	mgr, err, teardown := setupSuiteOcmShares(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer teardown(t)
+
+	ctx := getUserContext("123456")
+	user, _ := appctx.ContextGetUser(ctx)
+	stored, err := storeOcmShareWithID(mgr, ctx, getOcmShare(getOcmAccessMethods("viewer"), getUserOcmShareGrantee("sharee1"), user.Id, getResourceId(), "sometoken"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := &ocm.ShareReference{Spec: &ocm.ShareReference_Id{Id: stored.Id}}
+	date := &typesv1beta1.Timestamp{Seconds: 1900000000}
+	// Over grpc a removed expiration arrives as an empty timestamp.
+	for _, exp := range []*typesv1beta1.Timestamp{date, {}, date, nil} {
+		if _, err := mgr.UpdateShare(ctx, user, ref, &ocm.UpdateOCMShareRequest_UpdateField{
+			Field: &ocm.UpdateOCMShareRequest_UpdateField_Expiration{Expiration: exp},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		got, err := mgr.GetShare(ctx, user, ref)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := date
+		if exp.GetSeconds() == 0 {
+			want = nil
+		}
+		if !proto.Equal(got.Expiration, want) {
+			t.Errorf("set to %v: got %v, want %v", exp, got.Expiration, want)
+		}
 	}
 }
 

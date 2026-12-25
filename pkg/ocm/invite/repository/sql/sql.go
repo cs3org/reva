@@ -21,6 +21,8 @@ package sql
 import (
 	"context"
 	"fmt"
+	stdlog "log"
+	"os"
 	"strings"
 	"time"
 
@@ -39,6 +41,7 @@ import (
 	"gorm.io/driver/mysql"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 )
 
 // This module implements the invite.Repository interface using gorm.
@@ -114,6 +117,11 @@ func New(ctx context.Context, m map[string]any) (invite.Repository, error) {
 	if err != nil {
 		return nil, errors.Wrap(err, "sql: error opening connection to database using engine "+c.Engine)
 	}
+
+	// gorm's default logger, but without the values, which can be secrets.
+	db.Logger = logger.New(stdlog.New(os.Stdout, "\r\n", stdlog.LstdFlags), logger.Config{
+		SlowThreshold: 200 * time.Millisecond, LogLevel: logger.Warn, Colorful: true, ParameterizedQueries: true,
+	})
 
 	// Migrate schemas
 	if err := db.AutoMigrate(&OcmToken{}, &OcmRemoteUser{}); err != nil {
@@ -236,7 +244,7 @@ func (m *mgr) AddRemoteUser(ctx context.Context, initiator *userpb.UserId, remot
 		err := tx.Unscoped().
 			Where("initiator = ?", u.Initiator).
 			Where("opaque_user_id = ?", u.OpaqueUserID).
-			Where("idp = ?", u.Idp).
+			Where("LOWER(idp) = LOWER(?)", u.Idp).
 			First(&existing).Error
 
 		switch {
@@ -284,7 +292,7 @@ func (m *mgr) GetRemoteUser(ctx context.Context, initiator *userpb.UserId, remot
 	res := m.db.WithContext(ctx).
 		Where("initiator = ?", conversions.FormatUserID(initiator)).
 		Where("opaque_user_id = ?", conversions.FormatUserID(remoteUserID)).
-		Where("idp = ?", remoteUserID.Idp).
+		Where("LOWER(idp) = LOWER(?)", remoteUserID.Idp).
 		First(&u)
 	if res.Error != nil {
 		if errors.Is(res.Error, gorm.ErrRecordNotFound) {

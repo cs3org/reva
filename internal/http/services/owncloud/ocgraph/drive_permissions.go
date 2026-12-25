@@ -416,7 +416,7 @@ func (s *svc) updateSharePermissions(ctx context.Context, w http.ResponseWriter,
 		case ShareTypeShare:
 			log.Error().Err(err).Any("share", genericShare.share).Err(err).Any("lgPerm", lgPerm).Msg("error converting created share to permissions")
 		case ShareTypeOCMShare:
-			log.Error().Err(err).Any("ocm share", genericShare.ocmshare).Err(err).Any("lgPerm", lgPerm).Msg("error converting created ocm share to permissions")
+			log.Error().Err(err).Str("shareId", genericShare.ocmshare.GetId().GetOpaqueId()).Err(err).Any("lgPerm", lgPerm).Msg("error converting created ocm share to permissions")
 		}
 		w.WriteHeader(http.StatusInternalServerError)
 		return
