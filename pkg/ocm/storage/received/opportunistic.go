@@ -264,6 +264,9 @@ func (d *driver) selectLegacyWebDAVAuth(
 				Str("endpoint", endpoint).
 				Str("shareId", share.GetId().GetOpaqueId()).
 				Msg("failed accessing OCM share")
+			if denied, ok := ownerDenied(err2, "access").(errtypes.PermissionDenied); ok {
+				return "", nil, "", denied
+			}
 			return "", nil, "", errtypes.InvalidCredentials("error accessing OCM share: " + err2.Error())
 		}
 		authHdr = basicHdr
