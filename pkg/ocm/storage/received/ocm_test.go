@@ -1717,6 +1717,26 @@ func TestWebDAVClientCodeFlowUsesGuardedTransport(t *testing.T) {
 	}
 }
 
+func TestWebDAVClientUsesCurrentShareOnCacheHit(t *testing.T) {
+	d := newTestReceivedDriver(t)
+	cached := testReceivedShare("sender.example.org", "share-abc", false)
+	current := testReceivedShare("sender.example.org", "share-abc", false)
+	current.Protocols[0].GetWebdavOptions().Permissions.Permissions.InitiateFileUpload = false
+	client := &gowebdav.Client{}
+	d.storeClient(cached.Id.OpaqueId, &cachedClient{client: client, share: cached, mode: modeLegacy}, time.Hour)
+	previous, _ := globalTestResolver.Gateway(t.Context())
+	t.Cleanup(func() { stampGateway(previous) })
+	stampGateway(&mockReceivedGateway{shares: []*ocmpb.ReceivedShare{current}})
+
+	got, share, _, err := d.webdavClient(t.Context(), &provider.Reference{Path: "/share-abc"})
+	if err != nil || got != client {
+		t.Fatalf("expected the cached WebDAV client, err=%v", err)
+	}
+	if share != current {
+		t.Fatal("a cache hit returned the old share")
+	}
+}
+
 func TestWebDAVClientCachesGuardedLegacyClient(t *testing.T) {
 	var hits int
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

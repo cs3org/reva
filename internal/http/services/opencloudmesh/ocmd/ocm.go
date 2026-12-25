@@ -150,7 +150,9 @@ func (s *svc) handlersInit(log *zerolog.Logger) error {
 	if err := invitesHandler.init(s.Conf); err != nil {
 		return err
 	}
-	notifHandler.init(s.Conf)
+	if err := notifHandler.init(s.Conf); err != nil {
+		return err
+	}
 	tokenHandler := new(tokenHandler)
 	if err := tokenHandler.init(s.Conf); err != nil {
 		return err

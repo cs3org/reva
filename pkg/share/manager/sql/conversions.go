@@ -217,9 +217,7 @@ func convertToCS3Protocol(p *model.OcmReceivedShareProtocol) *ocm.Protocol {
 	switch p.Type {
 	case model.WebDAVProtocol:
 		return share.NewWebDAVProtocol(p.Uri, p.SharedSecret,
-			&ocm.SharePermissions{
-				Permissions: webdavPermissionsFromModel(p.Permissions),
-			},
+			webdavPermissions(p.Permissions),
 			accessTypesIntToArray(ocm.AccessType(p.AccessTypes)),
 			stringsFromJSON(p.Requirements),
 		)
@@ -235,6 +233,61 @@ func convertToCS3Protocol(p *model.OcmReceivedShareProtocol) *ocm.Protocol {
 		return share.NewEmbeddedProtocol(string(p.Payload))
 	}
 	return nil
+}
+
+func webdavPermissions(mask model.OcmPermissions) *ocm.SharePermissions {
+	if mask&model.OcmPermissionExactWebDAV == 0 {
+		return &ocm.SharePermissions{Permissions: webdavPermissionsFromModel(mask)}
+	}
+	read := mask&model.OcmPermissionRead != 0
+	create := mask&model.OcmPermissionCreate != 0
+	update := mask&model.OcmPermissionWrite != 0
+	remove := mask&model.OcmPermissionDelete != 0
+	return &ocm.SharePermissions{
+		Permissions: &provider.ResourcePermissions{
+			GetPath:              read || create || update || remove,
+			Stat:                 read || create || update || remove,
+			ListContainer:        read,
+			InitiateFileDownload: read,
+			InitiateFileUpload:   update,
+			CreateContainer:      create,
+			Delete:               remove,
+			DeleteContainer:      remove,
+		},
+		Reshare: mask&model.OcmPermissionShare != 0,
+	}
+}
+
+func exactWebDAVMask(p *provider.ResourcePermissions, reshare bool) model.OcmPermissions {
+	mask := model.OcmPermissionExactWebDAV
+	if p.GetInitiateFileDownload() {
+		mask |= model.OcmPermissionRead
+	}
+	if p.GetInitiateFileUpload() {
+		mask |= model.OcmPermissionWrite
+	}
+	if p.GetCreateContainer() {
+		mask |= model.OcmPermissionCreate
+	}
+	if p.GetDelete() {
+		mask |= model.OcmPermissionDelete
+	}
+	if reshare {
+		mask |= model.OcmPermissionShare
+	}
+	return mask
+}
+
+// webdavMask returns the first of the roles that means the same as exact, or
+// else exact. A role has rights that OCM cannot name, like move.
+func webdavMask(exact model.OcmPermissions, roles ...model.OcmPermissions) model.OcmPermissions {
+	for _, role := range roles {
+		p := webdavPermissions(role)
+		if exactWebDAVMask(p.Permissions, p.Reshare || p.Permissions.AddGrant) == exact {
+			return role
+		}
+	}
+	return exact
 }
 
 // webdavPermissionsToModel keeps the legacy OCS encoding of webdav rows.

@@ -71,6 +71,12 @@ func AddMachineScope(scopes map[string]*authpb.Scope) (map[string]*authpb.Scope,
 	return scopes, nil
 }
 
+// HasMachineScope tells a call of a reva service from one of a user.
+func HasMachineScope(ctx context.Context) bool {
+	scopes, _ := appctx.ContextGetScopes(ctx)
+	return scopes[MachineScope] != nil
+}
+
 // ContextWithMachineScope re-signs the caller's token with the machine (reva
 // daemon) scope added, keeping the acting user and any existing scopes
 // unchanged. It lets a reva service call daemon-only RPCs as the real user in

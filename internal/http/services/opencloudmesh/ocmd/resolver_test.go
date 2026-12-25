@@ -37,11 +37,25 @@ type testResolver struct {
 	calls int
 }
 
-func (r *testResolver) Gateway(context.Context) (gateway.GatewayAPIClient, error) {
+func (r *testResolver) Gateway(ctx context.Context) (gateway.GatewayAPIClient, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.calls++
+	if r.gw == nil && r.Clients != nil {
+		return r.Clients.Gateway(ctx)
+	}
 	return r.gw, nil
+}
+
+// NewSigningKey is for the external tests.
+var NewSigningKey = newSigningKey
+
+// UseTestClients sends the lookups of this process to c, for the external tests.
+func UseTestClients(c service.Clients) {
+	stampGateway(nil)
+	globalTestResolver.mu.Lock()
+	globalTestResolver.Clients = c
+	globalTestResolver.mu.Unlock()
 }
 
 var (
