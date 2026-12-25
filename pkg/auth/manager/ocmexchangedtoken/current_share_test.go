@@ -22,6 +22,7 @@ import (
 	"bytes"
 	"context"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -190,6 +191,94 @@ func TestAuthenticateReadsCurrentShare(t *testing.T) {
 			}
 			if len(testGateway.tokens) != 1 || testGateway.tokens[0] != tok {
 				t.Errorf("got %d reads, want one with the bearer token", len(testGateway.tokens))
+			}
+		})
+	}
+}
+
+func TestAuthenticateUsesMethodInUse(t *testing.T) {
+	t.Cleanup(func() { setShare(testShare(permissions.NewViewerRole())) })
+	viewer := permissions.NewViewerRole().CS3ResourcePermissions()
+	fileEditor := permissions.NewFileEditorRole().CS3ResourcePermissions()
+	// The SQL store reads the Webapp row of a File Editor and of an Editor back like this.
+	appWrite := &provider.ResourcePermissions{GetPath: true, ListContainer: true, Stat: true, InitiateFileDownload: true, InitiateFileUpload: true}
+	appView := &provider.ResourcePermissions{GetPath: true, ListContainer: true, Stat: true}
+	createUpdate := permissions.NewFileEditorRole().CS3ResourcePermissions()
+	createUpdate.CreateContainer = true
+	editor := permissions.NewEditorRole().CS3ResourcePermissions()
+	uploader := permissions.NewUploaderRole().CS3ResourcePermissions()
+
+	for _, tc := range []struct {
+		name     string
+		dav, app *provider.ResourcePermissions
+		clientID string
+		role     string
+		allowed  string
+	}{
+		{"app only", nil, appWrite, ocmshare.WebappClientID, "editor", "upload"},
+		{"app only with all rights", nil, editor, ocmshare.WebappClientID, "editor", "upload"},
+		{"app with a WebDAV editor", editor, appWrite, ocmshare.WebappClientID, "editor", "upload mkdir delete move"},
+		{"app with read, create and update", createUpdate, appWrite, ocmshare.WebappClientID, "editor", "upload mkdir"},
+		{"app with a WebDAV viewer", viewer, appWrite, ocmshare.WebappClientID, "editor", "upload"},
+		{"app with two WebDAV methods", viewer, appWrite, ocmshare.WebappClientID, "editor", "upload"},
+		{"app with a file editor", fileEditor, editor, ocmshare.WebappClientID, "editor", "upload"},
+		{"app view with a WebDAV editor", editor, appView, ocmshare.WebappClientID, "viewer", ""},
+		{"WebDAV viewer with an app editor", viewer, appWrite, "share-abc", "viewer", ""},
+		{"WebDAV root with an app editor", viewer, appWrite, "", "viewer", ""},
+		{"app with a WebDAV uploader", uploader, uploader, ocmshare.WebappClientID, "", ""},
+		{"app view with a WebDAV uploader", uploader, appView, ocmshare.WebappClientID, "", ""},
+		{"app isn't offered", editor, nil, ocmshare.WebappClientID, "", ""},
+		{"WebDAV isn't offered", nil, appWrite, "share-abc", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			live := testShare(permissions.NewViewerRole())
+			live.AccessMethods = nil
+			if tc.app != nil {
+				live.AccessMethods = append(live.AccessMethods, ocmshare.NewWebappAccessMethod(tc.app, nil))
+				live.AccessMethods[0].GetWebappOptions().AppNames = []string{"Collabora"}
+			}
+			if tc.dav != nil {
+				live.AccessMethods = append(live.AccessMethods, ocmshare.NewWebDavAccessMethod(tc.dav, nil, nil))
+			}
+			if tc.name == "app with two WebDAV methods" {
+				live.AccessMethods = append(live.AccessMethods, ocmshare.NewWebDavAccessMethod(editor, nil, nil)) // the first one counts
+			}
+			setShare(live)
+			mgr := testJWTManager()
+			user, scopes, err := mgr.Authenticate(t.Context(), tc.clientID, mintTestToken(mgr, "share-abc"))
+			if tc.role == "" {
+				_, notOffered := err.(errtypes.PreconditionFailed)
+				_, refused := err.(errtypes.InvalidCredentials)
+				// The launch page tells a missing offer from a bad token.
+				if app := tc.clientID == ocmshare.WebappClientID; notOffered != app || refused == app || scopes != nil {
+					t.Errorf("got scopes %v and error %T", scopes, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if role := string(user.GetOpaque().GetMap()["ocm-share-role"].GetValue()); role != tc.role {
+				t.Errorf("user role is %q, want %q", role, tc.role)
+			}
+			shares, _ := scope.GetOCMSharesFromScopes(scopes)
+			if len(shares) != 1 || len(shares[0].GetAccessMethods()) != 1 {
+				t.Fatalf("got shares %v, want one with the method in use", shares)
+			}
+			if app := shares[0].GetAccessMethods()[0].GetWebappOptions(); app != nil && !slices.Equal(app.AppNames, []string{"Collabora"}) {
+				t.Errorf("offered apps are %v", app.AppNames)
+			}
+			ref := &provider.Reference{ResourceId: live.ResourceId}
+			for name, req := range map[string]any{
+				"upload": &provider.InitiateFileUploadRequest{Ref: ref},
+				"mkdir":  &provider.CreateContainerRequest{Ref: ref},
+				"delete": &provider.DeleteRequest{Ref: ref},
+				"move":   &provider.MoveRequest{Source: ref, Destination: ref},
+			} {
+				got, err := scope.VerifyScope(t.Context(), scopes, req)
+				if want := slices.Contains(strings.Fields(tc.allowed), name); err != nil || got != want {
+					t.Errorf("%s: allowed %t (%v), want %t", name, got, err, want)
+				}
 			}
 		})
 	}

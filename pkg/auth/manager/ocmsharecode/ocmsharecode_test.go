@@ -33,6 +33,7 @@ import (
 	provider "github.com/cs3org/go-cs3apis/cs3/storage/provider/v1beta1"
 	"github.com/cs3org/reva/v3/pkg/auth/scope"
 	"github.com/cs3org/reva/v3/pkg/errtypes"
+	ocmshare "github.com/cs3org/reva/v3/pkg/ocm/share"
 	"github.com/cs3org/reva/v3/pkg/permissions"
 	"github.com/cs3org/reva/v3/pkg/token"
 	jwtpkg "github.com/cs3org/reva/v3/pkg/token/manager/jwt"
@@ -145,6 +146,41 @@ func TestAuthenticateValidCode(t *testing.T) {
 	}
 	if _, ok := scopes["user"]; ok {
 		t.Error("code-flow token must not contain 'user' scope key")
+	}
+}
+
+// The exchanged token has only the WebDAV method. A web app launch reads the share again.
+func TestAuthenticateKeepsWebDAVMethodOnly(t *testing.T) {
+	dav := testShare("share-abc", "code123").AccessMethods[0]
+	app := ocmshare.NewWebappAccessMethod(permissions.NewEditorRole().CS3ResourcePermissions(), nil)
+	for _, tc := range []struct {
+		name    string
+		methods []*ocm.AccessMethod
+		role    string
+		kept    int
+	}{
+		{"app first", []*ocm.AccessMethod{app, dav}, "viewer", 1},
+		{"app only", []*ocm.AccessMethod{app}, "invalid", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			share := testShare("share-abc", "code123")
+			share.AccessMethods = tc.methods
+			stampGateway(&mockGW{share: share, shareErr: rpc.Code_CODE_OK})
+			user, scopes, err := (&manager{}).Authenticate(context.Background(), "remote.example.com", "code123")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if role := string(user.GetOpaque().GetMap()["ocm-share-role"].GetValue()); role != tc.role {
+				t.Errorf("role is %q, want %q", role, tc.role)
+			}
+			shares, err := scope.GetOCMSharesFromScopes(scopes)
+			if err != nil || len(shares) != 1 || len(shares[0].AccessMethods) != tc.kept {
+				t.Fatalf("got shares %v (%v), want one with %d methods", shares, err, tc.kept)
+			}
+			if tc.kept == 1 && shares[0].AccessMethods[0].GetWebdavOptions() == nil {
+				t.Error("the scope has the app method")
+			}
+		})
 	}
 }
 

@@ -15,6 +15,7 @@ import (
 	provider "github.com/cs3org/go-cs3apis/cs3/storage/provider/v1beta1"
 	"github.com/cs3org/reva/v3/pkg/appctx"
 	"github.com/cs3org/reva/v3/pkg/ocm/launcher"
+	ocmshare "github.com/cs3org/reva/v3/pkg/ocm/share"
 	"github.com/cs3org/reva/v3/pkg/service"
 	"google.golang.org/grpc/metadata"
 )
@@ -67,6 +68,7 @@ func (s *svc) handleOCMOpen(w http.ResponseWriter, r *http.Request) {
 	// The share is not named in the request: the token scope selects it.
 	authRes, err := gw.Authenticate(ctx, &gateway.AuthenticateRequest{
 		Type:         "ocmexchangedtoken",
+		ClientId:     ocmshare.WebappClientID,
 		ClientSecret: accessToken,
 	})
 	switch {
@@ -77,6 +79,9 @@ func (s *svc) handleOCMOpen(w http.ResponseWriter, r *http.Request) {
 	case authRes.GetStatus().GetCode() == rpc.Code_CODE_INTERNAL:
 		log.Error().Str("status", authRes.GetStatus().GetCode().String()).Msg("ocm open: authentication failed")
 		fail(http.StatusInternalServerError, "Failed to open webapp.")
+		return
+	case authRes.GetStatus().GetCode() == rpc.Code_CODE_FAILED_PRECONDITION:
+		fail(http.StatusForbidden, "This application is not offered on the share.")
 		return
 	case authRes.GetStatus().GetCode() != rpc.Code_CODE_OK:
 		log.Info().Str("status", authRes.GetStatus().GetCode().String()).Msg("ocm open: token refused")

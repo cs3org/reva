@@ -201,12 +201,12 @@ func (h *Handler) removeUserShare(w http.ResponseWriter, r *http.Request, shareI
 	response.WriteOCSSuccess(w, r, data)
 }
 
-func (h *Handler) isFederatedShare(r *http.Request, shareID string) bool {
+func (h *Handler) lookupFederatedShare(r *http.Request, shareID string) *ocmpb.Share {
 	log := appctx.GetLogger(r.Context())
 	client, err := service.Gateway(r.Context())
 	if err != nil {
 		log.Err(err).Send()
-		return false
+		return nil
 	}
 
 	getShareRes, err := client.GetOCMShare(r.Context(), &ocmpb.GetOCMShareRequest{
@@ -220,10 +220,10 @@ func (h *Handler) isFederatedShare(r *http.Request, shareID string) bool {
 	})
 	if err != nil {
 		log.Err(err).Send()
-		return false
+		return nil
 	}
 
-	return getShareRes.GetShare() != nil
+	return getShareRes.GetShare()
 }
 
 func (h *Handler) isFederatedReceivedShare(r *http.Request, shareID string) bool {

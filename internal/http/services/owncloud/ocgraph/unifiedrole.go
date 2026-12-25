@@ -496,7 +496,7 @@ func UnifiedRoleIDToDefinition(unifiedRoleID string) (*libregraph.UnifiedRoleDef
 	case permissions.UnifiedRoleSpaceEditorID:
 		return NewEditorUnifiedRole(), true
 	case permissions.UnifiedRoleFileEditorID:
-		return NewEditorUnifiedRole(), true
+		return NewFileEditorUnifiedRole(), true
 	case permissions.UnifiedRoleEditorLiteID:
 		return NewEditorUnifiedRole(), true
 	case permissions.UnifiedRoleManagerID:

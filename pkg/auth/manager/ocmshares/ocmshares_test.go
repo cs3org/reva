@@ -39,6 +39,7 @@ import (
 	"github.com/cs3org/reva/v3/pkg/appctx"
 	"github.com/cs3org/reva/v3/pkg/auth/scope"
 	"github.com/cs3org/reva/v3/pkg/errtypes"
+	ocmshare "github.com/cs3org/reva/v3/pkg/ocm/share"
 	"github.com/cs3org/reva/v3/pkg/permissions"
 	"github.com/rs/zerolog"
 	"google.golang.org/grpc"
@@ -584,11 +585,29 @@ func TestAuthenticateRejectsMalformedAccessMethods(t *testing.T) {
 	}
 }
 
-func TestAuthenticateRefusesShareWithoutMethods(t *testing.T) {
+func TestAuthenticateUsesWebDAVMethod(t *testing.T) {
+	app := ocmshare.NewWebappAccessMethod(permissions.NewEditorRole().CS3ResourcePermissions(), nil)
 	s := validShare("share-abc")
-	s.AccessMethods = nil
+	s.AccessMethods = append([]*ocm.AccessMethod{app}, s.AccessMethods...)
 	stampOK(s)
-	_, _, err := authenticate(context.Background(), "")
+	user, scopes, err := authenticate(context.Background(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if role := string(user.GetOpaque().GetMap()["ocm-share-role"].GetValue()); role != "viewer" {
+		t.Errorf("role is %q, want viewer", role)
+	}
+	shares, err := scope.GetOCMSharesFromScopes(scopes)
+	if err != nil || len(shares) != 1 || len(shares[0].AccessMethods) != 1 || shares[0].AccessMethods[0].GetWebdavOptions() == nil {
+		t.Errorf("got shares %v (%v), want one with the WebDAV method", shares, err)
+	}
+
+	s.AccessMethods = []*ocm.AccessMethod{app}
+	_, _, err = authenticate(context.Background(), "")
+	assertInvalidCredentials(t, err, "ocm share has no WebDAV method")
+
+	s.AccessMethods = nil
+	_, _, err = authenticate(context.Background(), "")
 	assertInvalidCredentials(t, err, "ocm share has no access methods")
 }
 

@@ -22,6 +22,7 @@ import (
 	"context"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	appprovider "github.com/cs3org/go-cs3apis/cs3/app/provider/v1beta1"
@@ -46,6 +47,16 @@ func ocmShareScope(_ context.Context, scope *authpb.Scope, resource any, _ *zero
 	var share ocmv1beta1.Share
 	if err := utils.UnmarshalJSONToProtoV1(scope.Resource.Value, &share); err != nil {
 		return false, err
+	}
+
+	switch v := resource.(type) {
+	case *userv1beta1.GetUserByClaimRequest:
+		return true, nil
+	case *ocmv1beta1.GetOCMShareRequest:
+		return checkOCMShareRef(&share, v.GetRef()), nil
+	}
+	if !OCMSharePermitsOperation(&share, resource) {
+		return false, nil
 	}
 
 	switch v := resource.(type) {
@@ -91,11 +102,6 @@ func ocmShareScope(_ context.Context, scope *authpb.Scope, resource any, _ *zero
 	case *appregistry.GetDefaultAppProviderForMimeTypeRequest:
 		return true, nil
 
-	case *userv1beta1.GetUserByClaimRequest:
-		return true, nil
-
-	case *ocmv1beta1.GetOCMShareRequest:
-		return checkOCMShareRef(&share, v.GetRef()), nil
 	case string:
 		// Apps are launched through /app/ocm-open, which authenticates by itself.
 		// The archiver and the thumbnails would not read the current share.
@@ -105,6 +111,40 @@ func ocmShareScope(_ context.Context, scope *authpb.Scope, resource any, _ *zero
 		return checkDAVOCMPath(v, &share), nil
 	}
 	return false, nil
+}
+
+// OCMSharePermitsOperation checks the scoped access method before direct or expanded reference checks.
+// The role is only a ceiling. Each operation also needs its own right from the grant.
+// WebDAV is the method in use when the scope holds it, else the Webapp method is.
+func OCMSharePermitsOperation(share *ocmv1beta1.Share, request any) bool {
+	var perms *provider.ResourcePermissions
+	var webdav bool
+	for _, method := range share.GetAccessMethods() {
+		if o := method.GetWebdavOptions(); o != nil {
+			perms, webdav = o.GetPermissions(), true
+		} else if o := method.GetWebappOptions(); o != nil && perms == nil {
+			perms = o.GetPermissions()
+		}
+	}
+	switch request.(type) {
+	case *appprovider.OpenInAppRequest, *gateway.OpenInAppRequest:
+		return slices.ContainsFunc(share.GetAccessMethods(), func(m *ocmv1beta1.AccessMethod) bool {
+			return m.GetWebappOptions() != nil
+		})
+	case *provider.CreateContainerRequest, *provider.TouchFileRequest:
+		return perms.GetCreateContainer()
+	case *provider.DeleteRequest:
+		return perms.GetDelete()
+	case *provider.MoveRequest:
+		return perms.GetMove()
+	case *provider.InitiateFileUploadRequest, *provider.SetArbitraryMetadataRequest, *provider.UnsetArbitraryMetadataRequest,
+		*provider.SetLockRequest, *provider.RefreshLockRequest, *provider.UnlockRequest:
+		return perms.GetInitiateFileUpload()
+	case *provider.InitiateFileDownloadRequest:
+		// A Webapp view grant has no download right, but the app still has to fetch the file.
+		return len(share.GetAccessMethods()) != 0 && (!webdav || perms.GetInitiateFileDownload())
+	}
+	return len(share.GetAccessMethods()) != 0
 }
 
 // checkStorageRefForOCMShare reports whether ref refers to a resource inside this OCM share.

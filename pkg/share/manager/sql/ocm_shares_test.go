@@ -1291,3 +1291,50 @@ func TestWebappAppNamesSurviveStorageAndUpdate(t *testing.T) {
 		t.Fatalf("app names after permission update = %v, want %v", got, want)
 	}
 }
+
+func TestOCMFileEditorRoundTrip(t *testing.T) {
+	mgr, err, teardown := setupSuiteOcmShares(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer teardown(t)
+	userctx := getUserContext("123456")
+	user, _ := appctx.ContextGetUser(userctx)
+	fileEditor := permissions.NewFileEditorRole().CS3ResourcePermissions()
+
+	sent, err := storeOcmShareWithID(mgr, userctx, getOcmShare(getOcmAccessMethods("editor"), getUserOcmShareGrantee("sharee1"), user.Id, getResourceId(), "sometoken"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := &ocm.ShareReference{Spec: &ocm.ShareReference_Id{Id: sent.Id}}
+	for _, want := range []*provider.ResourcePermissions{permissions.NewEditorRole().CS3ResourcePermissions(), fileEditor} {
+		if _, err := mgr.UpdateShare(userctx, user, ref, &ocm.UpdateOCMShareRequest_UpdateField{
+			Field: &ocm.UpdateOCMShareRequest_UpdateField_AccessMethods{
+				AccessMethods: share.NewWebDavAccessMethod(want, nil, nil),
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		got, err := mgr.GetShare(userctx, user, ref)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p := findWebDAVAccessMethod(got.AccessMethods).GetPermissions(); !proto.Equal(p, want) {
+			t.Errorf("sent share has %v, want %v", p, want)
+		}
+	}
+
+	received := getOCMReceivedShare(user, getUserOcmShareGrantee("123456"), "file", "viewer", "remote-file-editor")
+	received.Protocols = []*ocm.Protocol{share.NewWebDAVProtocol("https://dav.example/dav", "sharedsecret", &ocm.SharePermissions{Permissions: fileEditor}, nil, nil)}
+	storedRecv, err := mgr.StoreReceivedShare(userctx, received)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotRecv, err := mgr.GetReceivedShare(userctx, user, &ocm.ShareReference{Spec: &ocm.ShareReference_Id{Id: storedRecv.Id}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := findWebDAVProtocol(gotRecv.Protocols).GetPermissions().GetPermissions(); !proto.Equal(p, fileEditor) {
+		t.Errorf("received share has %v, want %v", p, fileEditor)
+	}
+}

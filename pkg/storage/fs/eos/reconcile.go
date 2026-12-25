@@ -192,7 +192,14 @@ func (fs *Eosfs) AddNodeACL(ctx context.Context, p string, e reconciliation.ACLE
 	case sharehierarchy.PermRead:
 		perms = permissions.NewViewerRole().CS3ResourcePermissions()
 	case sharehierarchy.PermRW:
+		info, err := fs.c.GetFileInfoByPath(ctx, getSystemAuth(), p)
+		if err != nil {
+			return err
+		}
 		perms = permissions.NewEditorRole().CS3ResourcePermissions()
+		if !info.IsDir || eosclient.IsVersionFolder(p) {
+			perms = permissions.NewFileEditorRole().CS3ResourcePermissions()
+		}
 	case sharehierarchy.PermDeny:
 		perms = &provider.ResourcePermissions{}
 		// as in DenyGrant
