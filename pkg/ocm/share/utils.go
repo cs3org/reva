@@ -22,6 +22,7 @@ import (
 	authpb "github.com/cs3org/go-cs3apis/cs3/auth/provider/v1beta1"
 	ocm "github.com/cs3org/go-cs3apis/cs3/sharing/ocm/v1beta1"
 	provider "github.com/cs3org/go-cs3apis/cs3/storage/provider/v1beta1"
+	"github.com/cs3org/reva/v3/pkg/errtypes"
 )
 
 // Defaults for webapp shares created by this server, according to
@@ -32,10 +33,41 @@ var (
 	DefaultWebappTargets      = []string{"blank"}
 )
 
+// ValidateAccessMethods rejects a share without access methods, or with one that
+// has no options or permissions. Stored shares can lack them.
+func ValidateAccessMethods(s *ocm.Share) error {
+	if len(s.GetAccessMethods()) == 0 {
+		return errtypes.InvalidCredentials("ocm share has no access methods")
+	}
+	malformed := errtypes.InvalidCredentials("malformed ocm share access method")
+	for _, m := range s.GetAccessMethods() {
+		if m == nil || m.Term == nil {
+			return malformed
+		}
+		switch v := m.Term.(type) {
+		case *ocm.AccessMethod_WebdavOptions:
+			if v == nil || v.WebdavOptions.GetPermissions() == nil {
+				return malformed
+			}
+		case *ocm.AccessMethod_WebappOptions:
+			if v == nil || v.WebappOptions.GetPermissions() == nil {
+				return malformed
+			}
+		}
+	}
+	return nil
+}
+
 // GetRole derives the auth role (and its string form) granted by an OCM share.
 // It assumes all access methods carry consistent permissions and inspects the first match.
+// One malformed method makes the role invalid, so that the order of the methods does not
+// decide if the share is usable. The OCM logins refuse a malformed share before that, but
+// accept valid methods with empty permissions: older shares can have them.
 func GetRole(s *ocm.Share) (authpb.Role, string) {
-	for _, m := range s.AccessMethods {
+	if ValidateAccessMethods(s) != nil {
+		return authpb.Role_ROLE_INVALID, "invalid"
+	}
+	for _, m := range s.GetAccessMethods() {
 		switch v := m.Term.(type) {
 		case *ocm.AccessMethod_WebdavOptions:
 			p := v.WebdavOptions.Permissions

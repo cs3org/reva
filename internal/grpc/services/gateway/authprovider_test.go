@@ -19,9 +19,30 @@
 package gateway
 
 import (
+	"bytes"
+	"context"
+	"errors"
+	"strings"
 	"testing"
 
+	authpb "github.com/cs3org/go-cs3apis/cs3/auth/provider/v1beta1"
+	authregistry "github.com/cs3org/go-cs3apis/cs3/auth/registry/v1beta1"
+	gateway "github.com/cs3org/go-cs3apis/cs3/gateway/v1beta1"
 	userpb "github.com/cs3org/go-cs3apis/cs3/identity/user/v1beta1"
+	rpc "github.com/cs3org/go-cs3apis/cs3/rpc/v1beta1"
+	ocm "github.com/cs3org/go-cs3apis/cs3/sharing/ocm/v1beta1"
+	provider "github.com/cs3org/go-cs3apis/cs3/storage/provider/v1beta1"
+	"github.com/cs3org/reva/v3/internal/grpc/services/authprovider"
+	"github.com/cs3org/reva/v3/pkg/appctx"
+	_ "github.com/cs3org/reva/v3/pkg/auth/manager/ocmexchangedtoken"
+	_ "github.com/cs3org/reva/v3/pkg/auth/manager/ocmshares"
+	"github.com/cs3org/reva/v3/pkg/auth/scope"
+	ocmshare "github.com/cs3org/reva/v3/pkg/ocm/share"
+	"github.com/cs3org/reva/v3/pkg/permissions"
+	revaservice "github.com/cs3org/reva/v3/pkg/service"
+	"github.com/cs3org/reva/v3/pkg/token/manager/jwt"
+	"github.com/rs/zerolog"
+	"google.golang.org/grpc"
 )
 
 func TestUserTypeLabel(t *testing.T) {
@@ -35,5 +56,100 @@ func TestUserTypeLabel(t *testing.T) {
 		if got := userTypeLabel(typ); got != want {
 			t.Errorf("userTypeLabel(%v) = %q, want %q", typ, got, want)
 		}
+	}
+}
+
+type exchangeRegistry struct{ authregistry.RegistryAPIClient }
+
+// exchangePeer is the gateway that the token manager calls back.
+type exchangePeer struct {
+	gateway.GatewayAPIClient
+	share     *ocm.Share
+	lookupErr error
+}
+
+func (exchangeRegistry) GetAuthProviders(_ context.Context, req *authregistry.GetAuthProvidersRequest, _ ...grpc.CallOption) (*authregistry.GetAuthProvidersResponse, error) {
+	return &authregistry.GetAuthProvidersResponse{
+		Status:    &rpc.Status{Code: rpc.Code_CODE_OK},
+		Providers: []*authregistry.ProviderInfo{{Address: req.Type + "-test"}},
+	}, nil
+}
+
+func (p *exchangePeer) GetOCMShare(context.Context, *ocm.GetOCMShareRequest, ...grpc.CallOption) (*ocm.GetOCMShareResponse, error) {
+	return &ocm.GetOCMShareResponse{Status: &rpc.Status{Code: rpc.Code_CODE_OK}, Share: p.share}, p.lookupErr
+}
+
+// GetOCMShareByToken answers as if the database is down.
+func (p *exchangePeer) GetOCMShareByToken(context.Context, *ocm.GetOCMShareByTokenRequest, ...grpc.CallOption) (*ocm.GetOCMShareByTokenResponse, error) {
+	return &ocm.GetOCMShareByTokenResponse{Status: &rpc.Status{Code: rpc.Code_CODE_INTERNAL, Message: "database details"}}, nil
+}
+
+type exchangeAuthClient struct {
+	authpb.ProviderAPIClient
+	srv authpb.ProviderAPIServer
+}
+
+func (c *exchangeAuthClient) Authenticate(ctx context.Context, req *authpb.AuthenticateRequest, _ ...grpc.CallOption) (*authpb.AuthenticateResponse, error) {
+	return c.srv.Authenticate(ctx, req)
+}
+
+// A fault of the server must not look like a bad token.
+func TestOCMLoginStatus(t *testing.T) {
+	secret := map[string]any{"secret": "exchange-test-secret"}
+	for _, manager := range []string{"ocmexchangedtoken", "ocmshares"} {
+		srv, err := authprovider.New(t.Context(), map[string]any{
+			"auth_manager": manager,
+			"auth_managers": map[string]map[string]any{"ocmexchangedtoken": {
+				"token_managers": map[string]map[string]any{"jwt": secret},
+			}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		revaservice.SetClientAt(manager+"-test", &exchangeAuthClient{srv: srv.(authpb.ProviderAPIServer)})
+		t.Cleanup(func() { revaservice.SetClientAt(manager+"-test", nil) })
+	}
+	t.Cleanup(func() { stampAuthPeers(nil, nil) })
+	signer, err := jwt.New(secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	user := &userpb.User{Id: &userpb.UserId{OpaqueId: "remote-user", Idp: "remote.example.com"}}
+	share := &ocm.Share{
+		Id: &ocm.ShareId{OpaqueId: "share-one"}, ResourceId: &provider.ResourceId{StorageId: "stor", OpaqueId: "res"},
+		Grantee:       &provider.Grantee{Type: provider.GranteeType_GRANTEE_TYPE_USER, Id: &provider.Grantee_UserId{UserId: user.Id}},
+		AccessMethods: []*ocm.AccessMethod{ocmshare.NewWebDavAccessMethod(permissions.NewViewerRole().CS3ResourcePermissions(), nil, nil)},
+	}
+	scopes, err := scope.AddCodeFlowOCMShareScope(share, authpb.Role_ROLE_VIEWER, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tkn, err := signer.MintToken(t.Context(), user, scopes)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name, authType string
+		lookupErr      error
+		want           rpc.Code
+	}{
+		{"works", "ocmexchangedtoken", nil, rpc.Code_CODE_OK},
+		{"share lookup", "ocmexchangedtoken", errors.New("lookup details " + tkn), rpc.Code_CODE_INTERNAL},
+		{"share lookup by secret", "ocmshares", nil, rpc.Code_CODE_INTERNAL},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stampAuthPeers(exchangeRegistry{}, &exchangePeer{share: share, lookupErr: tc.lookupErr})
+			s := &svc{c: &config{DisableHomeCreationOnLogin: true}, tokenmgr: signer}
+			var logs bytes.Buffer
+			logger := zerolog.New(&logs)
+			res, err := s.Authenticate(appctx.WithLogger(t.Context(), &logger), &gateway.AuthenticateRequest{Type: tc.authType, ClientId: "share-one", ClientSecret: tkn})
+			if err != nil || res.GetStatus().GetCode() != tc.want {
+				t.Fatalf("got %v (%v), want %v", res.GetStatus(), err, tc.want)
+			}
+			if strings.Contains(res.GetStatus().GetMessage(), "details") || strings.Contains(logs.String(), tkn) {
+				t.Errorf("details in the answer %q or the token in the log", res.GetStatus().GetMessage())
+			}
+		})
 	}
 }
