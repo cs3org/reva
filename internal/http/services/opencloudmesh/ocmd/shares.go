@@ -57,8 +57,8 @@ import (
 
 var validate = validator.New()
 
-// errInvalidShareRequest is the fixed parser failure for an incoming share.
-// It is not wrapped around the decoder error, which can quote the body.
+// errInvalidShareRequest is the fixed response for an invalid incoming share.
+// The cause is only logged, it can quote the body.
 var errInvalidShareRequest = errors.New("invalid OCM share request")
 
 type sharesHandler struct {
@@ -182,7 +182,7 @@ func (h *sharesHandler) CreateShare(w http.ResponseWriter, r *http.Request) {
 	w = sw
 	defer func() {
 		if sw.status >= http.StatusBadRequest {
-			log.Info().Int("status", sw.status).Str("remote", r.RemoteAddr).Bytes("payload", body).Msg("OCM /shares request rejected, full payload")
+			log.Info().Err(err).Int("status", sw.status).Str("remote", r.RemoteAddr).Str("payload", maskPayload(body)).Msg("OCM /shares request rejected, full payload")
 		}
 	}()
 	req, err := h.getCreateShareRequest(r)
@@ -451,7 +451,7 @@ func (h *sharesHandler) getCreateShareRequest(r *http.Request) (*NewShareRequest
 	contentType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err == nil && contentType == "application/json" {
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			return nil, errInvalidShareRequest
+			return nil, err
 		}
 	} else {
 		return nil, errInvalidShareRequest

@@ -381,7 +381,7 @@ func (s *svc) share(w http.ResponseWriter, r *http.Request) {
 				ID:        ocmshare.GetId().GetOpaqueId(),
 			})
 			if err != nil || lgPerm == nil {
-				log.Error().Err(err).Any("ocmshare", ocmshare).Err(err).Any("lgPerm", lgPerm).Msg("error converting created share to permissions")
+				log.Error().Err(err).Str("shareId", ocmshare.GetId().GetOpaqueId()).Err(err).Any("lgPerm", lgPerm).Msg("error converting created share to permissions")
 				handleError(ctx, err, w)
 				return
 			}

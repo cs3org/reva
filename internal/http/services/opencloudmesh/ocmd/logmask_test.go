@@ -161,3 +161,19 @@ func TestMaskNewShareSecrets(t *testing.T) {
 		}
 	})
 }
+
+func TestMaskPayload(t *testing.T) {
+	for in, want := range map[string]string{
+		`{"shareWith":"a@b","protocol":{"webdav":{"sharedSecret":"s3\"cret","uri":"https://u:p@h/x"}}}`: `{"shareWith":"a@b","protocol":{"webdav":{"sharedSecret":"***","uri":"https://***@h/x"}}}`,
+		`{"SharedSecret" : "abc", "name": broken`:                                                       `{"SharedSecret" : "***", "name": broken`,
+		`{"name":"x","sharedSecret":"cut in the mid`:                                                    `{"name":"x","sharedSecret":"***"`,
+		`{"sharedSecret":12345,"name":"x"}`:                                                             `{"sharedSecret":"***","name":"x"}`,
+		`{"userID":"u","token":"abc"}`:                                                                  `{"userID":"u","token":"***"}`,
+		`{"uri":"https:\/\/u:p@h\/x"}`:                                                                  `{"uri":"https:\/\/***@h\/x"}`,
+		`{"owner":"marie@https://cernbox.cern.ch/dav"}`:                                                 `{"owner":"marie@https://cernbox.cern.ch/dav"}`,
+	} {
+		if got := maskPayload([]byte(in)); got != want {
+			t.Errorf("%s\n got %s\nwant %s", in, got, want)
+		}
+	}
+}

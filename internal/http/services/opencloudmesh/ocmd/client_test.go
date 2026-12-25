@@ -664,6 +664,22 @@ func testInviteRequest() *InviteAcceptedRequest {
 	}
 }
 
+func TestInviteAcceptedDoesNotLogTheToken(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"userID":"bob"}`))
+	}))
+	defer srv.Close()
+	var logs bytes.Buffer
+	logger := zerolog.New(&logs)
+	r := testInviteRequest()
+	if _, err := NewClient(10*time.Second, true).InviteAccepted(appctx.WithLogger(t.Context(), &logger), srv.URL, r, newSigningKey(t)); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(logs.String(), r.Email) || strings.Contains(logs.String(), r.Token) {
+		t.Fatalf("logs %s", logs.String())
+	}
+}
+
 func padJSON(t *testing.T, raw []byte, n int) []byte {
 	t.Helper()
 	if len(raw) > n {

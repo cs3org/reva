@@ -28,6 +28,7 @@ import (
 	"net/url"
 	"path"
 	"strconv"
+	"strings"
 	"time"
 
 	datatx "github.com/cs3org/go-cs3apis/cs3/tx/v1beta1"
@@ -162,7 +163,7 @@ func (driver *rclone) CreateTransfer(ctx context.Context, srcTargetURI string, d
 	// we always set the userinfo part of the destination url for rclone tpc push support
 	dstRemote := fmt.Sprintf("%s://%s@%s", destEp.endpointScheme, dstToken, destEp.endpoint)
 
-	log.Debug().Str("srcRemote", srcRemote).Str("srcPath", srcPath).Str("srcToken", srcToken).Str("dstRemote", dstRemote).Str("dstPath", dstPath).Str("dstToken", dstToken).Msg("starting rclone job")
+	log.Debug().Str("srcRemote", srcRemote).Str("srcPath", srcPath).Str("dstRemote", destEp.endpointScheme+"://"+destEp.endpoint).Str("dstPath", dstPath).Msg("starting rclone job")
 	return driver.startJob(ctx, "", srcRemote, srcPath, srcToken, dstRemote, dstPath, dstToken)
 }
 
@@ -534,7 +535,7 @@ func (driver *rclone) startJob(ctx context.Context, transferID string, srcRemote
 			}
 
 			if resData.Error != "" {
-				logger.Error().Err(err).Msgf("rclone driver: rclone responded with error: %v", resData.Error)
+				logger.Error().Err(err).Msgf("rclone driver: rclone responded with error: %v", strings.ReplaceAll(resData.Error, job.DestToken, "***"))
 				job.TransferStatus = datatx.Status_STATUS_TRANSFER_FAILED
 				if err := driver.storage.StoreJob(job); err != nil {
 					logger.Error().Err(err).Msgf("rclone driver: error saving transfer job: %v", err)

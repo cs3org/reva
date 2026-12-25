@@ -20,6 +20,7 @@ package ocmd
 
 import (
 	"encoding/json"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -73,4 +74,17 @@ func maskSecrets(secrets []string, s string) string {
 		}
 	}
 	return s
+}
+
+var (
+	secretField = regexp.MustCompile(`(?i)("(?:sharedSecret|token)"\s*:\s*)("(?:[^"\\]|\\.)*"?|[^\s,}\]]+)`)
+	urlUserInfo = regexp.MustCompile(`(:\\?/\\?/)[^/?#\s"\\]*@`)
+)
+
+// maskPayload masks the shared secrets, invite tokens and URL passwords in a
+// request body for the log. It works on the raw text, so that a malformed body
+// is still useful.
+func maskPayload(body []byte) string {
+	s := secretField.ReplaceAllString(string(body), `$1"***"`)
+	return urlUserInfo.ReplaceAllString(s, "$1***@")
 }
