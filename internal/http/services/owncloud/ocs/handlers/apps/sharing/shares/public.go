@@ -106,14 +106,12 @@ func (h *Handler) createPublicLinkShare(w http.ResponseWriter, r *http.Request, 
 		}
 	}
 
-	if statInfo != nil && statInfo.Type == provider.ResourceType_RESOURCE_TYPE_FILE {
-		// Single file shares should never have delete or create permissions
-		role := permissions.RoleFromResourcePermissions(newPermissions)
-		perms := role.OCSPermissions()
-		perms &^= permissions.PermissionCreate
-		perms &^= permissions.PermissionDelete
-		newPermissions = permissions.RoleFromOCSPermissions(perms).CS3ResourcePermissions()
+	role := roleFor(permissions.RoleFromResourcePermissions(newPermissions).OCSPermissions(), statInfo)
+	if role.OCSPermissions() == permissions.PermissionInvalid {
+		response.WriteOCSError(w, r, response.MetaBadRequest.StatusCode, "Cannot set the requested share permissions", nil)
+		return
 	}
+	newPermissions = role.CS3ResourcePermissions()
 
 	internal, _ := strconv.ParseBool(r.FormValue("internal"))
 	notifyUploads, _ := strconv.ParseBool(r.FormValue("notifyUploads"))
@@ -351,6 +349,11 @@ func (h *Handler) updatePublicShare(w http.ResponseWriter, r *http.Request, shar
 
 	// update permissions if given
 	if newPermissions != nil {
+		role := h.roleForUpdate(w, r, gwC, before.GetShare().GetResourceId(), permissions.RoleFromResourcePermissions(newPermissions).OCSPermissions())
+		if role == nil {
+			return
+		}
+		newPermissions = role.CS3ResourcePermissions()
 		updatesFound = true
 		publicSharePermissions := &link.PublicSharePermissions{
 			Permissions: newPermissions,
@@ -431,10 +434,10 @@ func (h *Handler) updatePublicShare(w http.ResponseWriter, r *http.Request, shar
 		if string(afterExpiration) != string(beforeExpiration) {
 			if maxExpiration != 0 {
 				if newPermissions != nil {
-					if isPermissionEditor(newPermissions) && newExpiration.Seconds > totalMaxExpiration {
+					if isPermissionEditor(newPermissions) && (newExpiration == nil || newExpiration.Seconds > totalMaxExpiration) {
 						response.WriteOCSError(w, r, response.MetaBadRequest.StatusCode, "expiration date exceeds maximum allowed", err)
 						return
-					} else if isPermissionEditor(before.Share.Permissions.Permissions) && newExpiration.Seconds > totalMaxExpiration {
+					} else if isPermissionEditor(before.Share.Permissions.Permissions) && newExpiration.GetSeconds() > totalMaxExpiration {
 						response.WriteOCSError(w, r, response.MetaBadRequest.StatusCode, "expiration date exceeds maximum allowed", err)
 						return
 					}
@@ -668,7 +671,8 @@ func isPermissionEditor(perms *provider.ResourcePermissions) bool {
 	publicSharePermissions := &link.PublicSharePermissions{
 		Permissions: perms,
 	}
-	return permissions.RoleFromResourcePermissions(publicSharePermissions.Permissions).Name == permissions.RoleEditor
+	role := permissions.RoleFromResourcePermissions(publicSharePermissions.Permissions).Name
+	return role == permissions.RoleEditor || role == permissions.RoleFileEditor
 }
 
 func permissionsStayUploader(before *link.GetPublicShareResponse, newPermissions *provider.ResourcePermissions) bool {
@@ -687,6 +691,4 @@ var ocPublicPermToRole = map[int]string{
 	15: "editor",
 	// Recipients can upload but existing contents are not revealed
 	4: "uploader",
-	// Recipients can view, download and upload contents
-	5: "contributor",
 }

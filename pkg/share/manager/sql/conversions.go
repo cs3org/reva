@@ -239,6 +239,8 @@ func convertToCS3Protocol(p *model.OcmReceivedShareProtocol) *ocm.Protocol {
 // webdavPermissionsToModel keeps the legacy OCS encoding of webdav rows.
 func webdavPermissionsToModel(p *provider.ResourcePermissions) model.OcmPermissions {
 	switch {
+	case permissions.IsExactFileEditor(p):
+		return model.OcmPermissionFileEditor
 	case p.GetInitiateFileUpload() && !p.GetInitiateFileDownload():
 		return model.OcmPermissionCreate
 	case p.GetInitiateFileUpload():
@@ -254,6 +256,8 @@ func webdavPermissionsToModel(p *provider.ResourcePermissions) model.OcmPermissi
 func webdavPermissionsFromModel(p model.OcmPermissions) *provider.ResourcePermissions {
 	editor := model.OcmPermissionRead | model.OcmPermissionWrite | model.OcmPermissionCreate | model.OcmPermissionDelete
 	switch {
+	case p == model.OcmPermissionFileEditor:
+		return permissions.NewFileEditorRole().CS3ResourcePermissions()
 	case p&(editor|model.OcmPermissionShare) == editor|model.OcmPermissionShare:
 		return permissions.NewManagerRole().CS3ResourcePermissions()
 	case p&editor == editor:

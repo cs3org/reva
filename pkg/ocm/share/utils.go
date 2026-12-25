@@ -19,10 +19,13 @@
 package share
 
 import (
+	"slices"
+
 	authpb "github.com/cs3org/go-cs3apis/cs3/auth/provider/v1beta1"
 	ocm "github.com/cs3org/go-cs3apis/cs3/sharing/ocm/v1beta1"
 	provider "github.com/cs3org/go-cs3apis/cs3/storage/provider/v1beta1"
 	"github.com/cs3org/reva/v3/pkg/errtypes"
+	"google.golang.org/protobuf/proto"
 )
 
 // Defaults for webapp shares created by this server, according to
@@ -58,36 +61,60 @@ func ValidateAccessMethods(s *ocm.Share) error {
 	return nil
 }
 
-// GetRole derives the auth role (and its string form) granted by an OCM share.
-// It assumes all access methods carry consistent permissions and inspects the first match.
-// One malformed method makes the role invalid, so that the order of the methods does not
-// decide if the share is usable. The OCM logins refuse a malformed share before that, but
-// accept valid methods with empty permissions: older shares can have them.
-func GetRole(s *ocm.Share) (authpb.Role, string) {
+// MethodKind identifies the access method used for an OCM login.
+type MethodKind uint8
+
+const (
+	WebDAV MethodKind = iota + 1
+	Webapp
+)
+
+// WebappClientID selects the Webapp method for the share identified by the token.
+// DAV supplies a share ID consisting of a single path segment.
+const WebappClientID = "/webapp"
+
+func (kind MethodKind) permissions(m *ocm.AccessMethod) *provider.ResourcePermissions {
+	switch kind {
+	case WebDAV:
+		return m.GetWebdavOptions().GetPermissions()
+	case Webapp:
+		return m.GetWebappOptions().GetPermissions()
+	}
+	return nil
+}
+
+// MethodRole reports the role, its name and whether the method is present.
+// Older shares can have a method with empty permissions. It has the invalid role.
+func MethodRole(s *ocm.Share, kind MethodKind) (authpb.Role, string, bool) {
 	if ValidateAccessMethods(s) != nil {
-		return authpb.Role_ROLE_INVALID, "invalid"
+		return authpb.Role_ROLE_INVALID, "invalid", false
 	}
+	var found, read, write bool
 	for _, m := range s.GetAccessMethods() {
-		switch v := m.Term.(type) {
-		case *ocm.AccessMethod_WebdavOptions:
-			p := v.WebdavOptions.Permissions
-			if p.InitiateFileUpload {
-				return authpb.Role_ROLE_EDITOR, "editor"
-			}
-			if p.InitiateFileDownload {
-				return authpb.Role_ROLE_VIEWER, "viewer"
-			}
-		case *ocm.AccessMethod_WebappOptions:
-			p := v.WebappOptions.Permissions
-			if p.InitiateFileUpload {
-				return authpb.Role_ROLE_EDITOR, "editor"
-			}
-			if p.Stat {
-				return authpb.Role_ROLE_VIEWER, "viewer"
-			}
+		p := kind.permissions(m)
+		if p == nil {
+			continue
 		}
+		found = true
+		write = write || p.InitiateFileUpload
+		read = read || (kind == WebDAV && p.InitiateFileDownload) || (kind == Webapp && p.Stat)
 	}
-	return authpb.Role_ROLE_INVALID, "invalid"
+	if write {
+		return authpb.Role_ROLE_EDITOR, "editor", true
+	}
+	if read {
+		return authpb.Role_ROLE_VIEWER, "viewer", true
+	}
+	return authpb.Role_ROLE_INVALID, "invalid", found
+}
+
+// ForMethod returns a copy of the share with only the requested access methods.
+func ForMethod(s *ocm.Share, kind MethodKind) *ocm.Share {
+	scoped := proto.CloneOf(s)
+	scoped.AccessMethods = slices.DeleteFunc(scoped.AccessMethods, func(m *ocm.AccessMethod) bool {
+		return kind.permissions(m) == nil
+	})
+	return scoped
 }
 
 // NewWebDAVProtocol is an abstraction for creating a WebDAV protocol.
