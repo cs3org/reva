@@ -25,8 +25,6 @@ import (
 	"fmt"
 	"net"
 	"net/http"
-	"net/url"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -96,25 +94,6 @@ type authorizer struct {
 	conf                *config
 }
 
-func normalizeDomain(d string) (string, error) {
-	var urlString string
-	if strings.Contains(d, "://") {
-		urlString = d
-	} else {
-		urlString = "https://" + d
-	}
-
-	u, err := url.Parse(urlString)
-	if err != nil {
-		return "", err
-	}
-
-	if u.Port() != "" {
-		return u.Hostname() + ":" + u.Port(), nil
-	}
-	return u.Hostname(), nil
-}
-
 func (a *authorizer) fetchProviders() ([]*ocmprovider.ProviderInfo, error) {
 	if (a.providers != nil) && (time.Now().Unix() < a.providersExpiration) {
 		return a.providers, nil
@@ -149,17 +128,17 @@ func (a *authorizer) fetchProviders() ([]*ocmprovider.ProviderInfo, error) {
 }
 
 func (a *authorizer) GetInfoByDomain(ctx context.Context, domain string) (*ocmprovider.ProviderInfo, error) {
-	normalizedDomain, err := normalizeDomain(domain)
-	if err != nil {
-		return nil, err
-	}
-
 	providers, err := a.fetchProviders()
 	if err != nil {
 		return nil, err
 	}
+	matched, host, err := provider.MatchProvider(providers, domain)
+	if err != nil || matched != nil {
+		return matched, err
+	}
+	// A domain without its port, or an empty one, still finds a provider.
 	for _, p := range providers {
-		if strings.Contains(p.Domain, normalizedDomain) {
+		if strings.Contains(strings.ToLower(p.Domain), host) {
 			return p, nil
 		}
 	}
@@ -171,22 +150,12 @@ func (a *authorizer) IsProviderAllowed(ctx context.Context, pi *ocmprovider.Prov
 	if err != nil {
 		return err
 	}
-	normalizedDomain, err := normalizeDomain(pi.Domain)
+	// The matched record alone supplies the host whose IPs are checked below.
+	matched, normalizedDomain, err := provider.MatchProvider(providers, pi.Domain)
 	if err != nil {
 		return err
 	}
-
-	var providerAuthorized bool
-	if normalizedDomain != "" {
-		for _, p := range providers {
-			if p.Domain == normalizedDomain {
-				providerAuthorized = true
-				break
-			}
-		}
-	} else {
-		providerAuthorized = true
-	}
+	providerAuthorized := normalizedDomain == "" || matched != nil
 
 	switch {
 	case !a.conf.VerifyRequestHostname:
@@ -199,13 +168,9 @@ func (a *authorizer) IsProviderAllowed(ctx context.Context, pi *ocmprovider.Prov
 	}
 
 	var ocmHost string
-	for _, p := range providers {
-		if p.Domain == normalizedDomain {
-			ocmHost, err = a.getOCMHost(p)
-			if err != nil {
-				return err
-			}
-			break
+	if matched != nil {
+		if ocmHost, err = a.getOCMHost(matched); err != nil {
+			return err
 		}
 	}
 	if ocmHost == "" {
@@ -213,7 +178,6 @@ func (a *authorizer) IsProviderAllowed(ctx context.Context, pi *ocmprovider.Prov
 			fmt.Sprintf("mentix: provider %s is missing OCM endpoint", pi.GetDomain()))
 	}
 
-	providerAuthorized = false
 	var ipList []string
 	if hostIPs, ok := a.providerIPs.Load(ocmHost); ok {
 		ipList = hostIPs.([]string)
@@ -229,10 +193,7 @@ func (a *authorizer) IsProviderAllowed(ctx context.Context, pi *ocmprovider.Prov
 		a.providerIPs.Store(ocmHost, ipList)
 	}
 
-	if slices.Contains(ipList, pi.Services[0].Host) {
-		providerAuthorized = true
-	}
-	if !providerAuthorized {
+	if !provider.MatchesEndpointIP(ipList, pi.Services[0].Host) {
 		return errtypes.BadRequest(
 			fmt.Sprintf(
 				"Invalid requesting OCM endpoint IP %s of provider %s",

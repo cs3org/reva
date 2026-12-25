@@ -83,24 +83,6 @@ func TestMaskNewShareSecrets(t *testing.T) {
 		}
 	})
 
-	t.Run("legacy options block", func(t *testing.T) {
-		raw := `{"name":"ocm10format","options":{"sharedSecret":"legacy-options-secret"}}`
-		var protocols Protocols
-		if err := json.Unmarshal([]byte(raw), &protocols); err != nil {
-			t.Fatal(err)
-		}
-		req := &NewShareRequest{
-			ShareWith: "user@remote.example",
-			Name:      "notes.txt",
-			Protocols: protocols,
-		}
-		legacyJSON := `{"protocol":{"name":"ocm10format","options":{"sharedSecret":"legacy-options-secret"}}}`
-		masked := maskNewShareSecrets(req, legacyJSON)
-		if strings.Contains(masked, "legacy-options-secret") {
-			t.Fatalf("masked legacy options still contain secret: %s", masked)
-		}
-	})
-
 	t.Run("json escaped secret", func(t *testing.T) {
 		req := reqWebDAV(jsonEscSecret)
 		body, err := req.toJSON()

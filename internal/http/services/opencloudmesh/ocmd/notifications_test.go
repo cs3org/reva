@@ -154,7 +154,7 @@ func TestNotificationsReceiverMatrix(t *testing.T) {
 		{"invalid request", "application/json", `{"notificationType":"REQUEST_RESHARE",` + envelope + `,"notification":{"file":{"shareWith":"b@peer.example"}}}`, 400, 0, reqres.APIErrorInvalidParameter, false},
 		{"non JSON", "text/plain", valid, 400, 0, reqres.APIErrorInvalidParameter, false},
 		{"missing content type", "", valid, 400, 0, reqres.APIErrorInvalidParameter, false},
-		{"oversized", "application/json", valid + strings.Repeat(" ", maxNotificationBody), 400, 0, reqres.APIErrorInvalidParameter, false},
+		{"oversized", "application/json", valid + strings.Repeat(" ", maxRequestBody), 400, 0, reqres.APIErrorInvalidParameter, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			before := calls

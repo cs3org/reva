@@ -20,9 +20,63 @@ package provider
 
 import (
 	"context"
+	"net"
+	"net/url"
+	"slices"
+	"strings"
 
 	ocmprovider "github.com/cs3org/go-cs3apis/cs3/ocm/provider/v1beta1"
+	"github.com/cs3org/reva/v3/pkg/ocm/providerdomain"
 )
+
+func normalizeDomain(d string) (string, error) {
+	var urlString string
+	if strings.Contains(d, "://") {
+		urlString = d
+	} else {
+		urlString = "https://" + d
+	}
+
+	u, err := url.Parse(urlString)
+	if err != nil {
+		return "", err
+	}
+
+	if u.Port() != "" {
+		return u.Hostname() + ":" + u.Port(), nil
+	}
+	return u.Hostname(), nil
+}
+
+// MatchProvider returns the registered provider with exactly the host of domain,
+// and that host. Ports and IPv6 brackets are part of the host. A domain that is
+// not a valid OCM host, such as a URL, is compared without its scheme and path.
+func MatchProvider(providers []*ocmprovider.ProviderInfo, domain string) (*ocmprovider.ProviderInfo, string, error) {
+	host, err := providerdomain.CanonicalOCMHost(domain)
+	if err != nil {
+		if host, err = normalizeDomain(domain); err != nil {
+			return nil, "", err
+		}
+		host = strings.ToLower(host)
+	}
+	for _, p := range providers {
+		registered, err := providerdomain.CanonicalOCMHost(p.Domain)
+		if err != nil {
+			registered = p.Domain
+		}
+		if registered == host {
+			return p, host, nil
+		}
+	}
+	return nil, host, nil
+}
+
+// MatchesEndpointIP compares by value, so that every spelling of an address matches.
+// An invalid address never matches, even if the strings are identical.
+func MatchesEndpointIP(addresses []string, peer string) bool {
+	ip := net.ParseIP(peer)
+	return ip != nil && slices.ContainsFunc(addresses, func(a string) bool { return ip.Equal(net.ParseIP(a)) })
+}
 
 // Authorizer provides provisions to verify and add sync'n'share system providers.
 type Authorizer interface {
