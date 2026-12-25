@@ -114,7 +114,7 @@ func TestWildcardIdpMatching(t *testing.T) {
 		t.Fatalf("expected errtypes.NotFound for a non-matching idp, got %T %v", err, err)
 	}
 
-	if err := repo.DeleteRemoteUser(ctx, initiator, &userpb.UserId{OpaqueId: "alice", Idp: ""}); err != nil {
+	if _, err := repo.DeleteRemoteUser(ctx, initiator, &userpb.UserId{OpaqueId: "alice", Idp: ""}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := repo.GetRemoteUser(ctx, initiator, &userpb.UserId{OpaqueId: "alice", Idp: "one.example.com"}); err == nil {
@@ -256,7 +256,7 @@ func TestConcurrentReadWrite(t *testing.T) {
 					t.Errorf("writer add failed: %v", err)
 					return
 				}
-				if err := repo.DeleteRemoteUser(ctx, initiator, user.Id); err != nil {
+				if _, err := repo.DeleteRemoteUser(ctx, initiator, user.Id); err != nil {
 					t.Errorf("writer delete failed: %v", err)
 					return
 				}
@@ -339,7 +339,7 @@ func TestInjectedMalformedStoredUsersSkipped(t *testing.T) {
 	}
 
 	// malformed rows must not block duplicates or deletes of valid rows
-	if err := repo.DeleteRemoteUser(ctx, initiator, alice.Id); err != nil {
+	if _, err := repo.DeleteRemoteUser(ctx, initiator, alice.Id); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := repo.GetRemoteUser(ctx, initiator, alice.Id); err == nil {
@@ -684,7 +684,7 @@ func TestMemorySkippedRowDiagnostics(t *testing.T) {
 		{
 			name: "delete", userWarn: true, mutate: true,
 			run: func(t *testing.T, repo invite.Repository, owner *userpb.UserId, goodUser *userpb.User, ctx context.Context) {
-				if err := repo.DeleteRemoteUser(ctx, owner, goodUser.Id); err != nil {
+				if _, err := repo.DeleteRemoteUser(ctx, owner, goodUser.Id); err != nil {
 					t.Fatal(err)
 				}
 			},
@@ -701,7 +701,7 @@ func TestMemorySkippedRowDiagnostics(t *testing.T) {
 		{
 			name: "noop", userWarn: true,
 			run: func(t *testing.T, repo invite.Repository, owner *userpb.UserId, _ *userpb.User, ctx context.Context) {
-				if err := repo.DeleteRemoteUser(ctx, owner, &userpb.UserId{OpaqueId: "ghost", Idp: "ghost.example.com"}); err != nil {
+				if _, err := repo.DeleteRemoteUser(ctx, owner, &userpb.UserId{OpaqueId: "ghost", Idp: "ghost.example.com"}); err != nil {
 					t.Fatal(err)
 				}
 			},
@@ -758,7 +758,8 @@ func TestMemorySkippedRowDiagnostics(t *testing.T) {
 			return err
 		}},
 		{"DeleteRemoteUser nil remote id", func(t *testing.T, repo invite.Repository, owner *userpb.UserId, ctx context.Context) error {
-			return repo.DeleteRemoteUser(ctx, owner, nil)
+			_, err := repo.DeleteRemoteUser(ctx, owner, nil)
+			return err
 		}},
 		{"ListTokens nil owner", func(t *testing.T, repo invite.Repository, _ *userpb.UserId, ctx context.Context) error {
 			result, err := repo.ListTokens(ctx, nil)

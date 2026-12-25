@@ -359,12 +359,12 @@ func userContains(u *userpb.User, query string) bool {
 		strings.Contains(strings.ToLower(u.Mail), query) || strings.Contains(strings.ToLower(u.Id.OpaqueId), query)
 }
 
-func (m *manager) DeleteRemoteUser(ctx context.Context, initiator *userpb.UserId, remoteUser *userpb.UserId) error {
+func (m *manager) DeleteRemoteUser(ctx context.Context, initiator *userpb.UserId, remoteUser *userpb.UserId) (bool, error) {
 	if err := invite.ValidateUserID(initiator, "initiator id"); err != nil {
-		return err
+		return false, err
 	}
 	if err := invite.ValidateUserID(remoteUser, "remote user id"); err != nil {
-		return err
+		return false, err
 	}
 
 	m.Lock()
@@ -372,7 +372,7 @@ func (m *manager) DeleteRemoteUser(ctx context.Context, initiator *userpb.UserId
 
 	acceptedUsers, ok := m.model.AcceptedUsers[initiator.GetOpaqueId()]
 	if !ok {
-		return nil
+		return false, nil
 	}
 
 	log := appctx.GetLogger(ctx)
@@ -385,11 +385,14 @@ func (m *manager) DeleteRemoteUser(ctx context.Context, initiator *userpb.UserId
 			}
 			continue
 		}
-		if (user.Id.GetOpaqueId() == remoteUser.OpaqueId) && (remoteUser.Idp == "" || user.Id.GetIdp() == remoteUser.Idp) {
+		if (user.Id.GetOpaqueId() == remoteUser.OpaqueId) && (remoteUser.Idp == "" || strings.EqualFold(user.Id.GetIdp(), remoteUser.Idp)) {
 			candidate := m.model.clone()
 			candidate.AcceptedUsers[initiator.GetOpaqueId()] = list.Remove(slices.Clone(acceptedUsers), i)
-			return m.commitModel(candidate)
+			if err := m.commitModel(candidate); err != nil {
+				return false, err
+			}
+			return true, nil
 		}
 	}
-	return nil
+	return false, nil
 }

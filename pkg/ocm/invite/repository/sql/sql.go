@@ -344,17 +344,18 @@ func (m *mgr) FindRemoteUsers(ctx context.Context, initiator *userpb.UserId, att
 // This is a soft delete: the row is kept but its deleted_at is stamped, so gorm
 // excludes it from subsequent queries. AddRemoteUser revives such a row if the
 // same user is accepted again.
-func (m *mgr) DeleteRemoteUser(ctx context.Context, initiator *userpb.UserId, remoteUser *userpb.UserId) error {
+func (m *mgr) DeleteRemoteUser(ctx context.Context, initiator *userpb.UserId, remoteUser *userpb.UserId) (bool, error) {
 	if err := invite.ValidateUserID(initiator, "initiator id"); err != nil {
-		return err
+		return false, err
 	}
 	if err := invite.ValidateUserID(remoteUser, "remote user id"); err != nil {
-		return err
+		return false, err
 	}
 
-	return m.db.WithContext(ctx).
+	res := m.db.WithContext(ctx).
 		Where("initiator = ?", conversions.FormatUserID(initiator)).
 		Where("opaque_user_id = ?", conversions.FormatUserID(remoteUser)).
-		Where("idp = ?", remoteUser.Idp).
-		Delete(&OcmRemoteUser{}).Error
+		Where("LOWER(idp) = LOWER(?)", remoteUser.Idp).
+		Delete(&OcmRemoteUser{})
+	return res.RowsAffected > 0, res.Error
 }
