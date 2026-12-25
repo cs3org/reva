@@ -22,11 +22,13 @@
 package embedded
 
 import (
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"path"
 	"runtime/debug"
 	"strconv"
@@ -35,6 +37,7 @@ import (
 	"time"
 
 	"github.com/cs3org/reva/v3/pkg/appctx"
+	"github.com/cs3org/reva/v3/pkg/ocm/client"
 	"github.com/cs3org/reva/v3/pkg/utils/cfg"
 	"github.com/pkg/errors"
 	"github.com/rs/zerolog"
@@ -51,6 +54,10 @@ type Config struct {
 	IdleTimeout int `mapstructure:"embedded_transfer_idle_timeout"`
 	// Retries is the number of attempts per file (1 = no retry).
 	Retries int `mapstructure:"embedded_transfer_retries"`
+	// AllowedCIDRs lists private networks to download from. By default only
+	// public addresses are allowed. Whoever sends an embedded share chooses the
+	// links, and the recipient can read the files.
+	AllowedCIDRs []string `mapstructure:"embedded_transfer_allowed_cidrs"`
 }
 
 // ApplyDefaults fills in sensible defaults for any unset setting.
@@ -96,7 +103,8 @@ func init() {
 // driver is the built-in Transferrer: it downloads each file over HTTP and
 // streams it to the configured WebDAV endpoint.
 type driver struct {
-	c Config
+	c          Config
+	downloader *http.Client
 }
 
 // New builds the built-in WebDAV embedded-transfer driver.
@@ -105,11 +113,24 @@ func New(ctx context.Context, m map[string]any) (Transferrer, error) {
 	if err := cfg.Decode(m, &c); err != nil {
 		return nil, err
 	}
-	return &driver{c: c}, nil
+	cidrs, err := client.ParseFederationCIDRs(c.AllowedCIDRs)
+	if err != nil {
+		return nil, errors.Wrap(err, "embedded: invalid embedded_transfer_allowed_cidrs")
+	}
+	// The sender of the share chooses the URLs, so they and their redirects must
+	// not reach internal services.
+	downloader := client.NewPublicOnlyHTTPClient(client.TransportConfig{AllowedFederationCIDRs: cidrs})
+	// It would limit the whole download, which has its own timeouts.
+	downloader.Timeout = 0
+	return &driver{c: c, downloader: downloader}, nil
 }
 
 // embeddedRetryBaseBackoff is the base per-file retry delay; it grows exponentially.
 const embeddedRetryBaseBackoff = 2 * time.Second
+
+// maxUnknownLength limits downloads that don't tell their length, as they need
+// disk space on this server.
+var maxUnknownLength int64 = 1 << 30
 
 // Process parses the RO-Crate payload and streams its files to destination in the
 // background, using the bearer token from ctx for WebDAV auth. It errors only on a
@@ -166,7 +187,6 @@ func (d *driver) runTransfer(log *zerolog.Logger, token, destination string, ent
 // failing does not abort the rest of the dataset, but the transfer as a whole
 // fails: it succeeds only once every file of the payload is at the destination.
 func (d *driver) transferEntries(log *zerolog.Logger, token, destination string, entries []transferEntry, timeout time.Duration) error {
-	httpClient := &http.Client{}
 	// Preemptive auth, not gowebdav's default auto-auth: auto-auth buffers each
 	// upload body in memory to replay on an auth challenge, blowing up RAM on
 	// multi-GB files. We pass the bearer token via the interceptor below.
@@ -198,7 +218,8 @@ func (d *driver) transferEntries(log *zerolog.Logger, token, destination string,
 
 	var transferred, failed int
 	for _, e := range entries {
-		remotePath := path.Join(destination, e.name)
+		// The sender chooses the name, so "../" must not lead out of destination.
+		remotePath := path.Join(destination, path.Join("/", e.name))
 
 		log.Debug().
 			Str("src", e.srcURL).
@@ -207,7 +228,7 @@ func (d *driver) transferEntries(log *zerolog.Logger, token, destination string,
 			Str("encoding_format", e.encodingFormat).
 			Msg("Streaming embedded file to WebDAV")
 
-		if err := d.uploadEntryWithRetry(log, httpClient, dav, e, remotePath, timeout, idleTimeout); err != nil {
+		if err := d.uploadEntryWithRetry(log, dav, e, remotePath, timeout, idleTimeout); err != nil {
 			failed++
 			log.Error().Err(err).
 				Str("src", e.srcURL).
@@ -234,14 +255,14 @@ func (d *driver) transferEntries(log *zerolog.Logger, token, destination string,
 
 // uploadEntryWithRetry transfers one entry, retrying up to Retries times with
 // exponential backoff. It returns the last error if all attempts fail.
-func (d *driver) uploadEntryWithRetry(log *zerolog.Logger, httpClient *http.Client, dav *gowebdav.Client, e transferEntry, remotePath string, timeout, idleTimeout time.Duration) error {
+func (d *driver) uploadEntryWithRetry(log *zerolog.Logger, dav *gowebdav.Client, e transferEntry, remotePath string, timeout, idleTimeout time.Duration) error {
 	var err error
 	for attempt := 1; attempt <= d.c.Retries; attempt++ {
 		fileCtx, cancel := context.WithTimeout(context.Background(), timeout)
-		err = uploadURLToWebDAV(fileCtx, log, httpClient, dav, e.srcURL, remotePath, e.sizeHint, idleTimeout)
+		err = uploadURLToWebDAV(fileCtx, log, d.downloader, dav, e.srcURL, remotePath, e.sizeHint, idleTimeout)
 		cancel()
-		if err == nil {
-			return nil
+		if err == nil || errors.Is(err, client.ErrPolicyViolation) {
+			return err
 		}
 
 		if attempt < d.c.Retries {
@@ -249,7 +270,7 @@ func (d *driver) uploadEntryWithRetry(log *zerolog.Logger, httpClient *http.Clie
 			// Honor a server-requested delay (e.g. HTTP 429 Retry-After).
 			var re *retryableError
 			if errors.As(err, &re) && re.retryAfter > backoff {
-				backoff = re.retryAfter
+				backoff = min(re.retryAfter, timeout)
 			}
 			log.Warn().Err(err).
 				Str("src", e.srcURL).
@@ -271,6 +292,13 @@ func uploadURLToWebDAV(ctx context.Context, log *zerolog.Logger, httpClient *htt
 	if err != nil {
 		return err
 	}
+	// The downloader only takes https, which most servers with http links have.
+	if req.URL.Scheme == "http" {
+		req.URL.Scheme = "https"
+	}
+
+	// Compressed answers have no length, so ask for the plain file.
+	req.Header.Set("Accept-Encoding", "identity")
 
 	resp, err := httpClient.Do(req)
 	if err != nil {
@@ -296,7 +324,15 @@ func uploadURLToWebDAV(ctx context.Context, log *zerolog.Logger, httpClient *htt
 		Int64("content_length", resp.ContentLength).
 		Msg("Embedded transfer: download response")
 
-	pr := newProgressReader(resp.Body)
+	var body io.Reader = resp.Body
+	if resp.Header.Get("Content-Encoding") == "gzip" { // stored like this at some places
+		if body, err = gzip.NewReader(resp.Body); err != nil {
+			return err
+		}
+		resp.ContentLength = -1
+	}
+
+	pr := newProgressReader(body)
 	stop := make(chan struct{})
 	defer close(stop)
 	go monitorTransfer(log, pr, remotePath, idleTimeout, cancel, stop)
@@ -304,13 +340,36 @@ func uploadURLToWebDAV(ctx context.Context, log *zerolog.Logger, httpClient *htt
 	// A known length lets net/http enforce it and surface a truncated download
 	// as an error (retried) instead of storing a short file.
 	length := sizeHint
-	if length < 0 {
+	if length <= 0 {
 		length = resp.ContentLength
 	}
-	if length >= 0 {
-		return dav.WriteStreamWithLength(remotePath, pr, length, 0644)
+	if length < 0 {
+		// Reva's WebDAV needs the length, and gowebdav would read the whole file
+		// into memory to get it.
+		tmp, err := os.CreateTemp("", "reva-embedded-")
+		if err != nil {
+			return err
+		}
+		defer tmp.Close()
+		// The open file stays usable, and nothing is left behind after a crash.
+		if err := os.Remove(tmp.Name()); err != nil {
+			return err
+		}
+		length, err = io.Copy(tmp, io.LimitReader(pr, maxUnknownLength+1))
+		if err != nil {
+			return err
+		}
+		if length > maxUnknownLength {
+			return fmt.Errorf("GET %s: more than %d bytes, but no length", srcURL, maxUnknownLength)
+		}
+		pr.r = io.NewSectionReader(tmp, 0, length)
 	}
-	return dav.WriteStream(remotePath, pr, 0644)
+	body = pr
+	if length == 0 {
+		// An empty body of another type is sent without a length.
+		body = http.NoBody
+	}
+	return dav.WriteStreamWithLength(remotePath, body, length, 0644)
 }
 
 // progressReader counts bytes read and timestamps the last non-empty read, so the
