@@ -133,6 +133,11 @@ func (m *manager) Authenticate(ctx context.Context, ocmshare, token string) (*us
 		}
 	}
 
+	role, roleStr, found := ocmshareutil.MethodRole(share, ocmshareutil.WebDAV)
+	if !found {
+		return nil, nil, errtypes.InvalidCredentials("ocm share has no WebDAV method")
+	}
+
 	user, err := ocmshareutil.GrantPrincipal(share)
 	if err != nil {
 		return nil, nil, err
@@ -143,9 +148,7 @@ func (m *manager) Authenticate(ctx context.Context, ocmshare, token string) (*us
 		return nil, nil, errtypes.InvalidCredentials("ocm share is missing creator")
 	}
 
-	role, roleStr := ocmshareutil.GetRole(share)
-
-	scope, err := scope.AddOCMShareScope(share, role, nil)
+	scope, err := scope.AddOCMShareScope(ocmshareutil.ForMethod(share, ocmshareutil.WebDAV), role, nil)
 	if err != nil {
 		return nil, nil, err
 	}

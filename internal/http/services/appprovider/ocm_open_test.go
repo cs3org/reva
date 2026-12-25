@@ -15,6 +15,7 @@ import (
 	ocm "github.com/cs3org/go-cs3apis/cs3/sharing/ocm/v1beta1"
 	provider "github.com/cs3org/go-cs3apis/cs3/storage/provider/v1beta1"
 	typespb "github.com/cs3org/go-cs3apis/cs3/types/v1beta1"
+	ocmshare "github.com/cs3org/reva/v3/pkg/ocm/share"
 	"google.golang.org/grpc"
 )
 
@@ -28,7 +29,7 @@ type ocmOpenGateway struct {
 }
 
 func (g *ocmOpenGateway) Authenticate(_ context.Context, req *gateway.AuthenticateRequest, _ ...grpc.CallOption) (*gateway.AuthenticateResponse, error) {
-	if req.Type != "ocmexchangedtoken" || req.ClientSecret != "exchanged.jwt.token" {
+	if req.Type != "ocmexchangedtoken" || req.ClientId != ocmshare.WebappClientID || req.ClientSecret != "exchanged.jwt.token" {
 		return &gateway.AuthenticateResponse{Status: &rpc.Status{Code: rpc.Code_CODE_UNAUTHENTICATED}}, nil
 	}
 	if g.authCode != rpc.Code_CODE_INVALID {
@@ -128,6 +129,7 @@ func TestHandleOCMOpenRejectsBadRequests(t *testing.T) {
 		{"missing token", "/app/ocm-open", url.Values{}, &ocmOpenGateway{}, http.StatusUnauthorized},
 		{"token refused", "/app/ocm-open", url.Values{"access_token": {"other"}}, &ocmOpenGateway{}, http.StatusUnauthorized},
 		{"share removed", "/app/ocm-open", good, &ocmOpenGateway{authCode: rpc.Code_CODE_PERMISSION_DENIED}, http.StatusUnauthorized},
+		{"webapp not offered", "/app/ocm-open", good, &ocmOpenGateway{authCode: rpc.Code_CODE_FAILED_PRECONDITION}, http.StatusForbidden},
 		{"server fault", "/app/ocm-open", good, &ocmOpenGateway{authCode: rpc.Code_CODE_INTERNAL}, http.StatusInternalServerError},
 		{"path traversal", "/app/ocm-open/a/../b", good, &ocmOpenGateway{perms: &provider.ResourcePermissions{Stat: true}}, http.StatusBadRequest},
 		{"app not offered", "/app/ocm-open", good, &ocmOpenGateway{perms: &provider.ResourcePermissions{Stat: true}, openRes: &apppb.OpenInAppResponse{Status: &rpc.Status{Code: rpc.Code_CODE_PERMISSION_DENIED}}}, http.StatusForbidden},

@@ -29,6 +29,7 @@ import (
 	userpb "github.com/cs3org/go-cs3apis/cs3/identity/user/v1beta1"
 	rpc "github.com/cs3org/go-cs3apis/cs3/rpc/v1beta1"
 	ocm "github.com/cs3org/go-cs3apis/cs3/sharing/ocm/v1beta1"
+	provider "github.com/cs3org/go-cs3apis/cs3/storage/provider/v1beta1"
 	types "github.com/cs3org/go-cs3apis/cs3/types/v1beta1"
 	"github.com/cs3org/reva/v3/pkg/appctx"
 	"github.com/cs3org/reva/v3/pkg/auth"
@@ -88,7 +89,7 @@ func (m *manager) Configure(ml map[string]any) error {
 // a scope made from the current share. The owner can change or remove a share
 // while the token is valid, thus each request reads the share again.
 // It does NOT call GetAcceptedUser -- the user is already in the JWT claims.
-func (m *manager) Authenticate(ctx context.Context, shareID, bearerToken string) (*userpb.User, map[string]*authpb.Scope, error) {
+func (m *manager) Authenticate(ctx context.Context, clientID, bearerToken string) (*userpb.User, map[string]*authpb.Scope, error) {
 	user, scopes, err := m.tokenmgr.DismantleToken(ctx, bearerToken)
 	if err != nil {
 		return nil, nil, errtypes.InvalidCredentials("invalid exchanged token")
@@ -103,11 +104,14 @@ func (m *manager) Authenticate(ctx context.Context, shareID, bearerToken string)
 	granted := ocmShares[0]
 	id := granted.GetId().GetOpaqueId()
 
-	if shareID != "" && shareID != id {
-		return nil, nil, errtypes.InvalidCredentials("scope mismatch for share " + shareID)
+	kind := ocmshare.WebDAV
+	if clientID == ocmshare.WebappClientID {
+		kind = ocmshare.Webapp
+	} else if clientID != "" && clientID != id {
+		return nil, nil, errtypes.InvalidCredentials("scope mismatch for share " + clientID)
 	}
 
-	current, err := currentShare(ctx, bearerToken, user, granted)
+	current, err := currentShare(ctx, bearerToken, user, granted, kind)
 	if err != nil {
 		appctx.GetLogger(ctx).Info().Err(err).Str("ocmshare", id).Str("server", user.GetId().GetIdp()).Msg("ocm login with an exchanged token failed")
 		return nil, nil, err
@@ -116,7 +120,7 @@ func (m *manager) Authenticate(ctx context.Context, shareID, bearerToken string)
 }
 
 // currentShare returns a scope with the share as it is now, and sets its role on the user.
-func currentShare(ctx context.Context, bearerToken string, user *userpb.User, granted *ocm.Share) (map[string]*authpb.Scope, error) {
+func currentShare(ctx context.Context, bearerToken string, user *userpb.User, granted *ocm.Share, kind ocmshare.MethodKind) (map[string]*authpb.Scope, error) {
 	gw, err := service.Gateway(ctx)
 	if err != nil {
 		return nil, err
@@ -157,9 +161,31 @@ func currentShare(ctx context.Context, bearerToken string, user *userpb.User, gr
 	if err := ocmshare.ValidateAccessMethods(live); err != nil {
 		return nil, err
 	}
-	role, roleStr := ocmshare.GetRole(live)
+	role, roleStr, found := ocmshare.MethodRole(live, kind)
+	if !found {
+		if kind == ocmshare.Webapp {
+			return nil, errtypes.PreconditionFailed("ocm share has no webapp method")
+		}
+		return nil, errtypes.InvalidCredentials("ocm share has no WebDAV method")
+	}
 
-	current, err := scope.AddCodeFlowOCMShareScope(live, role, nil)
+	scoped := ocmshare.ForMethod(live, kind)
+	if kind == ocmshare.Webapp {
+		var dav *provider.ResourcePermissions
+		if m := ocmshare.ForMethod(live, ocmshare.WebDAV).AccessMethods; len(m) > 0 {
+			dav = m[0].GetWebdavOptions().GetPermissions()
+		}
+		// An app shows the files, and this share only takes uploads.
+		if dav.GetInitiateFileUpload() && !dav.GetInitiateFileDownload() {
+			return nil, errtypes.PreconditionFailed("ocm share only takes uploads")
+		}
+		// A stored Webapp row only says that the app can write, the same for File Editor
+		// and Editor. So the other rights come from the WebDAV method, if there is one.
+		app := scoped.AccessMethods[0].GetWebappOptions().GetPermissions()
+		app.Delete, app.CreateContainer, app.Move = dav.GetDelete(), dav.GetCreateContainer(), dav.GetMove()
+	}
+
+	current, err := scope.AddCodeFlowOCMShareScope(scoped, role, nil)
 	if err != nil {
 		return nil, err
 	}
