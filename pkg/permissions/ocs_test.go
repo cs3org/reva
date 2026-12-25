@@ -143,7 +143,8 @@ func TestPermissions2Role(t *testing.T) {
 	}
 
 	table := map[OcsPermissions]string{
-		PermissionRead: RoleViewer,
+		PermissionRead:                   RoleViewer,
+		PermissionRead | PermissionWrite: RoleFileEditor,
 		PermissionRead | PermissionWrite | PermissionCreate | PermissionDelete: RoleEditor,
 		PermissionAll:  RoleManager,
 		PermissionNone: RoleDenied,
@@ -207,5 +208,16 @@ func TestWebDAVPermissionsIncludeReadGrant(t *testing.T) {
 				t.Fatalf("expected WebDAV permissions %q, got %q", tt.expected, actual)
 			}
 		})
+	}
+}
+
+// The SQL stores keep the rights of local shares and links as OCS permissions.
+func TestStoredRolesRoundTrip(t *testing.T) {
+	for _, role := range []*Role{NewViewerRole(), NewFileEditorRole(), NewEditorRole(), NewUploaderRole()} {
+		stored := OCSFromCS3Permission(role.CS3ResourcePermissions())
+		got := RoleFromResourcePermissions(stored.AsCS3Permissions())
+		if got.Name != role.Name || got.OCSPermissions() != role.OCSPermissions() {
+			t.Errorf("role %s stored as %d comes back as %s with %d", role.Name, stored, got.Name, got.OCSPermissions())
+		}
 	}
 }
