@@ -46,7 +46,7 @@ func (g *ocmOpenGateway) Authenticate(_ context.Context, req *gateway.Authentica
 func (g *ocmOpenGateway) GetOCMShare(_ context.Context, _ *ocm.GetOCMShareRequest, _ ...grpc.CallOption) (*ocm.GetOCMShareResponse, error) {
 	return &ocm.GetOCMShareResponse{
 		Status: &rpc.Status{Code: rpc.Code_CODE_OK},
-		Share: &ocm.Share{AccessMethods: []*ocm.AccessMethod{
+		Share: &ocm.Share{Name: "a<b>.odt", AccessMethods: []*ocm.AccessMethod{
 			{Term: &ocm.AccessMethod_WebappOptions{WebappOptions: &ocm.WebappAccessMethod{Permissions: g.perms}}},
 		}},
 	}, nil
@@ -109,8 +109,138 @@ func TestHandleOCMOpenLaunchesAppForShareRole(t *testing.T) {
 				!strings.Contains(body, `name="access_token" value="wopi-token"`) {
 				t.Fatalf("launch form missing: %s", body)
 			}
+			if strings.Contains(body, "<iframe") {
+				t.Fatalf("app framed without a frame target: %s", body)
+			}
 			if csp := rec.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "form-action https://collabora.example;") {
 				t.Fatalf("CSP = %q", csp)
+			}
+		})
+	}
+}
+
+func TestHandleOCMOpenKeepsAppInFrame(t *testing.T) {
+	const (
+		appURL = "https://collabora.example:9980/cool.html?&WOPISrc=https%3A%2F%2Fwopi.example%3A8443%2Fwopi%2Ffiles%2F1"
+		inHTML = "https://collabora.example:9980/cool.html?&amp;WOPISrc=https%3A%2F%2Fwopi.example%3A8443%2Fwopi%2Ffiles%2F1"
+		origin = "https://collabora.example:9980"
+	)
+	for name, tt := range map[string]struct {
+		app    *apppb.OpenInAppURL
+		want   []string
+		refuse []string
+	}{
+		"post": {
+			&apppb.OpenInAppURL{AppUrl: appURL, Method: http.MethodPost, FormParameters: map[string]string{"access_token": "wopi-token"}},
+			[]string{`method="post" action="` + inHTML + `" target="app"`, `name="access_token" value="wopi-token"`, `.submit()`},
+			[]string{` src="`},
+		},
+		"get": {
+			&apppb.OpenInAppURL{AppUrl: appURL, Method: http.MethodGet},
+			[]string{` src="` + inHTML + `"`},
+			[]string{"<form", ".submit()"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tt.app.Target = apppb.Target_TARGET_IFRAME
+			gw := &ocmOpenGateway{
+				perms:   &provider.ResourcePermissions{Stat: true},
+				openRes: &apppb.OpenInAppResponse{Status: &rpc.Status{Code: rpc.Code_CODE_OK}, AppUrl: tt.app},
+			}
+			rec := postOCMOpen(t, gw, "/app/ocm-open", url.Values{"access_token": {"exchanged.jwt.token"}})
+			if rec.Code != http.StatusOK || rec.Header().Get("Location") != "" {
+				t.Fatalf("status = %d, location %q", rec.Code, rec.Header().Get("Location"))
+			}
+			body := rec.Body.String()
+			if tt.app.Method == http.MethodPost {
+				_, form, _ := strings.Cut(body, `<form id="launch"`)
+				form, _, closed := strings.Cut(form, "</form>")
+				if !closed || !strings.Contains(form, `<noscript><button type="submit">Open application</button></noscript>`) {
+					t.Error("framed POST form lacks a manual submit button")
+				}
+			}
+			for _, want := range append(tt.want, `<iframe name="app"`, "<title>a&lt;b&gt;.odt</title>",
+				`style.cssText = "position: fixed;`,
+				`allow="clipboard-read `+origin+`; clipboard-write `+origin+`"`) {
+				if !strings.Contains(body, want) {
+					t.Errorf("page misses %s: %s", want, body)
+				}
+			}
+			for _, refuse := range append(tt.refuse, "exchanged.jwt.token", "<style", ` style="`) {
+				if strings.Contains(body, refuse) {
+					t.Errorf("page contains %s: %s", refuse, body)
+				}
+			}
+			csp := rec.Header().Get("Content-Security-Policy")
+			for _, want := range []string{"default-src 'none'", "frame-ancestors 'none'", "form-action " + origin + ";", "frame-src " + origin} {
+				if !strings.Contains(csp, want) {
+					t.Errorf("CSP misses %s: %q", want, csp)
+				}
+			}
+			// The script only runs with the nonce the policy names.
+			_, rest, _ := strings.Cut(body, `<script nonce="`)
+			nonce, _, _ := strings.Cut(rest, `"`)
+			if nonce == "" || !strings.Contains(csp, "script-src 'nonce-"+nonce+"'") {
+				t.Errorf("script nonce %q is not in the CSP %q", nonce, csp)
+			}
+		})
+	}
+}
+
+func TestHandleOCMOpenRefusesHTTPFramePOST(t *testing.T) {
+	gw := &ocmOpenGateway{perms: &provider.ResourcePermissions{Stat: true}, openRes: okOpen()}
+	gw.openRes.AppUrl.AppUrl = "http://collabora.example/edit"
+	gw.openRes.AppUrl.Target = apppb.Target_TARGET_IFRAME
+	rec := postOCMOpen(t, gw, "/app/ocm-open", url.Values{"access_token": {"exchanged.jwt.token"}})
+	if rec.Code != http.StatusBadRequest || strings.Contains(rec.Body.String(), "<iframe") {
+		t.Fatalf("status = %d, body %s", rec.Code, rec.Body)
+	}
+}
+
+func TestHandleOCMOpenRedirectsGET(t *testing.T) {
+	for name, tt := range map[string]struct {
+		target apppb.Target
+		appURL string
+	}{
+		"without frame target": {apppb.Target_TARGET_BLANK, "https://collabora.example/edit?x=1"},
+		"HTTP frame":           {apppb.Target_TARGET_IFRAME, "http://collabora.example/edit?x=1"},
+		"IPv6 frame":           {apppb.Target_TARGET_IFRAME, "https://[2001:db8::1]:9980/edit?path=a%2Fb"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			gw := &ocmOpenGateway{perms: &provider.ResourcePermissions{Stat: true}, openRes: okOpen()}
+			gw.openRes.AppUrl = &apppb.OpenInAppURL{AppUrl: tt.appURL, Method: http.MethodGet, Target: tt.target}
+			rec := postOCMOpen(t, gw, "/app/ocm-open", url.Values{"access_token": {"exchanged.jwt.token"}})
+			if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != tt.appURL {
+				t.Fatalf("status = %d, location %q", rec.Code, rec.Header().Get("Location"))
+			}
+		})
+	}
+}
+
+func TestHandleOCMOpenRejectsInvalidRedirect(t *testing.T) {
+	for name, tt := range map[string]struct {
+		target apppb.Target
+		method string
+		appURL string
+	}{
+		"demo HTML":      {apppb.Target_TARGET_IFRAME, http.MethodGet, "<iframe src=https://demo.example/open/stor:res?view-mode=read&access-token=gateway-token />"},
+		"relative path":  {apppb.Target_TARGET_IFRAME, http.MethodGet, "/edit"},
+		"missing scheme": {apppb.Target_TARGET_IFRAME, http.MethodGet, "//app.example/edit"},
+		"missing host":   {apppb.Target_TARGET_IFRAME, http.MethodGet, "https://:9980/edit"},
+		"malformed URL":  {apppb.Target_TARGET_IFRAME, http.MethodGet, "https://[::1/edit"},
+		"other scheme":   {apppb.Target_TARGET_IFRAME, http.MethodGet, "ftp://app.example/edit"},
+		"unframed HTML":  {apppb.Target_TARGET_BLANK, http.MethodGet, "<iframe src=/edit />"},
+		"other method":   {apppb.Target_TARGET_BLANK, http.MethodPut, "https://app.example/edit"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			gw := &ocmOpenGateway{perms: &provider.ResourcePermissions{Stat: true}, openRes: okOpen()}
+			gw.openRes.AppUrl = &apppb.OpenInAppURL{AppUrl: tt.appURL, Method: tt.method, Target: tt.target}
+			rec := postOCMOpen(t, gw, "/app/ocm-open", url.Values{"access_token": {"exchanged.jwt.token"}})
+			if rec.Code != http.StatusBadRequest || rec.Header().Get("Location") != "" {
+				t.Errorf("status = %d, want 400 without Location", rec.Code)
+			}
+			if strings.Contains(rec.Body.String(), "gateway-token") {
+				t.Error("response contains the gateway token")
 			}
 		})
 	}
