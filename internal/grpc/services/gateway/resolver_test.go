@@ -25,6 +25,7 @@ import (
 	"testing"
 
 	appregistry "github.com/cs3org/go-cs3apis/cs3/app/registry/v1beta1"
+	authregistry "github.com/cs3org/go-cs3apis/cs3/auth/registry/v1beta1"
 	gateway "github.com/cs3org/go-cs3apis/cs3/gateway/v1beta1"
 	userpb "github.com/cs3org/go-cs3apis/cs3/identity/user/v1beta1"
 	collaboration "github.com/cs3org/go-cs3apis/cs3/sharing/collaboration/v1beta1"
@@ -47,6 +48,8 @@ type testResolver struct {
 	links    link.LinkAPIClient
 	users    userpb.UserAPIClient
 	spaces   provider.SpacesAPIClient
+	auths    authregistry.RegistryAPIClient
+	gw       gateway.GatewayAPIClient
 }
 
 func (r *testResolver) AppRegistry(context.Context) (appregistry.RegistryAPIClient, error) {
@@ -85,8 +88,19 @@ func (r *testResolver) Spaces(context.Context) (provider.SpacesAPIClient, error)
 	return r.spaces, nil
 }
 
+func (r *testResolver) AuthRegistry(context.Context) (authregistry.RegistryAPIClient, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.auths, nil
+}
+
 func (r *testResolver) Gateway(context.Context) (gateway.GatewayAPIClient, error) {
-	return nil, errors.New("no gateway configured in test resolver")
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.gw == nil {
+		return nil, errors.New("no gateway configured in test resolver")
+	}
+	return r.gw, nil
 }
 
 var (
@@ -149,5 +163,17 @@ func stampSpaces(spaces provider.SpacesAPIClient) {
 	})
 	globalTestResolver.mu.Lock()
 	globalTestResolver.spaces = spaces
+	globalTestResolver.mu.Unlock()
+}
+
+// stampAuthPeers points the test resolver at the given auth registry, and at the
+// gateway that an auth manager calls back.
+func stampAuthPeers(auths authregistry.RegistryAPIClient, gw gateway.GatewayAPIClient) {
+	globalTestResolverOnce.Do(func() {
+		revaservice.SetGlobal(globalTestResolver)
+	})
+	globalTestResolver.mu.Lock()
+	globalTestResolver.auths = auths
+	globalTestResolver.gw = gw
 	globalTestResolver.mu.Unlock()
 }

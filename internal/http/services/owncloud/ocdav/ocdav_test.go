@@ -26,6 +26,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 
 	gatewayv1beta1 "github.com/cs3org/go-cs3apis/cs3/gateway/v1beta1"
@@ -41,6 +42,7 @@ import (
 	"github.com/cs3org/reva/v3/pkg/storage"
 	"github.com/cs3org/reva/v3/pkg/storage/utils/localfs"
 	"github.com/cs3org/reva/v3/pkg/utils/resourceid"
+	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/mock"
 	"google.golang.org/grpc"
 )
@@ -729,6 +731,65 @@ func TestNameDoesNotContainRule(t *testing.T) {
 				t.Errorf("For name %s the rule returned %t expected %t", name, actual, expected)
 			}
 		}
+	}
+}
+
+type ocmAuthGateway struct {
+	gatewayv1beta1.GatewayAPIClient
+	status *rpc.Status
+	err    error
+}
+
+func (g *ocmAuthGateway) Authenticate(context.Context, *gatewayv1beta1.AuthenticateRequest, ...grpc.CallOption) (*gatewayv1beta1.AuthenticateResponse, error) {
+	return &gatewayv1beta1.AuthenticateResponse{Status: g.status}, g.err
+}
+
+func TestOCMRefusalsDoNotLogCredentials(t *testing.T) {
+	for _, tc := range []struct {
+		name, scheme string
+		gw           *ocmAuthGateway
+		want         int
+		logged       string
+	}{
+		{"refused", "Bearer", &ocmAuthGateway{status: &rpc.Status{Code: rpc.Code_CODE_PERMISSION_DENIED}}, http.StatusUnauthorized, `"ocmshare":"share-one"`},
+		{"secret in the path", "Bearer", &ocmAuthGateway{status: &rpc.Status{Code: rpc.Code_CODE_PERMISSION_DENIED}}, http.StatusUnauthorized, `"ocmshare":"***"`},
+		{"basic", "Basic", &ocmAuthGateway{status: &rpc.Status{Code: rpc.Code_CODE_UNAUTHENTICATED}}, http.StatusUnauthorized, `"mode":"legacy"`},
+		{"server fault", "Bearer", &ocmAuthGateway{status: &rpc.Status{Code: rpc.Code_CODE_INTERNAL, Message: "reading a.b.secret"}}, http.StatusInternalServerError, "reading ***"},
+		{"transport", "Bearer", &ocmAuthGateway{err: errors.New("sending a.b.secret")}, http.StatusInternalServerError, `"ocmshare":"share-one","remote":"192.0.2.1:1234","mode":"bearer","error":"sending ***"`},
+		{"no credentials", "Digest", &ocmAuthGateway{}, http.StatusUnauthorized, `"X-Other":["one"]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stampGateway(tc.gw)
+			var logs bytes.Buffer
+			logger := zerolog.New(&logs)
+			path := "/dav/ocm/share-one/file"
+			if tc.name == "secret in the path" {
+				path = "/dav/ocm/a.b.secret/file"
+			}
+			r := httptest.NewRequestWithContext(appctx.WithLogger(t.Context(), &logger), http.MethodGet, path, nil)
+			r.Header.Set("Authorization", tc.scheme+" a.b.secret")
+			if tc.scheme == "Basic" {
+				r.SetBasicAuth("a.b.secret", "")
+			}
+			r.Header.Set("X-Other", "one")
+			r.Header.Set("Cookie", "session=secret")
+			r.Header.Set(HeaderTransferAuth, "Bearer secret")
+			r.Header.Set("Destination", "https://secret@dest.example/file")
+			w := httptest.NewRecorder()
+
+			if _, _, ok := (&svc{}).ocm("/dav/ocm")(w, r); ok || w.Code != tc.want {
+				t.Errorf("got %d (continued %t), want %d", w.Code, ok, tc.want)
+			}
+			if strings.Contains(logs.String(), "secret") || strings.Contains(logs.String(), r.Header.Get("Authorization")) {
+				t.Errorf("the log has a credential: %s", logs.String())
+			}
+			if !strings.Contains(logs.String(), tc.logged) {
+				t.Errorf("the log misses %s: %s", tc.logged, logs.String())
+			}
+			if r.Header.Get("Cookie") != "session=secret" {
+				t.Error("the request itself was changed")
+			}
+		})
 	}
 }
 

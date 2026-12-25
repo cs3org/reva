@@ -98,7 +98,8 @@ func ocmShareScope(_ context.Context, scope *authpb.Scope, resource any, _ *zero
 		return checkOCMShareRef(&share, v.GetRef()), nil
 	case string:
 		// Apps are launched through /app/ocm-open, which authenticates by itself.
-		if !strings.HasPrefix(v, "/app/") && checkResourcePath(v) {
+		// The archiver and the thumbnails would not read the current share.
+		if !strings.HasPrefix(v, "/app/") && !strings.HasPrefix(v, "/archiver") && !strings.HasPrefix(v, "/thumbnails") && checkResourcePath(v) {
 			return true, nil
 		}
 		return checkDAVOCMPath(v, &share), nil
