@@ -37,7 +37,7 @@ import (
 	"github.com/rs/zerolog"
 )
 
-const maxNotificationBody = 1 << 20
+const maxRequestBody = 1 << 20
 
 type notifHandler struct {
 	registry          *NotificationRegistry
@@ -186,7 +186,7 @@ func readNotificationBody(w http.ResponseWriter, r *http.Request) ([]byte, error
 	if err != nil || contentType != "application/json" {
 		return nil, errors.New("notification content type must be application/json")
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxNotificationBody))
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxRequestBody))
 	if err != nil {
 		return nil, &NotificationError{Code: NotificationErrMalformed}
 	}

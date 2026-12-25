@@ -30,7 +30,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
-	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -186,12 +185,7 @@ func TestCreateShareReturnsServerErrorForNonOKCreateStatus(t *testing.T) {
 }
 
 func TestMatchesAutoAccept(t *testing.T) {
-	h := &sharesHandler{
-		autoAcceptProviders: []*regexp.Regexp{
-			regexp.MustCompile(`^trusted\.example\.org$`),
-			regexp.MustCompile(`\.cern\.ch$`),
-		},
-	}
+	h := initSharesHandler(t, &config{AutoAcceptProviders: []string{`^Trusted\.Example\.org$`, `\.cern\.ch$`}})
 
 	cases := map[string]bool{
 		"trusted.example.org":      true,
@@ -214,69 +208,58 @@ func TestMatchesAutoAccept(t *testing.T) {
 	}
 }
 
-func TestParseOCMUser(t *testing.T) {
-	tests := []struct {
-		name       string
-		addr       string
-		wantOpaque string
-		wantIdp    string
-		wantErr    bool
-	}{
-		{
-			name:       "spec-conformant bare id",
-			addr:       "marie@cernbox2.docker",
-			wantOpaque: "marie",
-			wantIdp:    "cernbox2.docker",
-		},
-		{
-			name:       "oCIS doubled recipient host collapses (shareWith)",
-			addr:       "cbcbcbcb-2222@cernbox2.docker@cernbox2.docker",
-			wantOpaque: "cbcbcbcb-2222",
-			wantIdp:    "cernbox2.docker",
-		},
-		{
-			name:       "oCIS doubled remote host collapses (sender/owner)",
-			addr:       "4c510ada-1234@ocis1.docker@ocis1.docker",
-			wantOpaque: "4c510ada-1234",
-			wantIdp:    "ocis1.docker",
-		},
-		{
-			name:       "OpenCloud doubled remote host with scheme collapses (sender/owner)",
-			addr:       "b1f74ec4-5678@https://opencloud1.docker@opencloud1.docker",
-			wantOpaque: "b1f74ec4-5678",
-			wantIdp:    "opencloud1.docker",
-		},
-		{
-			name:       "single scheme-qualified host is stripped to bare id",
-			addr:       "b1f74ec4-5678@https://opencloud1.docker",
-			wantOpaque: "b1f74ec4-5678",
-			wantIdp:    "opencloud1.docker",
-		},
-		{
-			name:    "address without provider is rejected",
-			addr:    "no-at-sign",
-			wantErr: true,
-		},
+func TestOCMUser(t *testing.T) {
+	for _, tc := range []struct{ addr, opaque, idp string }{
+		{"marie@cernbox2.docker", "marie", "cernbox2.docker"},
+		{"marie@CERNBox2.docker:8443", "marie", "cernbox2.docker:8443"},
+		{"Marie@example.org@cernbox2.docker", "Marie@example.org", "cernbox2.docker"},
+		{"4c510ada@ocis1.docker@ocis1.docker", "4c510ada", "ocis1.docker"},
+		{"b1f74ec4@https://opencloud1.docker@OpenCloud1.docker", "b1f74ec4", "opencloud1.docker"},
+	} {
+		got, err := ocmUser(tc.addr)
+		if err != nil || got.OpaqueId != tc.opaque || got.Idp != tc.idp {
+			t.Errorf("%q: got %v, %v, want %s at %s", tc.addr, got, err, tc.opaque, tc.idp)
+		}
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got, err := parseOCMUser(tt.addr)
-			if tt.wantErr {
-				if err == nil {
-					t.Fatalf("parseOCMUser(%q) expected error, got nil", tt.addr)
-				}
-				return
+}
+
+// Each address of a share is checked before anything is looked up.
+func TestCreateShareRefusesMalformedAddresses(t *testing.T) {
+	stampGateway(&sharesMockGW{})
+	h := initSharesHandler(t, nil)
+	for _, field := range []string{"sender", "owner", "shareWith"} {
+		for _, addr := range []string{"alice", "alice@https://peer.example.org", "alice@http://peer.example.org",
+			"alice@peer.example.org/nextcloud", "alice@peer.example.org:port"} {
+			body := shareBody("peer.example.org", "file", map[string]any{"webdav": map[string]any{
+				"sharedSecret": "secret", "permissions": []string{"read"}, "uri": "https://peer.example.org/dav/ocm/1",
+			}})
+			body[field] = addr
+			if rr := postShare(t, h, body); rr.Code != http.StatusBadRequest || !strings.Contains(rr.Body.String(), field) {
+				t.Errorf("%s %q: got %d %s, want 400", field, addr, rr.Code, rr.Body)
 			}
-			if err != nil {
-				t.Fatalf("parseOCMUser(%q) unexpected error: %v", tt.addr, err)
-			}
-			if got.OpaqueId != tt.wantOpaque {
-				t.Errorf("parseOCMUser(%q) OpaqueId = %q, want %q", tt.addr, got.OpaqueId, tt.wantOpaque)
-			}
-			if got.Idp != tt.wantIdp {
-				t.Errorf("parseOCMUser(%q) Idp = %q, want %q", tt.addr, got.Idp, tt.wantIdp)
-			}
-		})
+		}
+	}
+	if gatewayCalls() != 0 {
+		t.Errorf("the gateway was asked %d times", gatewayCalls())
+	}
+}
+
+func TestTooLargeBodyIsRefused(t *testing.T) {
+	for path, tc := range map[string]struct {
+		handler    http.HandlerFunc
+		limit      int
+		body, want string
+	}{
+		"/ocm/shares":          {(&sharesHandler{}).CreateShare, maxShareBody, "{}", "error reading the request body"},
+		"/ocm/invite-accepted": {(&invitesHandler{}).AcceptInvite, maxRequestBody, "{}", "error reading the request body"},
+		"/ocm/token":           {(&tokenHandler{}).ExchangeToken, maxRequestBody, "grant_type=other", "invalid_request"},
+	} {
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(tc.body+strings.Repeat(" ", tc.limit)))
+		rr := httptest.NewRecorder()
+		tc.handler(rr, req)
+		if rr.Code != http.StatusBadRequest || !strings.Contains(rr.Body.String(), tc.want) {
+			t.Errorf("%s: got %d %s, want 400 %s", path, rr.Code, rr.Body, tc.want)
+		}
 	}
 }
 
