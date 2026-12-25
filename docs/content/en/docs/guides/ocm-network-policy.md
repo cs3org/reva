@@ -141,6 +141,22 @@ to get this control.
 | `ocm_client_use_env_proxy` | false | Environment-proxy opt-in |
 | `allowed_federation_cidrs` | [] | Explicit private-network exception |
 
+### [grpc.services.ocmshareprovider.embedded_drivers.webdav]
+
+Downloads of the files in an embedded share. Public-only, always direct and
+always with TLS verification. An `http://` link is tried over https.
+
+| Key | Default | Use |
+|---|---|---|
+| `embedded_transfer_allowed_cidrs` | [] | Private networks to download from |
+
+The entries follow the same rules as in `allowed_federation_cidrs`, but that
+list doesn't count here. Whoever sends an embedded share chooses the links, and
+the recipient can read the files. Only list networks where that is fine.
+
+A download that doesn't tell its length goes through a file of up to 1 GiB in
+the temp folder. If that folder is in memory, set `TMPDIR` to one on disk.
+
 ## Defaults and equivalence
 
 An empty or missing `allowed_federation_cidrs` is equivalent to the zero
