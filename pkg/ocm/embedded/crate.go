@@ -19,6 +19,7 @@
 package embedded
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/url"
 	"path"
@@ -34,20 +35,49 @@ type crate struct {
 }
 
 type crateEntity struct {
-	ID             string               `json:"@id"`
-	Type           json.RawMessage      `json:"@type"`
-	URL            json.RawMessage      `json:"url"`
-	Name           string               `json:"name"`
-	ContentSize    string               `json:"contentSize"`
-	EncodingFormat string               `json:"encodingFormat"`
-	Description    string               `json:"description"`
-	Distribution   []zenodoDistribution `json:"distribution"`
+	ID             string          `json:"@id"`
+	Type           json.RawMessage `json:"@type"`
+	URL            json.RawMessage `json:"url"`
+	Name           text            `json:"name"`
+	ContentSize    text            `json:"contentSize"`
+	EncodingFormat text            `json:"encodingFormat"`
+	Distribution   distributions   `json:"distribution"`
 }
 
 type zenodoDistribution struct {
-	Type           string `json:"@type"`
-	ContentURL     string `json:"contentUrl"`
-	EncodingFormat string `json:"encodingFormat"`
+	Type           text `json:"@type"`
+	ContentURL     text `json:"contentUrl"`
+	EncodingFormat text `json:"encodingFormat"`
+}
+
+// text is a string or a number. RO-Crate also allows lists and references in
+// most places. They are empty here, so they don't make the whole crate fail.
+type text string
+
+func (t *text) UnmarshalJSON(data []byte) error {
+	var v any
+	d := json.NewDecoder(bytes.NewReader(data))
+	d.UseNumber()
+	if err := d.Decode(&v); err != nil {
+		return err
+	}
+	switch v := v.(type) {
+	case string:
+		*t = text(v)
+	case json.Number:
+		*t = text(v)
+	}
+	return nil
+}
+
+// distributions is a list or a single one.
+type distributions []zenodoDistribution
+
+func (d *distributions) UnmarshalJSON(data []byte) error {
+	if data[0] == '{' {
+		data = slices.Concat([]byte("["), data, []byte("]"))
+	}
+	return json.Unmarshal(data, (*[]zenodoDistribution)(d))
 }
 
 type transferEntry struct {
@@ -133,7 +163,7 @@ func plainEntry(log *zerolog.Logger, e crateEntity) (transferEntry, bool) {
 		return transferEntry{}, false
 	}
 
-	name := strings.TrimSpace(e.Name)
+	name := strings.TrimSpace(string(e.Name))
 	if name == "" {
 		name = path.Base(srcURL)
 	}
@@ -147,7 +177,7 @@ func plainEntry(log *zerolog.Logger, e crateEntity) (transferEntry, bool) {
 
 	size := int64(-1)
 	if e.ContentSize != "" {
-		if parsed, err := strconv.ParseInt(e.ContentSize, 10, 64); err == nil {
+		if parsed, err := strconv.ParseInt(string(e.ContentSize), 10, 64); err == nil {
 			size = parsed
 		}
 	}
@@ -156,7 +186,7 @@ func plainEntry(log *zerolog.Logger, e crateEntity) (transferEntry, bool) {
 		srcURL:         srcURL,
 		name:           name,
 		sizeHint:       size,
-		encodingFormat: e.EncodingFormat,
+		encodingFormat: string(e.EncodingFormat),
 	}, true
 }
 
@@ -165,19 +195,19 @@ func zenodoEntry(log *zerolog.Logger, d zenodoDistribution) (transferEntry, bool
 		return transferEntry{}, false
 	}
 
-	name := zenodoFilename(d.ContentURL)
+	name := zenodoFilename(string(d.ContentURL))
 	if name == "" || name == "." || name == "/" {
 		log.Warn().
-			Str("src", d.ContentURL).
+			Str("src", string(d.ContentURL)).
 			Msg("Skipping Zenodo distribution with unusable destination name")
 		return transferEntry{}, false
 	}
 
 	return transferEntry{
-		srcURL:         d.ContentURL,
+		srcURL:         string(d.ContentURL),
 		name:           name,
 		sizeHint:       -1,
-		encodingFormat: d.EncodingFormat,
+		encodingFormat: string(d.EncodingFormat),
 	}, true
 }
 

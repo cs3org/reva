@@ -143,6 +143,33 @@ func TestUnmarshalProtocol(t *testing.T) {
 	}
 }
 
+func TestEmbeddedForms(t *testing.T) {
+	const crate = `{"@context":"https://w3id.org/ro/crate/1.2/context","@graph":[]}`
+	tests := map[string]string{
+		crate:                                crate, // as in the OCM spec
+		`{"payload":` + crate + `}`:          crate, // as Reva wanted it before
+		`{"uid":"1","sequence":0,"itip":{}}`: `{"uid":"1","sequence":0,"itip":{}}`,
+		`{"payload":{},"@graph":[]}`:         `{"payload":{},"@graph":[]}`,
+		`{"payload":"{}"}`:                   "",
+		`{"payload":null}`:                   "",
+		`"{}"`:                               "",
+		`[]`:                                 "",
+	}
+	for in, want := range tests {
+		var got Protocols
+		err := json.Unmarshal([]byte(`{"name":"multi","embedded":`+in+`}`), &got)
+		if want == "" {
+			if err == nil {
+				t.Errorf("%s: got %s, want an error", in, got)
+			}
+			continue
+		}
+		if err != nil || len(got) != 1 || string(got[0].(*Embedded).Payload) != want {
+			t.Errorf("%s: got %s, %v", in, got, err)
+		}
+	}
+}
+
 func protocolsToMap(p Protocols) map[string]Protocol {
 	m := make(map[string]Protocol)
 	for _, prot := range p {
@@ -151,6 +178,8 @@ func protocolsToMap(p Protocols) map[string]Protocol {
 			m["webdav"] = prot
 		case *Webapp:
 			m["webapp"] = prot
+		case *Embedded:
+			m["embedded"] = prot
 		}
 	}
 	return m
@@ -430,11 +459,9 @@ func TestMarshalProtocol(t *testing.T) {
 				},
 			},
 			expected: map[string]any{
-				"name":    "multi",
-				"options": map[string]any{},
-				"embedded": map[string]any{
-					"payload": map[string]any{"a": "b"},
-				},
+				"name":     "multi",
+				"options":  map[string]any{},
+				"embedded": map[string]any{"a": "b"},
 			},
 		},
 		{

@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"net/url"
 	"reflect"
+	"slices"
 	"strings"
 
 	userpb "github.com/cs3org/go-cs3apis/cs3/identity/user/v1beta1"
@@ -221,9 +222,35 @@ func (w *Webapp) ToOCMProtocol() *ocm.Protocol {
 	return ocmshare.NewWebappProtocol(w.URI, w.SharedSecret, perms, w.Requirements, w.Targets, w.AppIconHint, apps)
 }
 
-// Embedded contains the parameters for the Embedded protocol.
+// Embedded is the content of a share with the embedded protocol.
 type Embedded struct {
-	Payload json.RawMessage `json:"payload" validate:"required"`
+	Payload json.RawMessage
+}
+
+// UnmarshalJSON reads the content as the value of `embedded`, like the OCM spec
+// says, or from `payload` inside of it, like Reva did before. No content has
+// `payload` as its only member: an RO-Crate always has a `@graph`.
+func (w *Embedded) UnmarshalJSON(data []byte) error {
+	var content map[string]json.RawMessage
+	if err := json.Unmarshal(data, &content); err != nil {
+		return err
+	}
+	if payload, ok := content["payload"]; ok && len(content) == 1 {
+		data, content = payload, nil
+		if err := json.Unmarshal(data, &content); err != nil {
+			return err
+		}
+	}
+	if content == nil {
+		return errors.New("no embedded content")
+	}
+	w.Payload = slices.Clone(data)
+	return nil
+}
+
+// MarshalJSON writes the content as the value of `embedded`.
+func (w Embedded) MarshalJSON() ([]byte, error) {
+	return w.Payload, nil
 }
 
 // ToOCMProtocol convert the protocol to a ocm Protocol struct.
