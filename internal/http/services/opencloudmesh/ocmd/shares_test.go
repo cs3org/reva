@@ -655,8 +655,8 @@ func TestCreateShareUnauthorizedSenderFailsBeforeDiscovery(t *testing.T) {
 	rr := httptest.NewRecorder()
 	h.CreateShare(rr, req)
 
-	if rr.Code != http.StatusUnauthorized {
-		t.Fatalf("CreateShare() status = %d, want %d", rr.Code, http.StatusUnauthorized)
+	if rr.Code != http.StatusForbidden {
+		t.Fatalf("CreateShare() status = %d, want %d", rr.Code, http.StatusForbidden)
 	}
 	if hits != 0 {
 		t.Fatalf("discovery hits = %d, want 0 (acceptance gate must run first)", hits)

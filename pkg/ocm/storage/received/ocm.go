@@ -365,21 +365,30 @@ func (d *driver) withExchangeRetry(ctx context.Context, ref *provider.Reference,
 	return err
 }
 
+// ownerDenied turns the owner's 403 into permission denied and leaves any
+// other error alone.
+func ownerDenied(err error, what string) error {
+	if gowebdav.IsErrCode(err, http.StatusForbidden) {
+		return errtypes.PermissionDenied("remote OCM " + what + " denied")
+	}
+	return err
+}
+
 func (d *driver) CreateDir(ctx context.Context, ref *provider.Reference) error {
 	return d.withExchangeRetry(ctx, ref, func(c *gowebdav.Client, rel string) error {
-		return c.MkdirAll(rel, 0)
+		return ownerDenied(c.MkdirAll(rel, 0), "create folder")
 	})
 }
 
 func (d *driver) Delete(ctx context.Context, ref *provider.Reference) error {
 	return d.withExchangeRetry(ctx, ref, func(c *gowebdav.Client, rel string) error {
-		return c.RemoveAll(rel)
+		return ownerDenied(c.RemoveAll(rel), "delete")
 	})
 }
 
 func (d *driver) TouchFile(ctx context.Context, ref *provider.Reference) error {
 	return d.withExchangeRetry(ctx, ref, func(c *gowebdav.Client, rel string) error {
-		return c.Write(rel, []byte{}, 0)
+		return ownerDenied(c.Write(rel, []byte{}, 0), "create file")
 	})
 }
 
@@ -412,7 +421,7 @@ func (d *driver) withExchangeMoveRetry(ctx context.Context, oldRef, newRef *prov
 
 func (d *driver) Move(ctx context.Context, oldRef, newRef *provider.Reference) error {
 	return d.withExchangeMoveRetry(ctx, oldRef, newRef, func(c *gowebdav.Client, relOld, relNew string) error {
-		return c.Rename(relOld, relNew, false)
+		return ownerDenied(c.Rename(relOld, relNew, false), "move")
 	})
 }
 
@@ -478,7 +487,8 @@ func (d *driver) withExchangeStatRetry(ctx context.Context, ref *provider.Refere
 func (d *driver) GetMD(ctx context.Context, ref *provider.Reference, _ []string) (*provider.ResourceInfo, error) {
 	log := appctx.GetLogger(ctx)
 	info, share, rel, err := d.withExchangeStatRetry(ctx, ref, func(c *gowebdav.Client, rel string) (fs.FileInfo, error) {
-		return c.Stat(rel)
+		info, err := c.Stat(rel)
+		return info, ownerDenied(err, "access")
 	})
 	if err != nil {
 		log.Error().Err(err).Msg("error stating resource")
@@ -497,7 +507,8 @@ func (d *driver) withExchangeListRetry(ctx context.Context, ref *provider.Refere
 
 func (d *driver) ListFolder(ctx context.Context, ref *provider.Reference, _ []string) ([]*provider.ResourceInfo, error) {
 	list, share, rel, err := d.withExchangeListRetry(ctx, ref, func(c *gowebdav.Client, rel string) ([]fs.FileInfo, error) {
-		return c.ReadDir(rel)
+		list, err := c.ReadDir(rel)
+		return list, ownerDenied(err, "list")
 	})
 	if err != nil {
 		return nil, err
@@ -559,7 +570,7 @@ func (d *driver) Upload(ctx context.Context, ref *provider.Reference, r io.ReadC
 			return err
 		}
 		mode := d.sessionMode(id.OpaqueId, share.GetProtocols())
-		err = d.uploadOnFreshClient(endpoint, authHeader, rel, bytes.NewReader(buf))
+		err = ownerDenied(d.uploadOnFreshClient(endpoint, authHeader, rel, bytes.NewReader(buf)), "upload")
 		if err == nil {
 			return nil
 		}
@@ -632,7 +643,8 @@ func (d *driver) Download(ctx context.Context, ref *provider.Reference, ranges [
 		return nil, errtypes.NotSupported("Download with ranges is not supported with this storage driver")
 	}
 	return d.withExchangeDownloadOpenRetry(ctx, ref, func(c *gowebdav.Client, rel string) (io.ReadCloser, error) {
-		return c.ReadStream(rel)
+		rc, err := c.ReadStream(rel)
+		return rc, ownerDenied(err, "download")
 	})
 }
 
