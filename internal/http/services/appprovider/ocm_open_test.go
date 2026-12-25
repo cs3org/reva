@@ -23,11 +23,16 @@ type ocmOpenGateway struct {
 	perms   *provider.ResourcePermissions
 	open    *gateway.OpenInAppRequest
 	openRes *apppb.OpenInAppResponse
+	// authCode replaces the result of a valid token when it is set.
+	authCode rpc.Code
 }
 
 func (g *ocmOpenGateway) Authenticate(_ context.Context, req *gateway.AuthenticateRequest, _ ...grpc.CallOption) (*gateway.AuthenticateResponse, error) {
 	if req.Type != "ocmexchangedtoken" || req.ClientSecret != "exchanged.jwt.token" {
 		return &gateway.AuthenticateResponse{Status: &rpc.Status{Code: rpc.Code_CODE_UNAUTHENTICATED}}, nil
+	}
+	if g.authCode != rpc.Code_CODE_INVALID {
+		return &gateway.AuthenticateResponse{Status: &rpc.Status{Code: g.authCode}}, nil
 	}
 	return &gateway.AuthenticateResponse{
 		Status: &rpc.Status{Code: rpc.Code_CODE_OK},
@@ -122,6 +127,8 @@ func TestHandleOCMOpenRejectsBadRequests(t *testing.T) {
 	}{
 		{"missing token", "/app/ocm-open", url.Values{}, &ocmOpenGateway{}, http.StatusUnauthorized},
 		{"token refused", "/app/ocm-open", url.Values{"access_token": {"other"}}, &ocmOpenGateway{}, http.StatusUnauthorized},
+		{"share removed", "/app/ocm-open", good, &ocmOpenGateway{authCode: rpc.Code_CODE_PERMISSION_DENIED}, http.StatusUnauthorized},
+		{"server fault", "/app/ocm-open", good, &ocmOpenGateway{authCode: rpc.Code_CODE_INTERNAL}, http.StatusInternalServerError},
 		{"path traversal", "/app/ocm-open/a/../b", good, &ocmOpenGateway{perms: &provider.ResourcePermissions{Stat: true}}, http.StatusBadRequest},
 		{"app not offered", "/app/ocm-open", good, &ocmOpenGateway{perms: &provider.ResourcePermissions{Stat: true}, openRes: &apppb.OpenInAppResponse{Status: &rpc.Status{Code: rpc.Code_CODE_PERMISSION_DENIED}}}, http.StatusForbidden},
 	}
