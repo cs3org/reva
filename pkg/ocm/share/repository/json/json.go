@@ -413,7 +413,10 @@ func (m *mgr) UpdateShare(ctx context.Context, user *userpb.User, ref *ocm.Share
 	for _, field := range f {
 		switch u := field.Field.(type) {
 		case *ocm.UpdateOCMShareRequest_UpdateField_Expiration:
-			s.Expiration = u.Expiration
+			s.Expiration = nil
+			if u.Expiration.GetSeconds() != 0 {
+				s.Expiration = u.Expiration
+			}
 		case *ocm.UpdateOCMShareRequest_UpdateField_AccessMethods:
 			if err := mergeAccessMethod(s, u.AccessMethods); err != nil {
 				return nil, err

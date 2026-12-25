@@ -21,7 +21,6 @@ package ocmd
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -57,8 +56,8 @@ import (
 
 var validate = validator.New()
 
-// errInvalidShareRequest is the fixed parser failure for an incoming share.
-// It is not wrapped around the decoder error, which can quote the body.
+// errInvalidShareRequest is the fixed response for an invalid incoming share.
+// The cause is only logged, it can quote the body.
 var errInvalidShareRequest = errors.New("invalid OCM share request")
 
 type sharesHandler struct {
@@ -182,7 +181,7 @@ func (h *sharesHandler) CreateShare(w http.ResponseWriter, r *http.Request) {
 	w = sw
 	defer func() {
 		if sw.status >= http.StatusBadRequest {
-			log.Info().Int("status", sw.status).Str("remote", r.RemoteAddr).Bytes("payload", body).Msg("OCM /shares request rejected, full payload")
+			log.Info().Err(err).Int("status", sw.status).Str("remote", r.RemoteAddr).Str("payload", maskPayload(body)).Msg("OCM /shares request rejected, full payload")
 		}
 	}()
 	req, err := h.getCreateShareRequest(r)
@@ -279,22 +278,25 @@ func (h *sharesHandler) CreateShare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	protocols, legacy, err := h.getAndResolveProtocols(req.Protocols, req.ResourceType, disco)
+	protocols, _, err := h.getAndResolveProtocols(req.Protocols, req.ResourceType, disco)
 	if err != nil || len(protocols) == 0 {
 		rejectShare(w, r, err)
 		return
 	}
 
-	if legacy && req.ResourceType == "file" {
-		// in case of legacy OCM v1.0 shares, we have to PROPFIND the remote resource to check the type,
-		// because remote systems such as Nextcloud may send "file" even if the resource is a folder.
-		c := gowebdav.NewClient(protocols[0].GetWebdavOptions().Uri, "", "")
-		c.SetHeader("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(protocols[0].GetWebdavOptions().SharedSecret+":")))
+	if dav := protocols[0].GetWebdavOptions(); req.ResourceType == "file" && len(dav.GetRequirements()) == 0 &&
+		strings.HasSuffix(dav.GetUri(), "/public.php/webdav/") {
+		// Nextcloud sends "file" even if the resource is a folder, so we have to PROPFIND the remote resource to
+		// check the type. With requirements the secret alone doesn't open it. A CERNBox would refuse the question,
+		// there the share exists only after our answer.
+		c := gowebdav.NewAuthClient(dav.Uri, gowebdav.NewPreemptiveAuth(&gowebdav.BasicAuth{}))
+		c.SetInterceptor(func(_ string, rq *http.Request) { rq.SetBasicAuth(dav.SharedSecret, "") })
 		c.SetTransport(h.webdavTransport)
+		c.SetTimeout(3 * time.Second) // Nextcloud waits 5 seconds for our answer
 		target, err := c.Stat("")
 		if err != nil {
-			log.Info().Err(err).Str("endpoint", protocols[0].GetWebdavOptions().Uri).Msg("error stating remote resource, assuming file")
-		} else if target.IsDir() {
+			log.Info().Err(err).Str("endpoint", dav.Uri).Msg("error stating remote resource, assuming file")
+		} else if f, _ := target.(*gowebdav.File); f != nil && f.IsDir() { // nil if the answer was cut off
 			req.ResourceType = "folder"
 		}
 	}
@@ -451,7 +453,7 @@ func (h *sharesHandler) getCreateShareRequest(r *http.Request) (*NewShareRequest
 	contentType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err == nil && contentType == "application/json" {
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			return nil, errInvalidShareRequest
+			return nil, err
 		}
 	} else {
 		return nil, errInvalidShareRequest

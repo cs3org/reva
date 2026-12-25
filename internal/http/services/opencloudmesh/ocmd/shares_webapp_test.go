@@ -563,8 +563,11 @@ func TestCreateShareParserErrorLogsPayload(t *testing.T) {
 	if strings.Contains(rr.Body.String(), secret) {
 		t.Fatalf("secret leaked in response %s", rr.Body.String())
 	}
-	if !strings.Contains(logs.String(), secret) {
-		t.Fatalf("rejected payload missing from logs %s", logs.String())
+	if !strings.Contains(logs.String(), "unexpected EOF") || !strings.Contains(logs.String(), "sharedSecret") {
+		t.Fatalf("cause or payload missing from logs %s", logs.String())
+	}
+	if strings.Contains(logs.String(), secret) {
+		t.Fatalf("secret in logs %s", logs.String())
 	}
 }
 
@@ -764,7 +767,7 @@ func TestCreateShareWebappDiscoveryUsesConfiguredPolicy(t *testing.T) {
 			if logs.Len() == 0 {
 				t.Fatal("expected captured logs")
 			}
-			if strings.Contains(body, marker) || (rr.Code < http.StatusBadRequest && strings.Contains(logged, marker)) {
+			if strings.Contains(body, marker) || strings.Contains(logged, marker) {
 				t.Fatalf("secret marker leaked body %s logs %s", body, logged)
 			}
 			if rr.Code != tt.wantStatus {

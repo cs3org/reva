@@ -42,6 +42,7 @@ import (
 	invitepb "github.com/cs3org/go-cs3apis/cs3/ocm/invite/v1beta1"
 	ocmprovider "github.com/cs3org/go-cs3apis/cs3/ocm/provider/v1beta1"
 	rpc "github.com/cs3org/go-cs3apis/cs3/rpc/v1beta1"
+	ocm "github.com/cs3org/go-cs3apis/cs3/sharing/ocm/v1beta1"
 	"github.com/cs3org/reva/v3/internal/http/services/wellknown"
 	"github.com/cs3org/reva/v3/pkg/appctx"
 	"github.com/cs3org/reva/v3/pkg/errtypes"
@@ -869,7 +870,7 @@ func discoveryAndDAVServer(t *testing.T, discoHits, davHits *int, isDir bool) *h
 		disco := wellknown.OcmDiscoveryData{
 			Endpoint: fmt.Sprintf("http://%s", r.Host),
 			ResourceTypes: []wellknown.ResourceTypes{
-				{Name: "file", Protocols: map[string]any{"webdav": "/remote.php/dav/ocm"}},
+				{Name: "file", Protocols: map[string]any{"webdav": "/public.php/webdav/"}},
 			},
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -1084,6 +1085,68 @@ func TestCreateShareLegacyWebDAVStatUsesStoredTransport(t *testing.T) {
 			t.Fatalf("CreateOCMIncomingShare logs missing placeholder: %s", logs)
 		}
 	})
+}
+
+func TestCreateShareAsksIfFileIsFolder(t *testing.T) {
+	const file, folder = ocm.SharedResourceType_SHARE_RESOURCE_TYPE_FILE, ocm.SharedResourceType_SHARE_RESOURCE_TYPE_CONTAINER
+	legacy := map[string]any{"name": "webdav", "options": map[string]any{"sharedSecret": "secret"}}
+	webdav := func(uri string, requirements ...string) map[string]any {
+		return map[string]any{"webdav": map[string]any{
+			"uri": uri, "sharedSecret": "secret", "permissions": []string{"read"}, "requirements": requirements,
+		}}
+	}
+	const nextcloud = "/public.php/webdav/"
+	tests := []struct {
+		name     string
+		protocol map[string]any
+		isDir    bool
+		noAnswer bool
+		cutOff   bool
+		wantAsks int
+		want     ocm.SharedResourceType
+	}{
+		{name: "folder in the old format", protocol: legacy, isDir: true, wantAsks: 1, want: folder},
+		{name: "folder", protocol: webdav(nextcloud), isDir: true, wantAsks: 1, want: folder},
+		{name: "file", protocol: webdav(nextcloud), wantAsks: 1, want: file},
+		{name: "no answer in time", protocol: webdav(nextcloud), isDir: true, noAnswer: true, wantAsks: 1, want: file},
+		{name: "answer cut off", protocol: webdav(nextcloud), isDir: true, cutOff: true, wantAsks: 1, want: file},
+		{name: "not Nextcloud", protocol: webdav("item"), isDir: true, want: file},
+		{name: "with requirements", protocol: webdav(nextcloud, "must-exchange-token"), isDir: true, want: file},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := discoveryAndDAVServer(t, nil, nil, tt.isDir)
+			defer srv.Close()
+			h := initSharesHandler(t, &config{AllowLoopbackFederation: true})
+			base, asks := h.webdavTransport, 0
+			h.webdavTransport = roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+				asks++
+				if user, _, _ := r.BasicAuth(); user != "secret" {
+					t.Errorf("login = %q, want the shared secret", user)
+				}
+				// Only a request with a limit runs out of time, so the test doesn't have to wait for it.
+				if limit, ok := r.Context().Deadline(); tt.noAnswer && ok && time.Until(limit) <= 3*time.Second {
+					return nil, context.DeadlineExceeded
+				}
+				if tt.cutOff {
+					return &http.Response{StatusCode: http.StatusMultiStatus, Body: http.NoBody}, nil
+				}
+				return base.RoundTrip(r)
+			})
+			gw := &sharesMockGW{createResp: &ocmincoming.CreateOCMIncomingShareResponse{Status: &rpc.Status{Code: rpc.Code_CODE_OK}}}
+			stampGateway(gw)
+
+			if rr := postShare(t, h, shareBody(srv.Listener.Addr().String(), "file", tt.protocol)); rr.Code != http.StatusCreated {
+				t.Fatalf("CreateShare() status = %d, want %d", rr.Code, http.StatusCreated)
+			}
+			if got := gw.created.SharedResourceType; got != tt.want {
+				t.Errorf("stored type = %v, want %v", got, tt.want)
+			}
+			if asks != tt.wantAsks {
+				t.Errorf("requests = %d, want %d", asks, tt.wantAsks)
+			}
+		})
+	}
 }
 
 // TestSharesHandlerOCMAndWebDAVShareParsedPolicy checks that inbound discovery
