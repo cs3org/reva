@@ -26,6 +26,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 
 	gateway "github.com/cs3org/go-cs3apis/cs3/gateway/v1beta1"
@@ -37,11 +38,13 @@ import (
 	provider "github.com/cs3org/go-cs3apis/cs3/storage/provider/v1beta1"
 	types "github.com/cs3org/go-cs3apis/cs3/types/v1beta1"
 	mockgateway "github.com/cs3org/go-cs3apis/mocks/github.com/cs3org/go-cs3apis/cs3/gateway/v1beta1"
+	libregraph "github.com/owncloud/libre-graph-api-go"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/mock"
 
 	"github.com/cs3org/reva/v3/pkg/appctx"
 	"github.com/cs3org/reva/v3/pkg/permissions"
+	"github.com/cs3org/reva/v3/pkg/spaces"
 )
 
 type labeledItemsBody struct {
@@ -61,7 +64,7 @@ func TestCreateOCMShareLogsProviderError(t *testing.T) {
 	}, nil).Once()
 	gw.On("GetInfoByDomain", mock.Anything, mock.Anything).Return(nil, errors.New("connection failed")).Once()
 	for range 2 {
-		_, err := (&svc{}).createOCMShare(ctx, gw, nil, &userpb.UserId{Idp: "peer.example"}, "")
+		_, err := (&svc{}).createOCMShare(ctx, gw, nil, &userpb.UserId{Idp: "peer.example"}, "", nil)
 		if err == nil || err.Error() != "error sending a grpc GetInfoByDomain request" {
 			t.Fatalf("unexpected provider error: %v", err)
 		}
@@ -70,6 +73,49 @@ func TestCreateOCMShareLogsProviderError(t *testing.T) {
 		if !bytes.Contains(logs.Bytes(), []byte(want)) {
 			t.Errorf("%q not logged: %s", want, logs.String())
 		}
+	}
+}
+
+func TestOCMShareIdentities(t *testing.T) {
+	const want = "Marie.Curie@peer.example@peer.example"
+	me := &userpb.User{Id: &userpb.UserId{OpaqueId: "marie"}}
+	gw := &ocmShareGateway{receivedSharesGateway: receivedSharesGateway{user: me}}
+	stampGateway(gw)
+	body := `{"roles":["` + permissions.UnifiedRoleViewerID + `"],"recipients":[
+		{"@libre.graph.recipient.type":"remote","objectId":"Marie.Curie@peer.example@Peer.Example"}
+	]}`
+	req := httptest.NewRequest(http.MethodPost, "/invite", strings.NewReader(body))
+	req = req.WithContext(appctx.ContextSetUser(t.Context(), me))
+	req.SetPathValue("resourceID", "storage$"+spaces.EncodeSpaceID("/home")+"!file")
+	rec := httptest.NewRecorder()
+	(&svc{c: &config{OCMEnabled: true}}).share(rec, req)
+	if rec.Code != http.StatusOK || gw.req == nil {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body)
+	}
+	var sent struct{ Value []libregraph.Permission }
+	if err := json.Unmarshal(rec.Body.Bytes(), &sent); err != nil || len(sent.Value) != 1 {
+		t.Fatalf("invite response %s: %v", rec.Body, err)
+	}
+
+	share := receivedOCMShareInfo()
+	share.Creator = gw.req.Grantee.GetUserId()
+	item := goldenReceivedShareDriveItem(t, sharedWithMeOCM(t, share))
+	if item.RemoteItem == nil || len(item.RemoteItem.Permissions) != 1 {
+		t.Fatal("expected one received share permission")
+	}
+	perm := item.RemoteItem.Permissions[0]
+	for field, u := range map[string]*libregraph.Identity{
+		"grantedToV2":          sent.Value[0].GrantedToV2.User,
+		"createdBy":            item.CreatedBy.User,
+		"remoteItem.createdBy": item.RemoteItem.CreatedBy.User,
+		"invitedBy":            perm.Invitation.InvitedBy.User,
+	} {
+		if u.GetId() != want || u.DisplayName != "Federated User" {
+			t.Errorf("%s = %q (%q), want %q (Federated User)", field, u.GetId(), u.DisplayName, want)
+		}
+	}
+	if got := perm.GrantedToV2.User.GetId(); got != "me" {
+		t.Errorf("local grantee = %q, want me", got)
 	}
 }
 
