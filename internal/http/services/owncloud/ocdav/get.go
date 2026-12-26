@@ -22,6 +22,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"net/url"
 	"path"
@@ -148,7 +149,12 @@ func (s *svc) handleGet(ctx context.Context, w http.ResponseWriter, r *http.Requ
 	w.Header().Set(HeaderLastModified, lastModifiedString)
 
 	if httpRes.StatusCode == http.StatusPartialContent {
-		w.Header().Set(HeaderContentRange, httpRes.Header.Get(HeaderContentRange))
+		contentType := httpRes.Header.Get(HeaderContentType)
+		if mediaType, _, err := mime.ParseMediaType(contentType); err == nil && mediaType == "multipart/byteranges" {
+			w.Header().Set(HeaderContentType, contentType)
+		} else {
+			w.Header().Set(HeaderContentRange, httpRes.Header.Get(HeaderContentRange))
+		}
 		w.Header().Set(HeaderContentLength, httpRes.Header.Get(HeaderContentLength))
 		w.WriteHeader(http.StatusPartialContent)
 	} else {

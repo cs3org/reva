@@ -21,3 +21,17 @@ func TestParseRange(t *testing.T) {
 	}
 
 }
+
+func TestParseRangeEmptySuffix(t *testing.T) {
+	for _, tt := range []struct {
+		header string
+		size   int64
+	}{
+		{"bytes=-0", 10},
+		{"bytes=-1", 0},
+	} {
+		if _, err := ParseRange(tt.header, tt.size); err != ErrNoOverlap {
+			t.Errorf("ParseRange(%q, %d) returned %v, want ErrNoOverlap", tt.header, tt.size, err)
+		}
+	}
+}
