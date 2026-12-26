@@ -27,18 +27,23 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	userpb "github.com/cs3org/go-cs3apis/cs3/identity/user/v1beta1"
 	ocm "github.com/cs3org/go-cs3apis/cs3/sharing/ocm/v1beta1"
 	"github.com/cs3org/reva/v3/pkg/appctx"
 	"github.com/cs3org/reva/v3/pkg/errtypes"
+	"github.com/cs3org/reva/v3/pkg/ocm/providerdomain"
 	"github.com/cs3org/reva/v3/pkg/ocm/share"
 	model "github.com/cs3org/reva/v3/pkg/share/manager/sql/model"
+	"github.com/cs3org/reva/v3/pkg/utils"
 	"github.com/cs3org/reva/v3/pkg/utils/cfg"
 	"github.com/pkg/errors"
 	"google.golang.org/genproto/protobuf/field_mask"
+	"google.golang.org/protobuf/proto"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 	"gorm.io/gorm/logger"
 
 	_ "github.com/go-sql-driver/mysql"
@@ -82,8 +87,21 @@ func NewOCMShareManager(ctx context.Context, m map[string]any) (share.Repository
 	return mgr, nil
 }
 
-func formatUserID(u *userpb.UserId) string {
-	return fmt.Sprintf("%s@%s", u.OpaqueId, u.Idp)
+func formatUserID(u *userpb.UserId) (address, host string, err error) {
+	if u.GetOpaqueId() == "" || !utf8.ValidString(u.OpaqueId) {
+		return "", "", errtypes.BadRequest("invalid OCM user ID")
+	}
+	if u.Idp != "" || u.Type == userpb.UserType_USER_TYPE_FEDERATED {
+		host, err = providerdomain.CanonicalOCMHost(u.Idp)
+		if err != nil {
+			return "", "", errtypes.BadRequest("invalid OCM provider")
+		}
+	}
+	address = u.OpaqueId + "@" + host
+	if utf8.RuneCountInString(address) > 255 {
+		return "", "", errtypes.BadRequest("OCM address too long")
+	}
+	return address, host, nil
 }
 
 // GenerateID reserves a unique ID for a share that is yet to be stored,
@@ -97,19 +115,29 @@ func (m *mgr) GenerateID(ctx context.Context) (*ocm.ShareId, error) {
 }
 
 func (m *mgr) StoreShare(ctx context.Context, s *ocm.Share) (*ocm.Share, error) {
-	parsed, err := strconv.ParseUint(s.Id.OpaqueId, 10, 64)
-	if err != nil {
+	parsed, err := strconv.ParseUint(s.GetId().GetOpaqueId(), 10, 64)
+	if err != nil || parsed == 0 {
 		return nil, errtypes.BadRequest("invalid share ID")
 	}
+	shareWith, host, err := formatUserID(s.Grantee.GetUserId())
+	if err != nil {
+		return nil, err
+	}
+	if host != s.Grantee.GetUserId().Idp {
+		s = proto.CloneOf(s)
+		s.Grantee.GetUserId().Idp = host
+	}
 	id := uint(parsed)
-	err = m.db.Transaction(func(tx *gorm.DB) error {
-
-		share := &model.OcmShare{
+	// The peer has already accepted the share, so local persistence must survive cancellation.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	err = m.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		row := &model.OcmShare{
 			Token:         s.Token,
 			Instance:      s.ResourceId.StorageId,
 			Inode:         s.ResourceId.OpaqueId,
 			Name:          s.Name,
-			ShareWith:     formatUserID(s.Grantee.GetUserId()),
+			ShareWith:     shareWith,
 			Owner:         s.Owner.OpaqueId,
 			Initiator:     s.Creator.OpaqueId,
 			Ctime:         s.Ctime.Seconds,
@@ -117,16 +145,20 @@ func (m *mgr) StoreShare(ctx context.Context, s *ocm.Share) (*ocm.Share, error) 
 			RecipientType: convertFromCS3OCMShareType(s.RecipientType),
 		}
 		if s.Expiration != nil {
-			share.Expiration = datatypes.NullTime{
+			row.Expiration = datatypes.NullTime{
 				V:     time.Unix(int64(s.Expiration.Seconds), 0),
 				Valid: true,
 			}
 		}
-		share.ItemType = convertFromCS3ResourceType(s.SharedResourceType)
-		share.Id = id
-		share.ShareId = model.ShareID{ID: id}
-		if err := tx.Create(share).Error; err != nil {
+		row.ItemType = convertFromCS3ResourceType(s.SharedResourceType)
+		row.Id = id
+		row.ShareId = model.ShareID{ID: id}
+		result := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(row)
+		if err := result.Error; err != nil {
 			return errors.Wrap(err, "failed to create OCM share")
+		}
+		if result.RowsAffected == 0 {
+			return share.ErrShareAlreadyExisting
 		}
 		for _, m := range s.AccessMethods {
 			switch r := m.Term.(type) {
@@ -142,10 +174,26 @@ func (m *mgr) StoreShare(ctx context.Context, s *ocm.Share) (*ocm.Share, error) 
 		}
 		return nil
 	})
+	if err == nil {
+		return s, nil
+	}
+	if !errors.Is(err, share.ErrShareAlreadyExisting) {
+		return nil, err
+	}
+
+	stored, err := m.getByToken(ctx, s.Token)
+	if errors.Is(err, share.ErrShareNotFound) {
+		return nil, share.ErrShareAlreadyExisting
+	}
 	if err != nil {
 		return nil, err
 	}
-	return s, nil
+	if stored.Id.OpaqueId != s.Id.OpaqueId || stored.Token != s.Token ||
+		stored.Owner.OpaqueId != s.Owner.OpaqueId || stored.Creator.OpaqueId != s.Creator.OpaqueId ||
+		!utils.ResourceIDEqual(stored.ResourceId, s.ResourceId) || !utils.UserEqual(stored.Grantee.GetUserId(), s.Grantee.GetUserId()) {
+		return nil, share.ErrShareAlreadyExisting
+	}
+	return stored, nil
 }
 
 func storeWebDAVAccessMethod(tx *gorm.DB, shareID uint, o *ocm.AccessMethod_WebdavOptions) error {
@@ -200,25 +248,24 @@ func (m *mgr) GetShare(ctx context.Context, user *userpb.User, ref *ocm.ShareRef
 }
 
 func (m *mgr) DeleteShare(ctx context.Context, user *userpb.User, ref *ocm.ShareReference) (*ocm.Share, error) {
+	if user.GetId().GetType() == userpb.UserType_USER_TYPE_FEDERATED || (ref.GetId() == nil && ref.GetKey() == nil) {
+		return nil, share.ErrShareNotFound
+	}
 	s, err := m.GetShare(ctx, user, ref)
 	if err != nil {
 		return nil, err
 	}
-	switch {
-	case ref.GetId() != nil:
-		err = m.deleteByID(ctx, user, ref.GetId())
-	case ref.GetKey() != nil:
-		err = m.deleteByKey(ctx, user, ref.GetKey())
-	default:
-		err = errtypes.NotFound(ref.String())
-	}
-	if err != nil {
+	// A key can match grants from more than one initiator.
+	if err := m.deleteByID(ctx, user, s.Id); err != nil {
 		return nil, err
 	}
 	return s, nil
 }
 
 func (m *mgr) UpdateShare(ctx context.Context, user *userpb.User, ref *ocm.ShareReference, f ...*ocm.UpdateOCMShareRequest_UpdateField) (*share.ShareUpdate, error) {
+	if user.Id.Type == userpb.UserType_USER_TYPE_FEDERATED {
+		return nil, share.ErrShareNotFound
+	}
 	switch {
 	case ref.GetId() != nil:
 		return m.updateShareByID(ctx, user, ref.GetId(), f...)
@@ -230,16 +277,14 @@ func (m *mgr) UpdateShare(ctx context.Context, user *userpb.User, ref *ocm.Share
 }
 
 func (m *mgr) ListShares(ctx context.Context, user *userpb.User, filters []*ocm.ListOCMSharesRequest_Filter) ([]*ocm.Share, error) {
+	if user.Id.Type == userpb.UserType_USER_TYPE_FEDERATED {
+		return nil, nil
+	}
 	query := m.db.WithContext(ctx).Where("initiator = ? OR owner = ?", user.Id.OpaqueId, user.Id.OpaqueId)
 
-	if len(filters) > 0 {
-		filterQuery, filterParams, err := translateShareFilters(filters)
-		if err != nil {
-			return nil, err
-		}
-		if filterQuery != "" {
-			query = query.Where(filterQuery, filterParams...)
-		}
+	query, err := translateShareFilters(query, filters)
+	if err != nil {
+		return nil, err
 	}
 
 	var shareModels []model.OcmShare
@@ -276,17 +321,12 @@ func (m *mgr) ListShares(ctx context.Context, user *userpb.User, filters []*ocm.
 // protocol of the received share, or an empty string if the share has no
 // embedded protocol.
 func (m *mgr) GetEmbeddedPayload(ctx context.Context, user *userpb.User, share *ocm.ReceivedShare) (string, error) {
-	protocols, err := m.getProtocolsByIds(ctx, []any{share.Id.OpaqueId})
+	stored, err := m.getReceivedByID(ctx, user, share.Id)
 	if err != nil {
 		return "", err
 	}
 
-	pList, ok := protocols[share.Id.OpaqueId]
-	if !ok {
-		return "", errtypes.NotFound("share not found")
-	}
-
-	for _, protocol := range pList {
+	for _, protocol := range stored.Protocols {
 		if embedded, ok := protocol.Term.(*ocm.Protocol_EmbeddedOptions); ok {
 			return embedded.EmbeddedOptions.Payload, nil
 		}
@@ -295,15 +335,38 @@ func (m *mgr) GetEmbeddedPayload(ctx context.Context, user *userpb.User, share *
 }
 
 func (m *mgr) StoreReceivedShare(ctx context.Context, s *ocm.ReceivedShare) (*ocm.ReceivedShare, error) {
-	if err := m.db.Transaction(func(tx *gorm.DB) error {
-
+	owner, ownerHost, err := formatUserID(s.Owner)
+	if err != nil {
+		return nil, err
+	}
+	creator, creatorHost, err := formatUserID(s.Creator)
+	if err != nil {
+		return nil, err
+	}
+	s = proto.CloneOf(s)
+	s.Owner.Idp = ownerHost
+	s.Creator.Idp = creatorHost
+	itemType := convertFromCS3ResourceType(s.SharedResourceType)
+	// A remote ID can name several grants. Only a local ID identifies a retry.
+	if s.Id != nil {
+		stored, err := m.getReceivedByID(ctx, &userpb.User{Id: s.Grantee.GetUserId()}, s.Id)
+		if err != nil {
+			return nil, err
+		}
+		if stored.RemoteShareId != s.RemoteShareId || convertFromCS3ResourceType(stored.SharedResourceType) != itemType ||
+			!utils.UserEqual(stored.Owner, s.Owner) || !utils.UserEqual(stored.Creator, s.Creator) {
+			return nil, share.ErrShareAlreadyExisting
+		}
+		return stored, nil
+	}
+	if err := m.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		receivedShare := &model.OcmReceivedShare{
 			Name:          s.Name,
 			RemoteShareID: s.RemoteShareId,
-			ItemType:      convertFromCS3ResourceType(s.SharedResourceType),
+			ItemType:      itemType,
 			ShareWith:     s.Grantee.GetUserId().OpaqueId,
-			Owner:         formatUserID(s.Owner),
-			Initiator:     formatUserID(s.Creator),
+			Owner:         owner,
+			Initiator:     creator,
 			Ctime:         s.Ctime.Seconds,
 			Mtime:         s.Mtime.Seconds,
 			RecipientType: convertFromCS3OCMShareType(s.RecipientType),
@@ -422,16 +485,14 @@ func accessTypesToInt(at []ocm.AccessType) model.OcmAccessType {
 }
 
 func (m *mgr) ListReceivedShares(ctx context.Context, user *userpb.User, filters []*ocm.ListReceivedOCMSharesRequest_Filter) ([]*ocm.ReceivedShare, error) {
+	if user.Id.Type == userpb.UserType_USER_TYPE_FEDERATED {
+		return nil, nil
+	}
 	query := m.db.WithContext(ctx).Where("share_with = ?", user.Id.OpaqueId)
 
-	if len(filters) > 0 {
-		filterQuery, filterParams, err := translateReceivedShareFilters(filters)
-		if err != nil {
-			return nil, err
-		}
-		if filterQuery != "" {
-			query = query.Where(filterQuery, filterParams...)
-		}
+	query, err := translateReceivedShareFilters(query, filters)
+	if err != nil {
+		return nil, err
 	}
 
 	var receivedShareModels []model.OcmReceivedShare
@@ -534,12 +595,22 @@ func (m *mgr) getByID(ctx context.Context, user *userpb.User, id *ocm.ShareId) (
 		return nil, errtypes.BadRequest("invalid share ID")
 	}
 
-	shareWith := formatUserID(user.Id)
+	query := m.db.WithContext(ctx).Where("id = ?", shareID)
+	shareWith, host, err := formatUserID(user.Id)
+	switch {
+	case user.Id.Type == userpb.UserType_USER_TYPE_FEDERATED:
+		if err != nil {
+			return nil, share.ErrShareNotFound
+		}
+		query = query.Where("share_with = ?", shareWith)
+	case err == nil && host != "":
+		query = query.Where("initiator = ? OR owner = ? OR share_with = ?", user.Id.OpaqueId, user.Id.OpaqueId, shareWith)
+	default:
+		query = query.Where("initiator = ? OR owner = ?", user.Id.OpaqueId, user.Id.OpaqueId)
+	}
 
 	var shareModel model.OcmShare
-	if err := m.db.WithContext(ctx).
-		Where("id = ? AND (initiator = ? OR owner = ? OR share_with = ?)", shareID, user.Id.OpaqueId, user.Id.OpaqueId, shareWith).
-		First(&shareModel).Error; err != nil {
+	if err := query.First(&shareModel).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, share.ErrShareNotFound
 		}
@@ -560,10 +631,17 @@ func (m *mgr) getByID(ctx context.Context, user *userpb.User, id *ocm.ShareId) (
 }
 
 func (m *mgr) getByKey(ctx context.Context, user *userpb.User, key *ocm.ShareKey) (*ocm.Share, error) {
+	if user.Id.Type == userpb.UserType_USER_TYPE_FEDERATED {
+		return nil, share.ErrShareNotFound
+	}
+	shareWith, _, err := formatUserID(key.Grantee.GetUserId())
+	if err != nil {
+		return nil, err
+	}
 	var shareModel model.OcmShare
 	if err := m.db.WithContext(ctx).
 		Where("owner = ? AND instance = ? AND inode = ? AND share_with = ? AND (initiator = ? OR owner = ?)",
-			key.Owner.OpaqueId, key.ResourceId.StorageId, key.ResourceId.OpaqueId, formatUserID(key.Grantee.GetUserId()), user.Id.OpaqueId, user.Id.OpaqueId).
+			key.Owner.OpaqueId, key.ResourceId.StorageId, key.ResourceId.OpaqueId, shareWith, user.Id.OpaqueId, user.Id.OpaqueId).
 		First(&shareModel).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, share.ErrShareNotFound
@@ -630,22 +708,6 @@ func (m *mgr) deleteByID(ctx context.Context, user *userpb.User, id *ocm.ShareId
 
 	result := m.db.WithContext(ctx).
 		Where("id = ? AND (owner = ? OR initiator = ?)", shareID, user.Id.OpaqueId, user.Id.OpaqueId).
-		Delete(&model.OcmShare{})
-
-	if result.Error != nil {
-		return result.Error
-	}
-	if result.RowsAffected == 0 {
-		return share.ErrShareNotFound
-	}
-
-	return nil
-}
-
-func (m *mgr) deleteByKey(ctx context.Context, user *userpb.User, key *ocm.ShareKey) error {
-	result := m.db.WithContext(ctx).
-		Where("owner = ? AND instance = ? AND inode = ? AND share_with = ? AND (initiator = ? OR owner = ?)",
-			key.Owner.OpaqueId, key.ResourceId.StorageId, key.ResourceId.OpaqueId, formatUserID(key.Grantee.GetUserId()), user.Id.OpaqueId, user.Id.OpaqueId).
 		Delete(&model.OcmShare{})
 
 	if result.Error != nil {
@@ -850,97 +912,68 @@ func (m *mgr) updateShareByKey(ctx context.Context, user *userpb.User, key *ocm.
 	return m.updateShareByID(ctx, user, s.Id, f...)
 }
 
-func translateShareFilters(filters []*ocm.ListOCMSharesRequest_Filter) (string, []any, error) {
-	var (
-		filterQuery strings.Builder
-		params      []any
-	)
-
-	grouped := groupFiltersByType(filters)
-
-	var count int
-	for _, lst := range grouped {
-		for n, f := range lst {
-			switch filter := f.Term.(type) {
-			case *ocm.ListOCMSharesRequest_Filter_ResourceId:
-				filterQuery.WriteString("instance = ? AND inode = ?")
-				params = append(params, filter.ResourceId.StorageId, filter.ResourceId.OpaqueId)
-			case *ocm.ListOCMSharesRequest_Filter_Creator:
-				filterQuery.WriteString("initiator = ?")
-				params = append(params, filter.Creator.OpaqueId)
-			case *ocm.ListOCMSharesRequest_Filter_Owner:
-				filterQuery.WriteString("owner= ? ")
-				params = append(params, filter.Owner.OpaqueId)
-			default:
-				return "", nil, errtypes.BadRequest("unknown filter")
-			}
-
-			if n != len(lst)-1 {
-				filterQuery.WriteString(" OR ")
-			}
-		}
-		if count != len(grouped)-1 {
-			filterQuery.WriteString(" AND ")
-		}
-		count++
-	}
-
-	return filterQuery.String(), params, nil
-}
-
-func translateReceivedShareFilters(filters []*ocm.ListReceivedOCMSharesRequest_Filter) (string, []any, error) {
-	var (
-		filterQuery strings.Builder
-		params      []any
-	)
-
-	grouped := groupReceivedFiltersByType(filters)
-
-	var count int
-	for _, lst := range grouped {
-		for n, f := range lst {
-			switch filter := f.Term.(type) {
-			case *ocm.ListReceivedOCMSharesRequest_Filter_SharedResourceType:
-				filterQuery.WriteString("item_type = ?")
-				params = append(params, convertFromCS3ResourceType(filter.SharedResourceType))
-			case *ocm.ListReceivedOCMSharesRequest_Filter_Creator:
-				filterQuery.WriteString("initiator = ?")
-				params = append(params, filter.Creator.OpaqueId)
-			case *ocm.ListReceivedOCMSharesRequest_Filter_Owner:
-				filterQuery.WriteString("owner = ?")
-				params = append(params, filter.Owner.OpaqueId)
-			default:
-				return "", nil, errtypes.BadRequest("unknown filter")
-			}
-
-			if n != len(lst)-1 {
-				filterQuery.WriteString(" OR ")
-			}
-		}
-		if count != len(grouped)-1 {
-			filterQuery.WriteString(" AND ")
-		}
-		count++
-	}
-
-	return filterQuery.String(), params, nil
-}
-
-func groupFiltersByType(filters []*ocm.ListOCMSharesRequest_Filter) map[ocm.ListOCMSharesRequest_Filter_Type][]*ocm.ListOCMSharesRequest_Filter {
-	m := make(map[ocm.ListOCMSharesRequest_Filter_Type][]*ocm.ListOCMSharesRequest_Filter)
+func translateShareFilters(query *gorm.DB, filters []*ocm.ListOCMSharesRequest_Filter) (*gorm.DB, error) {
+	var creators, owners []string
+	var resources [][]string
 	for _, f := range filters {
-		m[f.Type] = append(m[f.Type], f)
+		switch filter := f.Term.(type) {
+		case *ocm.ListOCMSharesRequest_Filter_ResourceId:
+			resources = append(resources, []string{filter.ResourceId.StorageId, filter.ResourceId.OpaqueId})
+		case *ocm.ListOCMSharesRequest_Filter_Creator:
+			creators = append(creators, filter.Creator.OpaqueId)
+		case *ocm.ListOCMSharesRequest_Filter_Owner:
+			owners = append(owners, filter.Owner.OpaqueId)
+		default:
+			return nil, errtypes.BadRequest("unknown filter")
+		}
 	}
-	return m
+	if len(resources) > 0 {
+		query = query.Where("(instance, inode) IN ?", resources)
+	}
+	if len(creators) > 0 {
+		query = query.Where("initiator IN ?", creators)
+	}
+	if len(owners) > 0 {
+		query = query.Where("owner IN ?", owners)
+	}
+	return query, nil
 }
 
-func groupReceivedFiltersByType(filters []*ocm.ListReceivedOCMSharesRequest_Filter) map[ocm.ListReceivedOCMSharesRequest_Filter_Type][]*ocm.ListReceivedOCMSharesRequest_Filter {
-	m := make(map[ocm.ListReceivedOCMSharesRequest_Filter_Type][]*ocm.ListReceivedOCMSharesRequest_Filter)
+func translateReceivedShareFilters(query *gorm.DB, filters []*ocm.ListReceivedOCMSharesRequest_Filter) (*gorm.DB, error) {
+	var creators, owners []string
+	var items []model.ItemType
 	for _, f := range filters {
-		m[f.Type] = append(m[f.Type], f)
+		switch filter := f.Term.(type) {
+		case *ocm.ListReceivedOCMSharesRequest_Filter_SharedResourceType:
+			items = append(items, convertFromCS3ResourceType(filter.SharedResourceType))
+		case *ocm.ListReceivedOCMSharesRequest_Filter_Creator:
+			creator, _, err := formatUserID(filter.Creator)
+			if err != nil {
+				return nil, err
+			}
+			creators = append(creators, creator)
+		case *ocm.ListReceivedOCMSharesRequest_Filter_Owner:
+			owner, _, err := formatUserID(filter.Owner)
+			if err != nil {
+				return nil, err
+			}
+			owners = append(owners, owner)
+		default:
+			return nil, errtypes.BadRequest("unknown filter")
+		}
 	}
-	return m
+	if len(items) > 0 {
+		query = query.Where("item_type IN ?", items)
+	}
+	if len(creators) > 0 {
+		query = query.Where("initiator IN ?", creators)
+	}
+	if len(owners) > 0 {
+		query = query.Where("owner IN ?", owners)
+	}
+	return query, nil
 }
+
 func (m *mgr) getAccessMethodsByIds(ctx context.Context, ids []any) (map[string][]*ocm.AccessMethod, error) {
 	methods := make(map[string][]*ocm.AccessMethod)
 	if len(ids) == 0 {
@@ -986,9 +1019,11 @@ func (m *mgr) getProtocolsByIds(ctx context.Context, ids []any) (map[string][]*o
 }
 
 func (m *mgr) getReceivedByID(ctx context.Context, user *userpb.User, id *ocm.ShareId) (*ocm.ReceivedShare, error) {
-	shareID, err := strconv.Atoi(id.OpaqueId)
-
-	if err != nil {
+	if user.GetId() == nil || user.Id.Type == userpb.UserType_USER_TYPE_FEDERATED {
+		return nil, share.ErrShareNotFound
+	}
+	shareID, err := strconv.Atoi(id.GetOpaqueId())
+	if err != nil || shareID <= 0 {
 		return nil, errtypes.BadRequest("invalid share ID")
 	}
 
