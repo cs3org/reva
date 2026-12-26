@@ -198,6 +198,14 @@ func (c *OCMClient) httpget(ctx context.Context, url string, limit int64) ([]byt
 	return body, nil
 }
 
+// doNoRedirect sends a signed request. The signature covers its URL only, so
+// redirects are not followed. The copy keeps them enabled for discovery.
+func (c *OCMClient) doNoRedirect(req *http.Request) (*http.Response, error) {
+	noRedirect := *c.client
+	noRedirect.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return noRedirect.Do(req)
+}
+
 // NewShare sends a new OCM share to the remote system, signed with key.
 // https://cs3org.github.io/OCM-API/docs.html?branch=develop&repo=OCM-API&user=cs3org#/paths/~1shares/post
 func (c *OCMClient) NewShare(ctx context.Context, endpoint string, r *NewShareRequest, key *httpsig.Key) (*NewShareResponse, error) {
@@ -221,7 +229,7 @@ func (c *OCMClient) NewShare(ctx context.Context, endpoint string, r *NewShareRe
 		return nil, errors.Wrap(err, "error signing request")
 	}
 
-	resp, err := c.client.Do(req)
+	resp, err := c.doNoRedirect(req)
 	if err != nil {
 		return nil, errors.Wrap(err, "error sending request")
 	}
@@ -285,7 +293,7 @@ func (c *OCMClient) InviteAccepted(ctx context.Context, endpoint string, r *Invi
 		return nil, errors.Wrap(err, "error signing request")
 	}
 
-	resp, err := c.client.Do(req)
+	resp, err := c.doNoRedirect(req)
 	if err != nil {
 		return nil, errors.Wrap(err, "error sending request")
 	}
@@ -349,7 +357,7 @@ func (c *OCMClient) ExchangeToken(ctx context.Context, tokenEndpoint, code, clie
 		return "", 0, errors.Wrap(err, "error signing token exchange request")
 	}
 
-	resp, err := c.client.Do(req)
+	resp, err := c.doNoRedirect(req)
 	if err != nil {
 		return "", 0, tokenExchangeFailure(err, "token exchange request failed")
 	}

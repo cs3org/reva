@@ -59,12 +59,26 @@ func TestReceivedOwnerStatus(t *testing.T) {
 		{"download", "GET", http.StatusForbidden, func(d *driver) error { _, err := d.Download(ctx, ref("a.txt"), nil); return err }},
 		{"upload while the owner is down", "PUT", http.StatusServiceUnavailable, func(d *driver) error { return upload(d, "a.txt") }},
 		{"delete while the owner is down", "DELETE", http.StatusServiceUnavailable, remove},
+		{"redirected upload", "PUT", http.StatusFound, func(d *driver) error { return upload(d, "a.txt") }},
+		{"redirected touch", "PUT", http.StatusFound, func(d *driver) error { return d.TouchFile(ctx, ref("a.txt")) }},
+		{"redirected delete", "DELETE", http.StatusFound, remove},
+		{"redirected delete with the same method", "DELETE", http.StatusTemporaryRedirect, remove},
+		{"redirected mkdir", "MKCOL", http.StatusFound, func(d *driver) error { return d.CreateDir(ctx, ref("dir")) }},
+		{"redirected move", "MOVE", http.StatusFound, func(d *driver) error { return d.Move(ctx, ref("a.txt"), ref("b.txt")) }},
+		{"redirected stat", "PROPFIND", http.StatusFound, func(d *driver) error { _, err := d.GetMD(ctx, ref("a.txt"), nil); return err }},
+		{"redirected list", "PROPFIND", http.StatusFound, func(d *driver) error { _, err := d.ListFolder(ctx, ref("dir"), nil); return err }},
+		{"redirected download", "GET", http.StatusFound, func(d *driver) error { _, err := d.Download(ctx, ref("a.txt"), nil); return err }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			owner := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/elsewhere" {
+					t.Errorf("redirect followed with %s", r.Method)
+					return
+				}
 				if r.Method != tc.method {
 					t.Errorf("owner got %s, want %s", r.Method, tc.method)
 				}
+				w.Header().Set("Location", "/elsewhere") // only a redirect status uses it
 				w.WriteHeader(tc.status)
 			}))
 			defer owner.Close()

@@ -31,6 +31,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1389,6 +1390,48 @@ func TestOCMClientClosesResponseBodiesOnMappedErrors(t *testing.T) {
 			}
 			tracker.assertClosed(t)
 		})
+	}
+}
+
+func TestOCMClientFollowsOnlyGetRedirects(t *testing.T) {
+	const target = "/elsewhere"
+	key := newSigningKey(t)
+	for _, status := range []int{http.StatusMovedPermanently, http.StatusFound, http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
+		var followed atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != target {
+				http.Redirect(w, r, target, status)
+				return
+			}
+			followed.Add(1)
+			// Valid for every method, so a followed redirect looks like a success.
+			_, _ = w.Write([]byte(`{"federation":"test","access_token":"tok","expires_in":60}`))
+		}))
+		defer srv.Close()
+
+		// One client for all methods: a POST must not change how the later GETs behave.
+		c := NewClient(10*time.Second, true)
+		for _, tt := range []struct {
+			method string
+			follow bool
+		}{
+			{method: "newshare"},
+			{method: "invite"},
+			{method: "token"},
+			{method: "discover", follow: true},
+			{method: "directory", follow: true},
+		} {
+			t.Run(fmt.Sprintf("%s %d", tt.method, status), func(t *testing.T) {
+				followed.Store(0)
+				err := callOCMMethod(c, tt.method, srv.URL, key)
+				if (err == nil) != tt.follow {
+					t.Errorf("error = %v, want success %v", err, tt.follow)
+				}
+				if got := followed.Load() > 0; got != tt.follow {
+					t.Errorf("redirect followed = %v, want %v", got, tt.follow)
+				}
+			})
+		}
 	}
 }
 

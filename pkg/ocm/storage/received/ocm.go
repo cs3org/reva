@@ -168,6 +168,8 @@ func (d *driver) newWebDAVClient(endpoint string, headers map[string]string) *go
 		for key, value := range headers {
 			rq.Header.Set(key, value)
 		}
+		// A redirected write becomes a GET, and its 200 looks like a successful write.
+		rq.Header.Set(gowebdav.XInhibitRedirect, "1")
 	})
 	c.SetTransport(d.webdavTransport)
 	return c
