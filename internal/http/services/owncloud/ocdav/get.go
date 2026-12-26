@@ -125,6 +125,10 @@ func (s *svc) handleGet(ctx context.Context, w http.ResponseWriter, r *http.Requ
 	defer httpRes.Body.Close()
 
 	if httpRes.StatusCode != http.StatusOK && httpRes.StatusCode != http.StatusPartialContent {
+		contentRange := httpRes.Header.Get(HeaderContentRange)
+		if httpRes.StatusCode == http.StatusRequestedRangeNotSatisfiable && contentRange != "" {
+			w.Header().Set(HeaderContentRange, contentRange)
+		}
 		w.WriteHeader(httpRes.StatusCode)
 		return
 	}
