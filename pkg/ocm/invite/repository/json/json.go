@@ -40,6 +40,7 @@ import (
 	"github.com/cs3org/reva/v3/pkg/utils/cfg"
 	"github.com/cs3org/reva/v3/pkg/utils/list"
 	"github.com/pkg/errors"
+	"google.golang.org/protobuf/proto"
 )
 
 type inviteModel struct {
@@ -286,7 +287,9 @@ func (m *manager) AddRemoteUser(ctx context.Context, initiator *userpb.UserId, r
 
 	candidate := m.model.clone()
 	key := initiator.GetOpaqueId()
-	candidate.AcceptedUsers[key] = append(slices.Clone(m.model.AcceptedUsers[key]), remoteUser)
+	stored := proto.CloneOf(remoteUser)
+	stored.Id.Idp = strings.ToLower(stored.Id.Idp)
+	candidate.AcceptedUsers[key] = append(slices.Clone(m.model.AcceptedUsers[key]), stored)
 	return m.commitModel(candidate)
 }
 
@@ -317,8 +320,8 @@ func (m *manager) GetRemoteUser(ctx context.Context, initiator *userpb.UserId, r
 			acceptedUser.Id.GetOpaqueId(),
 			acceptedUser.Id.GetIdp(),
 		)
-		if (acceptedUser.Id.GetOpaqueId() == remoteUserID.OpaqueId) && (remoteUserID.Idp == "" || strings.EqualFold(acceptedUser.Id.GetIdp(), remoteUserID.Idp)) {
-			return acceptedUser, nil
+		if acceptedUser.Id.OpaqueId == remoteUserID.OpaqueId && strings.EqualFold(acceptedUser.Id.Idp, remoteUserID.Idp) {
+			return proto.CloneOf(acceptedUser), nil
 		}
 	}
 	return nil, errtypes.NotFound(remoteUserID.OpaqueId)
@@ -344,7 +347,7 @@ func (m *manager) FindRemoteUsers(ctx context.Context, initiator *userpb.UserId,
 			continue
 		}
 		if query == "" || userContains(acceptedUser, query) {
-			users = append(users, acceptedUser)
+			users = append(users, proto.CloneOf(acceptedUser))
 		}
 	}
 	return users, nil
@@ -385,7 +388,7 @@ func (m *manager) DeleteRemoteUser(ctx context.Context, initiator *userpb.UserId
 			}
 			continue
 		}
-		if (user.Id.GetOpaqueId() == remoteUser.OpaqueId) && (remoteUser.Idp == "" || strings.EqualFold(user.Id.GetIdp(), remoteUser.Idp)) {
+		if user.Id.OpaqueId == remoteUser.OpaqueId && strings.EqualFold(user.Id.Idp, remoteUser.Idp) {
 			candidate := m.model.clone()
 			candidate.AcceptedUsers[initiator.GetOpaqueId()] = list.Remove(slices.Clone(acceptedUsers), i)
 			if err := m.commitModel(candidate); err != nil {

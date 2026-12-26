@@ -20,6 +20,7 @@ package sql
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	stdlog "log"
 	"os"
@@ -93,6 +94,15 @@ type OcmRemoteUser struct {
 	Email        string `gorm:"size:255"`
 	DisplayName  string `gorm:"size:255"`
 }
+
+// Keep the indexed comparisons. HEX makes lookups compare bytes on databases
+// whose collation ignores case, accents or trailing spaces. It does not change
+// i_ocmremoteuser_unique: on MySQL, storing contacts that differ only in those
+// needs a binary NO PAD collation on the key columns.
+const (
+	byInitiator = "initiator = @initiator AND HEX(initiator) = HEX(@initiator)"
+	byRemoteID  = "opaque_user_id = @opaque AND idp = @idp AND HEX(opaque_user_id) = HEX(@opaque) AND HEX(idp) = HEX(@idp)"
+)
 
 // New creates a sql repository for ocm tokens and users.
 func New(ctx context.Context, m map[string]any) (invite.Repository, error) {
@@ -232,9 +242,9 @@ func (m *mgr) AddRemoteUser(ctx context.Context, initiator *userpb.UserId, remot
 	}
 
 	u := &OcmRemoteUser{
-		Initiator:    conversions.FormatUserID(initiator),
-		OpaqueUserID: conversions.FormatUserID(remoteUser.Id),
-		Idp:          remoteUser.Id.Idp,
+		Initiator:    initiator.OpaqueId,
+		OpaqueUserID: remoteUser.Id.OpaqueId,
+		Idp:          strings.ToLower(remoteUser.Id.Idp),
 		Email:        remoteUser.Mail,
 		DisplayName:  remoteUser.DisplayName,
 	}
@@ -242,9 +252,8 @@ func (m *mgr) AddRemoteUser(ctx context.Context, initiator *userpb.UserId, remot
 	return m.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var existing OcmRemoteUser
 		err := tx.Unscoped().
-			Where("initiator = ?", u.Initiator).
-			Where("opaque_user_id = ?", u.OpaqueUserID).
-			Where("LOWER(idp) = LOWER(?)", u.Idp).
+			Where(byInitiator, sql.Named("initiator", u.Initiator)).
+			Where(byRemoteID, sql.Named("opaque", u.OpaqueUserID), sql.Named("idp", u.Idp)).
 			First(&existing).Error
 
 		switch {
@@ -290,9 +299,8 @@ func (m *mgr) GetRemoteUser(ctx context.Context, initiator *userpb.UserId, remot
 
 	var u OcmRemoteUser
 	res := m.db.WithContext(ctx).
-		Where("initiator = ?", conversions.FormatUserID(initiator)).
-		Where("opaque_user_id = ?", conversions.FormatUserID(remoteUserID)).
-		Where("LOWER(idp) = LOWER(?)", remoteUserID.Idp).
+		Where(byInitiator, sql.Named("initiator", initiator.OpaqueId)).
+		Where(byRemoteID, sql.Named("opaque", remoteUserID.OpaqueId), sql.Named("idp", strings.ToLower(remoteUserID.Idp))).
 		First(&u)
 	if res.Error != nil {
 		if errors.Is(res.Error, gorm.ErrRecordNotFound) {
@@ -319,7 +327,7 @@ func (m *mgr) FindRemoteUsers(ctx context.Context, initiator *userpb.UserId, att
 	s := "%" + attr + "%"
 	var us []OcmRemoteUser
 	res := m.db.WithContext(ctx).
-		Where("initiator = ?", conversions.FormatUserID(initiator)).
+		Where(byInitiator, sql.Named("initiator", initiator.OpaqueId)).
 		Where("opaque_user_id LIKE ? OR idp LIKE ? OR email LIKE ? OR display_name LIKE ?", s, s, s, s).
 		Find(&us)
 	if res.Error != nil {
@@ -353,9 +361,8 @@ func (m *mgr) DeleteRemoteUser(ctx context.Context, initiator *userpb.UserId, re
 	}
 
 	res := m.db.WithContext(ctx).
-		Where("initiator = ?", conversions.FormatUserID(initiator)).
-		Where("opaque_user_id = ?", conversions.FormatUserID(remoteUser)).
-		Where("LOWER(idp) = LOWER(?)", remoteUser.Idp).
+		Where(byInitiator, sql.Named("initiator", initiator.OpaqueId)).
+		Where(byRemoteID, sql.Named("opaque", remoteUser.OpaqueId), sql.Named("idp", strings.ToLower(remoteUser.Idp))).
 		Delete(&OcmRemoteUser{})
 	return res.RowsAffected > 0, res.Error
 }

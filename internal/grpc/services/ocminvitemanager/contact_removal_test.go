@@ -80,7 +80,7 @@ func TestContactRemovalSendsOnlyAcknowledgedLocalChange(t *testing.T) {
 		{name: "removed", ctx: user, req: &invitepb.DeleteAcceptedUserRequest{RemoteUserId: &userpb.UserId{OpaqueId: "marie@peer.example", Idp: "Peer.example"}}, code: rpc.Code_CODE_OK, sent: []string{notification}},
 		{name: "not sent", ctx: user, req: &invitepb.DeleteAcceptedUserRequest{RemoteUserId: &userpb.UserId{OpaqueId: "marie@peer.example", Idp: "Peer.example"}}, fail: true, code: rpc.Code_CODE_OK, sent: []string{notification}},
 		{name: "no contact", ctx: user, req: &invitepb.DeleteAcceptedUserRequest{RemoteUserId: &userpb.UserId{OpaqueId: "pierre", Idp: "peer.example"}}, code: rpc.Code_CODE_OK, left: true},
-		{name: "no host", ctx: user, req: &invitepb.DeleteAcceptedUserRequest{RemoteUserId: &userpb.UserId{OpaqueId: "marie@peer.example"}}, code: rpc.Code_CODE_OK},
+		{name: "no host", ctx: user, req: &invitepb.DeleteAcceptedUserRequest{RemoteUserId: &userpb.UserId{OpaqueId: "marie@peer.example"}}, code: rpc.Code_CODE_OK, left: true},
 		{name: "notified", ctx: reva, req: &invitepb.DeleteAcceptedUserRequest{RemoteUserId: marie, LocalUserId: local, NotificationType: removed}, code: rpc.Code_CODE_OK},
 		{name: "notified without host", ctx: reva, req: &invitepb.DeleteAcceptedUserRequest{RemoteUserId: &userpb.UserId{OpaqueId: "marie@peer.example"}, LocalUserId: local, NotificationType: removed}, code: rpc.Code_CODE_INVALID_ARGUMENT, left: true},
 		{name: "notified for another host", ctx: reva, req: &invitepb.DeleteAcceptedUserRequest{RemoteUserId: marie, LocalUserId: &userpb.UserId{OpaqueId: einstein.OpaqueId, Idp: "other.example"}, NotificationType: removed}, code: rpc.Code_CODE_INVALID_ARGUMENT, left: true},

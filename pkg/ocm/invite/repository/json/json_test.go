@@ -287,43 +287,6 @@ func TestReloadPreservesRecords(t *testing.T) {
 	}
 }
 
-// TestWildcardIdpMatching keeps the empty-Idp wildcard semantics of the JSON
-// driver for Get and Delete.
-func TestWildcardIdpMatching(t *testing.T) {
-	repo := newJSONRepository(t)
-	ctx := context.Background()
-	initiator := newInitiatorID()
-	alice := newRemoteUser("alice", "one.example.com")
-
-	if err := repo.AddRemoteUser(ctx, initiator, alice); err != nil {
-		t.Fatal(err)
-	}
-
-	got, err := repo.GetRemoteUser(ctx, initiator, &userpb.UserId{OpaqueId: "alice", Idp: ""})
-	if err != nil {
-		t.Fatalf("wildcard lookup failed: %v", err)
-	}
-	if got.Id.GetOpaqueId() != "alice" {
-		t.Fatalf("unexpected user: %+v", got)
-	}
-
-	if _, err := repo.GetRemoteUser(ctx, initiator, &userpb.UserId{OpaqueId: "alice", Idp: "two.example.com"}); err == nil {
-		t.Fatal("expected errtypes.NotFound for a non-matching idp, got nil")
-	} else if _, ok := err.(errtypes.NotFound); !ok {
-		t.Fatalf("expected errtypes.NotFound for a non-matching idp, got %T %v", err, err)
-	}
-
-	// the wildcard idp also applies to deletes
-	if _, err := repo.DeleteRemoteUser(ctx, initiator, &userpb.UserId{OpaqueId: "alice", Idp: ""}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := repo.GetRemoteUser(ctx, initiator, &userpb.UserId{OpaqueId: "alice", Idp: "one.example.com"}); err == nil {
-		t.Fatal("expected the wildcard delete to remove the record, got nil")
-	} else if _, ok := err.(errtypes.NotFound); !ok {
-		t.Fatalf("expected the wildcard delete to remove the record, got %T %v", err, err)
-	}
-}
-
 // TestTokenWithoutExpirationListed keeps the driver's existing behavior for
 // the optional CS3 expiration field: a core-valid token without expiry is
 // storable, retrievable and listed as not expired.
