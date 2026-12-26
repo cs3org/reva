@@ -20,6 +20,7 @@ package appauth
 
 import (
 	"context"
+	"strings"
 
 	appauthpb "github.com/cs3org/go-cs3apis/cs3/auth/applications/v1beta1"
 	authpb "github.com/cs3org/go-cs3apis/cs3/auth/provider/v1beta1"
@@ -97,7 +98,15 @@ func (m *manager) Authenticate(ctx context.Context, username, password string) (
 		return nil, nil, errtypes.InternalError(appAuthResponse.Status.Message)
 	}
 
-	return userResponse.GetUser(), appAuthResponse.GetAppPassword().TokenScope, nil
+	// The caller of GenerateAppPassword chooses the scopes. These are the ones for users.
+	scopes := appAuthResponse.GetAppPassword().TokenScope
+	for name := range scopes {
+		if name != "user" && !strings.HasPrefix(name, "publicshare:") && !strings.HasPrefix(name, "resourceinfo:") {
+			return nil, nil, errtypes.InvalidCredentials("appauth: scope not supported for an app password")
+		}
+	}
+
+	return userResponse.GetUser(), scopes, nil
 }
 
 func (m *manager) Cacheable() bool {

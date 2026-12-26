@@ -27,6 +27,7 @@ import (
 	rpc "github.com/cs3org/go-cs3apis/cs3/rpc/v1beta1"
 	link "github.com/cs3org/go-cs3apis/cs3/sharing/link/v1beta1"
 	provider "github.com/cs3org/go-cs3apis/cs3/storage/provider/v1beta1"
+	typespb "github.com/cs3org/go-cs3apis/cs3/types/v1beta1"
 	"github.com/cs3org/reva/v3/pkg/appctx"
 	"github.com/cs3org/reva/v3/pkg/auth/scope"
 	revaservice "github.com/cs3org/reva/v3/pkg/service"
@@ -69,23 +70,34 @@ func TestGetPublicShare(t *testing.T) {
 	gw := &svc{c: &config{}}
 	user := appctx.ContextSetUser(context.Background(), &userpb.User{Id: &userpb.UserId{OpaqueId: "owner"}})
 
-	linkScope := func(token string) context.Context {
+	linkSession := appctx.ContextSetUser(context.Background(), &userpb.User{
+		Id:     &userpb.UserId{OpaqueId: "publiclink:1"},
+		Opaque: &typespb.Opaque{Map: map[string]*typespb.OpaqueEntry{"public-share-role": {Decoder: "plain", Value: []byte("viewer")}}},
+	})
+
+	linkScope := func(ctx context.Context, token string) context.Context {
 		scopes, err := scope.AddPublicShareScope(&link.PublicShare{
 			Id: &link.PublicShareId{OpaqueId: "1"}, Token: token, ResourceId: share.ResourceId,
 		}, authpb.Role_ROLE_VIEWER, nil)
 		require.NoError(t, err)
-		return appctx.ContextSetScopes(user, scopes)
+		return appctx.ContextSetScopes(ctx, scopes)
 	}
 
 	t.Run("a public link session gets its own link by token", func(t *testing.T) {
-		res, err := gw.GetPublicShare(linkScope(share.Token), byToken)
+		res, err := gw.GetPublicShare(linkScope(linkSession, share.Token), byToken)
 		require.NoError(t, err)
 		require.Equal(t, rpc.Code_CODE_OK, res.Status.Code)
 		assert.Equal(t, share.Token, res.Share.Token)
 	})
 
 	t.Run("a public link session of another link is denied", func(t *testing.T) {
-		res, err := gw.GetPublicShare(linkScope("other"), byToken)
+		res, err := gw.GetPublicShare(linkScope(linkSession, "other"), byToken)
+		require.NoError(t, err)
+		assert.Equal(t, rpc.Code_CODE_PERMISSION_DENIED, res.Status.Code)
+	})
+
+	t.Run("a user with a link scope is denied", func(t *testing.T) {
+		res, err := gw.GetPublicShare(linkScope(user, share.Token), byToken)
 		require.NoError(t, err)
 		assert.Equal(t, rpc.Code_CODE_PERMISSION_DENIED, res.Status.Code)
 	})
