@@ -791,7 +791,7 @@ func TestOpportunisticTokenExchange(t *testing.T) {
 		}
 	})
 
-	t.Run("legacy rejection after exchange is invalid credentials", func(t *testing.T) {
+	t.Run("legacy rejection after exchange is permission denied", func(t *testing.T) {
 		script := &scriptedSender{
 			rejectAccessToken: true,
 			rejectLegacy:      true,
@@ -805,10 +805,10 @@ func TestOpportunisticTokenExchange(t *testing.T) {
 		assertDenied := func(t *testing.T, err error) {
 			t.Helper()
 			if err == nil {
-				t.Fatal("expected InvalidCredentials, got success")
+				t.Fatal("expected PermissionDenied, got success")
 			}
-			if _, ok := err.(errtypes.IsInvalidCredentials); !ok {
-				t.Fatalf("error = %T %v, want InvalidCredentials", err, err)
+			if _, ok := err.(errtypes.PermissionDenied); !ok {
+				t.Fatalf("error = %T %v, want PermissionDenied", err, err)
 			}
 			if gowebdav.IsErrCode(err, http.StatusUnauthorized) {
 				t.Fatalf("raw WebDAV 401: %v", err)

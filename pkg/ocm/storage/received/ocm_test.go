@@ -944,7 +944,7 @@ func TestWithExchangeStatRetryRetriesAndReturnsFreshShare(t *testing.T) {
 	}
 }
 
-func TestWithExchangeRetrySecond401ReturnsInvalidCredentials(t *testing.T) {
+func TestWithExchangeRetrySecond401ReturnsPermissionDenied(t *testing.T) {
 	discoveryCalls := 0
 	tokenCalls := 0
 	var srv *httptest.Server
@@ -988,10 +988,10 @@ func TestWithExchangeRetrySecond401ReturnsInvalidCredentials(t *testing.T) {
 		return gowebdav.NewPathError("GET", "/docs", http.StatusUnauthorized)
 	})
 	if err == nil {
-		t.Fatal("expected invalid credentials error after second 401")
+		t.Fatal("expected permission denied error after second 401")
 	}
-	if _, ok := err.(errtypes.IsInvalidCredentials); !ok {
-		t.Fatalf("expected InvalidCredentials error, got %T: %v", err, err)
+	if _, ok := err.(errtypes.PermissionDenied); !ok {
+		t.Fatalf("expected PermissionDenied error, got %T: %v", err, err)
 	}
 	if fnCalls != 2 {
 		t.Fatalf("expected fn to be called twice, got %d", fnCalls)
@@ -1208,6 +1208,15 @@ func TestIsWebDAV401_True(t *testing.T) {
 	err := gowebdav.NewPathError("GET", "/test", http.StatusUnauthorized)
 	if !isWebDAV401(err) {
 		t.Error("expected isWebDAV401=true for 401 PathError")
+	}
+}
+
+func TestIsWebDAV401_Wrapped(t *testing.T) {
+	for status, want := range map[int]bool{http.StatusUnauthorized: true, http.StatusServiceUnavailable: false} {
+		inner := gowebdav.NewPathError("Authorize", "/test", status)
+		if got := isWebDAV401(gowebdav.NewPathErrorErr("ReadStream", "/test", inner)); got != want {
+			t.Errorf("isWebDAV401 for a wrapped %d = %v, want %v", status, got, want)
+		}
 	}
 }
 
