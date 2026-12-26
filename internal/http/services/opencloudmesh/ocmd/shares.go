@@ -384,6 +384,7 @@ func (h *sharesHandler) CreateShare(w http.ResponseWriter, r *http.Request) {
 	if h.exposeRecipientDisplayName {
 		response["recipientDisplayName"] = userRes.User.DisplayName
 	}
+	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusCreated)
 	_ = json.NewEncoder(w).Encode(response)
 }
