@@ -134,6 +134,14 @@ func GetOrHeadFile(w http.ResponseWriter, r *http.Request, fs storage.FS, spaceI
 	} else {
 		content, err = fs.Download(ctx, ref, ranges)
 		if err != nil {
+			// The file may have shrunk since the stat, so report the size from the error.
+			var unsatisfied interface{ UnsatisfiedRangeSize() int64 }
+			if len(ranges) > 0 && errors.As(err, &unsatisfied) && unsatisfied.UnsatisfiedRangeSize() >= 0 {
+				sublog.Error().Err(err).Any("ranges", ranges).Msg("range request not satisfiable")
+				w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", unsatisfied.UnsatisfiedRangeSize()))
+				w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+				return
+			}
 			var unsupported errtypes.IsNotSupported
 			if len(ranges) > 0 && errors.As(err, &unsupported) {
 				sublog.Error().Err(err).Any("ranges", ranges).Msg("content is not seekable")
