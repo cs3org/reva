@@ -139,6 +139,38 @@ func TestDownloadErrors(t *testing.T) {
 	}
 }
 
+type unsatisfiedRange int64
+
+func (e unsatisfiedRange) Error() string               { return fmt.Sprintf("no overlap with %d bytes", int64(e)) }
+func (e unsatisfiedRange) UnsatisfiedRangeSize() int64 { return int64(e) }
+
+func TestDownloadUnsatisfiedRange(t *testing.T) {
+	for _, tt := range []struct {
+		name, header string
+		err          error
+		status       int
+		contentRange string
+	}{
+		{"native", "bytes=5-6", unsatisfiedRange(3), 416, "bytes */3"},
+		{"wrapped", "bytes=5-6", fmt.Errorf("open: %w", unsatisfiedRange(3)), 416, "bytes */3"},
+		{"multiple ranges", "bytes=5-6,8-9", unsatisfiedRange(3), 416, "bytes */3"},
+		{"empty", "bytes=5-6", unsatisfiedRange(0), 416, "bytes */0"},
+		{"negative size", "bytes=5-6", unsatisfiedRange(-1), 500, ""},
+		{"no range", "", unsatisfiedRange(3), 500, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			fs := &downloadFS{data: "0123456789", err: tt.err}
+			r := httptest.NewRequest(http.MethodGet, "/doc", nil)
+			r.Header.Set("Range", tt.header)
+			w := httptest.NewRecorder()
+			GetOrHeadFile(w, r, fs, "")
+			require.Equal(t, tt.status, w.Code)
+			require.Equal(t, tt.contentRange, w.Result().Header.Get("Content-Range"))
+			require.Equal(t, 1, fs.opened)
+		})
+	}
+}
+
 func TestDownloadRanges(t *testing.T) {
 	const data = "0123456789"
 	for _, tt := range []struct {
