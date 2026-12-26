@@ -990,6 +990,9 @@ func TestCreateShareReadsOnlyTheNewForm(t *testing.T) {
 			if rr.Code == http.StatusCreated && (strings.Contains(logs.String(), secret) || !strings.Contains(logs.String(), secretLogPlaceholder)) {
 				t.Errorf("secret not masked in the log: %s", logs.String())
 			}
+			if got := rr.Result().Header.Get("Content-Type"); rr.Code == http.StatusCreated && got != "application/json" {
+				t.Errorf("CreateShare() Content-Type = %q, want application/json", got)
+			}
 		})
 	}
 }
