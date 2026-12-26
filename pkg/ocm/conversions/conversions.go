@@ -20,6 +20,7 @@ package conversions
 
 import (
 	"context"
+	"strings"
 
 	gateway "github.com/cs3org/go-cs3apis/cs3/gateway/v1beta1"
 	userpb "github.com/cs3org/go-cs3apis/cs3/identity/user/v1beta1"
@@ -83,9 +84,18 @@ func (c *Converter) OCMReceivedShareToDriveItem(ctx context.Context, receivedOCM
 		}
 	}
 
+	creator := receivedOCMShare.Creator
+	var creatorID string
+	// ScienceMesh embedded shares and untyped creators still use the display label.
+	if creator.GetType() == userpb.UserType_USER_TYPE_FEDERATED &&
+		receivedOCMShare.SharedResourceType != ocm.SharedResourceType_SHARE_RESOURCE_TYPE_EMBEDDED {
+		creatorID = creator.OpaqueId + "@" + strings.ToLower(creator.Idp)
+	} else {
+		creatorID = utils.PrintOCMUserId(creator)
+	}
 	lgOCMUser := &libregraph.Identity{
-		DisplayName:        c.getDisplayNameForOCMUser(ctx, receivedOCMShare.Creator),
-		Id:                 libregraph.PtrString(utils.PrintOCMUserId(receivedOCMShare.Creator)),
+		DisplayName:        c.getDisplayNameForOCMUser(ctx, creator),
+		Id:                 libregraph.PtrString(creatorID),
 		LibreGraphUserType: libregraph.PtrString("Federated"),
 	}
 
@@ -157,7 +167,7 @@ func (c *Converter) CS3GranteeToSharePointIdentitySet(ctx context.Context, grant
 	if u := grantee.GetUserId(); u != nil {
 		p.User = &libregraph.Identity{
 			DisplayName:        c.getDisplayNameForOCMUser(ctx, u),
-			Id:                 libregraph.PtrString(utils.PrintOCMUserId(u)),
+			Id:                 libregraph.PtrString(u.OpaqueId + "@" + strings.ToLower(u.Idp)),
 			LibreGraphUserType: libregraph.PtrString("Federated"),
 		}
 	}
