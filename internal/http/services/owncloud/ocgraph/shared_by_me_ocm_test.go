@@ -35,6 +35,28 @@ func (g *ocmListGateway) ListExistingOCMShares(
 	return g.res, g.err
 }
 
+func TestSharedByMeRefusesExternalUsers(t *testing.T) {
+	// This gateway has no list methods, so listing any shares panics.
+	stampGateway(&receivedSharesGateway{})
+	s := &svc{c: &config{OCMEnabled: true}}
+	for _, userType := range []userpb.UserType{
+		userpb.UserType_USER_TYPE_FEDERATED,
+		userpb.UserType_USER_TYPE_LIGHTWEIGHT,
+		userpb.UserType_USER_TYPE_GUEST,
+	} {
+		t.Run(userType.String(), func(t *testing.T) {
+			user := &userpb.User{Id: &userpb.UserId{OpaqueId: "external", Type: userType}}
+			req := httptest.NewRequest(http.MethodGet, "/me/drive/sharedByMe", nil)
+			req = req.WithContext(appctx.ContextSetUser(req.Context(), user))
+			rec := httptest.NewRecorder()
+			s.getSharedByMe(rec, req)
+			if rec.Code != http.StatusUnauthorized {
+				t.Errorf("status %d, want %d: %s", rec.Code, http.StatusUnauthorized, rec.Body)
+			}
+		})
+	}
+}
+
 func TestSharedByMeWhenListingOCMSharesFails(t *testing.T) {
 	info := receivedShareInfo().ResourceInfo
 	info.Id.OpaqueId = "200"
