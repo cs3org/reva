@@ -119,7 +119,7 @@ func (g *rightsGateway) GetInfoByDomain(context.Context, *ocmprovider.GetInfoByD
 }
 
 func (g *rightsGateway) GetAcceptedUser(context.Context, *invitepb.GetAcceptedUserRequest, ...grpc.CallOption) (*invitepb.GetAcceptedUserResponse, error) {
-	return &invitepb.GetAcceptedUserResponse{Status: &rpc.Status{Code: rpc.Code_CODE_OK}, RemoteUser: &userpb.User{Id: &userpb.UserId{OpaqueId: "marie"}}}, nil
+	return &invitepb.GetAcceptedUserResponse{Status: &rpc.Status{Code: rpc.Code_CODE_OK}, RemoteUser: &userpb.User{Id: &userpb.UserId{OpaqueId: "marie", Idp: "b.example"}}}, nil
 }
 
 func (g *rightsGateway) CreateShare(_ context.Context, req *collaboration.CreateShareRequest, _ ...grpc.CallOption) (*collaboration.CreateShareResponse, error) {

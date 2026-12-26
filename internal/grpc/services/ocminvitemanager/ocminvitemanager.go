@@ -30,6 +30,7 @@ import (
 	rpcv1beta1 "github.com/cs3org/go-cs3apis/cs3/rpc/v1beta1"
 	"github.com/pkg/errors"
 	"google.golang.org/grpc"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/cs3org/reva/v3/internal/http/services/opencloudmesh/ocmd"
 	"github.com/cs3org/reva/v3/pkg/appctx"
@@ -185,6 +186,9 @@ func (s *service) GenerateInviteToken(ctx context.Context, req *invitepb.Generat
 			Status: status.NewUnauthenticated(ctx, err, "user not found in context"),
 		}, nil
 	}
+	if err := ocmd.CanonicalizeRemoteUserID(&userpb.UserId{OpaqueId: user.Id.OpaqueId, Idp: s.conf.ProviderDomain}); err != nil {
+		return &invitepb.GenerateInviteTokenResponse{Status: status.NewInvalidArg(ctx, "invalid local OCM address")}, nil
+	}
 	token := CreateToken(s.conf.tokenExpiration, user.GetId(), req.Description)
 
 	if err := s.repo.AddToken(ctx, token); err != nil {
@@ -231,17 +235,29 @@ func (s *service) ListInviteTokens(ctx context.Context, req *invitepb.ListInvite
 }
 
 func (s *service) ForwardInvite(ctx context.Context, req *invitepb.ForwardInviteRequest) (*invitepb.ForwardInviteResponse, error) {
-	user := appctx.ContextMustGetUser(ctx)
+	user, err := contextUser(ctx)
+	if err != nil {
+		return &invitepb.ForwardInviteResponse{Status: status.NewUnauthenticated(ctx, err, "user not found in context")}, nil
+	}
+	origin := req.GetOriginSystemProvider()
+	host, err := providerdomain.CanonicalOCMHost(ocmd.TrimOCMScheme(origin.GetDomain()))
+	if err != nil || len(host)+2 > ocmd.MaxOCMAddressLength {
+		return &invitepb.ForwardInviteResponse{Status: status.NewInvalidArg(ctx, "invalid origin provider")}, nil
+	}
+	local := &userpb.UserId{OpaqueId: user.Id.OpaqueId, Idp: s.conf.ProviderDomain}
+	if err := ocmd.CanonicalizeRemoteUserID(local); err != nil {
+		return &invitepb.ForwardInviteResponse{Status: status.NewInvalidArg(ctx, "invalid local OCM address")}, nil
+	}
 
-	ocmEndpoint, err := GetOCMEndpoint(req.GetOriginSystemProvider())
+	ocmEndpoint, err := GetOCMEndpoint(origin)
 	if err != nil {
 		return nil, err
 	}
 
 	remoteUser, err := s.ocmClient.InviteAccepted(ctx, ocmEndpoint, &ocmd.InviteAcceptedRequest{
-		Token:             req.InviteToken.GetToken(),
-		RecipientProvider: s.conf.ProviderDomain,
-		UserID:            user.GetId().GetOpaqueId(),
+		Token:             req.GetInviteToken().GetToken(),
+		RecipientProvider: local.Idp,
+		UserID:            local.OpaqueId,
 		Email:             user.GetMail(),
 		Name:              user.GetDisplayName(),
 	}, s.signingKey)
@@ -270,14 +286,13 @@ func (s *service) ForwardInvite(ctx context.Context, req *invitepb.ForwardInvite
 	// and the remote one (the initiator), so at the end of the invitation workflow they
 	// know each other
 
-	// Normalize the remote user id against the origin provider domain: some
-	// peers return a fully-qualified userID ("id@host" or "id@https://host")
-	// which would otherwise be re-qualified into "id@host@host" downstream.
-	providerDomain := req.GetOriginSystemProvider().Domain
 	remoteUserID := &userpb.UserId{
 		Type:     userpb.UserType_USER_TYPE_FEDERATED,
-		Idp:      ocmd.TrimOCMScheme(providerDomain),
-		OpaqueId: ocmd.NormalizeRemoteUserID(remoteUser.UserID, providerDomain),
+		Idp:      host,
+		OpaqueId: remoteUser.UserID,
+	}
+	if err := ocmd.CanonicalizeRemoteUserID(remoteUserID); err != nil {
+		return &invitepb.ForwardInviteResponse{Status: status.NewInvalidArg(ctx, "invalid remote user")}, nil
 	}
 
 	if err := s.repo.AddRemoteUser(ctx, user.Id, &userpb.User{
@@ -295,15 +310,15 @@ func (s *service) ForwardInvite(ctx context.Context, req *invitepb.ForwardInvite
 
 	return &invitepb.ForwardInviteResponse{
 		Status:      status.NewOK(ctx),
-		UserId:      remoteUserID,
+		UserId:      proto.CloneOf(remoteUserID),
 		Email:       remoteUser.Email,
 		DisplayName: remoteUser.Name,
 	}, nil
 }
 
 func GetOCMEndpoint(originProvider *ocmprovider.ProviderInfo) (string, error) {
-	for _, s := range originProvider.Services {
-		if s.Endpoint.Type.Name == "OCM" {
+	for _, s := range originProvider.GetServices() {
+		if s.GetEndpoint().GetType().GetName() == "OCM" {
 			return s.Endpoint.Path, nil
 		}
 	}
@@ -323,7 +338,8 @@ func (s *service) AcceptInvite(ctx context.Context, req *invitepb.AcceptInviteRe
 			Status: status.NewInvalidArg(ctx, "missing invite token"),
 		}, nil
 	}
-	if err := invite.ValidateRemoteUser(req.GetRemoteUser()); err != nil {
+	remoteUser := proto.CloneOf(req.GetRemoteUser())
+	if err := ocmd.CanonicalizeRemoteUserID(remoteUser.GetId()); err != nil {
 		return &invitepb.AcceptInviteResponse{
 			Status: status.NewInvalidArg(ctx, "invalid remote user"),
 		}, nil
@@ -356,12 +372,8 @@ func (s *service) AcceptInvite(ctx context.Context, req *invitepb.AcceptInviteRe
 		}, nil
 	}
 
-	remoteUser := req.GetRemoteUser()
-	ocmd.CanonicalizeRemoteUserID(remoteUser.GetId())
-	if err := invite.ValidateUserID(remoteUser.GetId(), "remote user id"); err != nil {
-		return &invitepb.AcceptInviteResponse{
-			Status: status.NewInvalidArg(ctx, "invalid remote user"),
-		}, nil
+	if err := ocmd.CanonicalizeRemoteUserID(&userpb.UserId{OpaqueId: initiator.Id.OpaqueId, Idp: s.conf.ProviderDomain}); err != nil {
+		return &invitepb.AcceptInviteResponse{Status: status.NewInvalidArg(ctx, "invalid local OCM address")}, nil
 	}
 
 	if err := s.repo.AddRemoteUser(ctx, token.GetUserId(), remoteUser); err != nil {
@@ -404,6 +416,10 @@ func (s *service) getUserInfo(ctx context.Context, id *userpb.UserId) (*userpb.U
 		return nil, err
 	}
 
+	// Some directories also match usernames on an ID lookup.
+	if res.User.Id.OpaqueId != id.OpaqueId || (id.Idp != "" && res.User.Id.Idp != id.Idp) {
+		return nil, errtypes.NotFound("invite initiator")
+	}
 	return res.User, nil
 }
 
@@ -423,7 +439,8 @@ func (s *service) GetAcceptedUser(ctx context.Context, req *invitepb.GetAccepted
 			Status: status.NewInvalidArg(ctx, "missing request"),
 		}, nil
 	}
-	if err := invite.ValidateUserID(req.GetRemoteUserId(), "remote user id"); err != nil {
+	remote := proto.CloneOf(req.GetRemoteUserId())
+	if err := ocmd.CanonicalizeRemoteUserID(remote); err != nil {
 		return &invitepb.GetAcceptedUserResponse{
 			Status: status.NewInvalidArg(ctx, "invalid remote user id"),
 		}, nil
@@ -435,16 +452,16 @@ func (s *service) GetAcceptedUser(ctx context.Context, req *invitepb.GetAccepted
 		}, nil
 	}
 
-	remoteUser, err := s.repo.GetRemoteUser(ctx, user.GetId(), req.GetRemoteUserId())
+	remoteUser, err := s.repo.GetRemoteUser(ctx, user.GetId(), remote)
 	if err != nil {
 		log.Error().Err(err).Str("initiator", user.Id.OpaqueId).Any("remoteUser", req.GetRemoteUserId()).Msg("failed to look for OCM user")
 		return &invitepb.GetAcceptedUserResponse{
 			Status: status.NewStatusFromErrType(ctx, "error fetching remote user details", err),
 		}, nil
 	}
-	if err := invite.ValidateRemoteUser(remoteUser); err != nil {
+	if !utils.UserEqual(remoteUser.GetId(), remote) {
 		return &invitepb.GetAcceptedUserResponse{
-			Status: status.NewInternal(ctx, err, "error fetching remote user details"),
+			Status: status.NewInternal(ctx, errors.New("remote user identity mismatch"), "error fetching remote user details"),
 		}, nil
 	}
 
@@ -508,6 +525,9 @@ func (s *service) FindAcceptedUsers(ctx context.Context, req *invitepb.FindAccep
 				Status: status.NewInternal(ctx, err, "malformed remote user result"),
 			}, nil
 		}
+		if ocmd.FormatOCMUser(remoteUser.Id) == "" {
+			return &invitepb.FindAcceptedUsersResponse{Status: status.NewInternal(ctx, errors.New("invalid OCM address"), "malformed remote user result")}, nil
+		}
 	}
 
 	return &invitepb.FindAcceptedUsersResponse{
@@ -531,30 +551,31 @@ func (s *service) DeleteAcceptedUser(ctx context.Context, req *invitepb.DeleteAc
 			Status: status.NewUnauthenticated(ctx, err, "user not found in context"),
 		}, nil
 	}
-	remote := req.GetRemoteUserId()
-	if err := invite.ValidateUserID(remote, "remote user id"); err != nil {
+	remote := proto.CloneOf(req.GetRemoteUserId())
+	if err := ocmd.CanonicalizeRemoteUserID(remote); err != nil {
 		return &invitepb.DeleteAcceptedUserResponse{
 			Status: status.NewInvalidArg(ctx, "invalid remote user id"),
 		}, nil
 	}
-	changed, err := s.repo.DeleteRemoteUser(ctx, user.GetId(), remote)
+	local := proto.CloneOf(user.Id)
+	n, err := ocmd.BuildContactRemoved(local.OpaqueId, remote, s.conf.ProviderDomain)
+	if err != nil {
+		return &invitepb.DeleteAcceptedUserResponse{Status: status.NewInvalidArg(ctx, "invalid contact")}, nil
+	}
+	changed, err := s.repo.DeleteRemoteUser(ctx, local, remote)
 	if err != nil {
 		return &invitepb.DeleteAcceptedUserResponse{
 			Status: status.NewStatusFromErrType(ctx, "error deleting remote users", err),
 		}, nil
 	}
 	if changed {
-		// The contact is gone here, whether or not the other server is told.
-		n, err := ocmd.BuildContactRemoved(user.GetId().OpaqueId, remote, s.conf.ProviderDomain)
-		if err == nil {
-			// The user can accept the contact again while the peer is discovered.
-			n.StillCurrent = func(ctx context.Context) bool {
-				_, err := s.repo.GetRemoteUser(ctx, user.GetId(), remote)
-				return err != nil
-			}
-			err = s.notifier.NewNotification(ctx, remote.Idp, n)
+		// The user can accept the contact again while the peer is discovered.
+		n.StillCurrent = func(ctx context.Context) bool {
+			_, err := s.repo.GetRemoteUser(ctx, local, remote)
+			var missing errtypes.NotFound
+			return errors.As(err, &missing)
 		}
-		if err != nil {
+		if err := s.notifier.NewNotification(ctx, remote.Idp, n); err != nil {
 			appctx.GetLogger(ctx).Warn().Err(err).Msg("contact removal notification not sent")
 		}
 	}
@@ -575,9 +596,10 @@ func (s *service) deleteNotifiedContact(ctx context.Context, req *invitepb.Delet
 	}
 	// The host is ours, contacts are stored by the ID alone.
 	host, err := providerdomain.CanonicalOCMHost(s.conf.ProviderDomain)
-	if err != nil || req.GetLocalUserId().GetIdp() != host || req.GetRemoteUserId().GetIdp() == "" {
+	local, remote := proto.CloneOf(req.GetLocalUserId()), proto.CloneOf(req.GetRemoteUserId())
+	if err != nil || ocmd.CanonicalizeRemoteUserID(local) != nil || local.Idp != host || ocmd.CanonicalizeRemoteUserID(remote) != nil {
 		return status.NewInvalidArg(ctx, "invalid contact")
 	}
-	_, err = s.repo.DeleteRemoteUser(ctx, req.LocalUserId, req.RemoteUserId)
+	_, err = s.repo.DeleteRemoteUser(ctx, local, remote)
 	return status.NewStatusFromErrType(ctx, "error deleting remote users", err)
 }

@@ -46,20 +46,26 @@ import (
 func (h *Handler) createFederatedCloudShare(w http.ResponseWriter, r *http.Request, resource *provider.ResourceInfo, role *permissions.Role, roleVal []byte) {
 	ctx := r.Context()
 
-	c, err := service.Gateway(ctx)
-	if err != nil {
-		response.WriteOCSError(w, r, response.MetaServerError.StatusCode, "error getting grpc gateway client", err)
-		return
-	}
-
 	shareWithUser, shareWithProvider := r.FormValue("shareWithUser"), r.FormValue("shareWithProvider")
 	if shareWithUser == "" || shareWithProvider == "" {
 		response.WriteOCSError(w, r, response.MetaBadRequest.StatusCode, "missing shareWith parameters", nil)
 		return
 	}
 
+	remote := &userpb.UserId{OpaqueId: shareWithUser, Idp: shareWithProvider, Type: userpb.UserType_USER_TYPE_FEDERATED}
+	if err := ocmd.CanonicalizeRemoteUserID(remote); err != nil {
+		response.WriteOCSError(w, r, response.MetaBadRequest.StatusCode, "invalid remote user", err)
+		return
+	}
+
+	c, err := service.Gateway(ctx)
+	if err != nil {
+		response.WriteOCSError(w, r, response.MetaServerError.StatusCode, "error getting grpc gateway client", err)
+		return
+	}
+
 	providerInfoResp, err := c.GetInfoByDomain(ctx, &providerpb.GetInfoByDomainRequest{
-		Domain: shareWithProvider,
+		Domain: remote.Idp,
 	})
 	if err != nil {
 		response.WriteOCSError(w, r, response.MetaServerError.StatusCode, "error sending a grpc get invite by domain info request", err)
@@ -89,14 +95,14 @@ func (h *Handler) createFederatedCloudShare(w http.ResponseWriter, r *http.Reque
 	}
 
 	remoteUserRes, err := c.GetAcceptedUser(ctx, &invitepb.GetAcceptedUserRequest{
-		RemoteUserId: &userpb.UserId{OpaqueId: shareWithUser, Idp: shareWithProvider, Type: userpb.UserType_USER_TYPE_FEDERATED},
+		RemoteUserId: remote,
 		Opaque:       o,
 	})
 	if err != nil {
 		response.WriteOCSError(w, r, response.MetaServerError.StatusCode, "error searching recipient", err)
 		return
 	}
-	if remoteUserRes.Status.Code != rpc.Code_CODE_OK {
+	if remoteUserRes.GetStatus().GetCode() != rpc.Code_CODE_OK || !utils.UserEqual(remote, remoteUserRes.GetRemoteUser().GetId()) {
 		response.WriteOCSError(w, r, response.MetaNotFound.StatusCode, "user not found", err)
 		return
 	}

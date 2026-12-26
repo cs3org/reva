@@ -20,7 +20,10 @@ package ocminvitemanager
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -29,8 +32,11 @@ import (
 	gateway "github.com/cs3org/go-cs3apis/cs3/gateway/v1beta1"
 	userpb "github.com/cs3org/go-cs3apis/cs3/identity/user/v1beta1"
 	invitepb "github.com/cs3org/go-cs3apis/cs3/ocm/invite/v1beta1"
+	ocmprovider "github.com/cs3org/go-cs3apis/cs3/ocm/provider/v1beta1"
 	rpcv1beta1 "github.com/cs3org/go-cs3apis/cs3/rpc/v1beta1"
 	typespb "github.com/cs3org/go-cs3apis/cs3/types/v1beta1"
+	"github.com/cs3org/reva/v3/internal/http/services/opencloudmesh/ocmd"
+	"github.com/cs3org/reva/v3/pkg/ocm/httpsig"
 	"github.com/cs3org/reva/v3/pkg/ocm/invite"
 	revaservice "github.com/cs3org/reva/v3/pkg/service"
 	"google.golang.org/grpc"
@@ -244,27 +250,71 @@ func TestAcceptInviteStoredTokenValidation(t *testing.T) {
 	}
 }
 
-func TestAcceptInvitePostCanonicalizationInvalidID(t *testing.T) {
-	repo := &fakeRepo{getTokenStubbed: true, getTokenStub: validStoredToken()}
-	gw := stampUserGateway(okGetUserResponse(), nil)
-	req := acceptInviteReq()
-	req.RemoteUser.Id.OpaqueId = " @remote.example.org"
-	req.RemoteUser.Id.Idp = "https://remote.example.org"
+func TestForwardInviteRejectsUnusableAddressesBeforeSending(t *testing.T) {
+	svc := newTestService(&fakeRepo{})
+	for _, tc := range []struct{ local, origin string }{
+		{"Marie", ""},
+		{"Marie", strings.Repeat("a", 254)},
+		{strings.Repeat("界", 240), "peer.example"},
+	} {
+		ctx := ctxWithUser(&userpb.User{Id: &userpb.UserId{OpaqueId: tc.local}})
+		res, err := svc.ForwardInvite(ctx, &invitepb.ForwardInviteRequest{
+			InviteToken:          &invitepb.InviteToken{Token: "invite-secret"},
+			OriginSystemProvider: &ocmprovider.ProviderInfo{Domain: tc.origin},
+		})
+		assertInvalidArgument(t, mustStatus(t, err, res.GetStatus()))
+	}
+}
 
-	resp, err := newTestService(repo).AcceptInvite(context.Background(), req)
-	status := mustStatus(t, err, resp.GetStatus())
-	assertInvalidArgument(t, status)
-	if !strings.Contains(status.Message, "invalid remote user") {
-		t.Fatalf("expected invalid remote user diagnostic, got %q", status.Message)
+func TestForwardInvitePreservesBothIDs(t *testing.T) {
+	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var invite ocmd.InviteAcceptedRequest
+		if err := json.NewDecoder(r.Body).Decode(&invite); err != nil || invite.UserID != "Marie@local.example.com" || invite.RecipientProvider != "local.example.com" {
+			t.Errorf("unexpected invitation for %q at %q: %v", invite.UserID, invite.RecipientProvider, err)
+		}
+		_ = json.NewEncoder(w).Encode(ocmd.RemoteUser{UserID: "Bob@https://peer.example:443"})
+	}))
+	defer peer.Close()
+	repo := &fakeRepo{}
+	svc := newTestService(repo)
+	svc.conf.ProviderDomain = "Local.example.com"
+	svc.ocmClient = ocmd.NewClient(2*time.Second, false)
+	key, err := httpsig.LoadKey(testSigningKeyFile(t))
+	if err != nil {
+		t.Fatal(err)
 	}
-	if repo.getTokenCalls != 1 {
-		t.Fatalf("expected one GetToken call, got %d", repo.getTokenCalls)
+	svc.signingKey = key
+	ctx := ctxWithUser(&userpb.User{Id: &userpb.UserId{OpaqueId: "Marie@local.example.com"}})
+	res, err := svc.ForwardInvite(ctx, &invitepb.ForwardInviteRequest{
+		InviteToken: &invitepb.InviteToken{Token: "invite-secret"},
+		OriginSystemProvider: &ocmprovider.ProviderInfo{Domain: "Peer.example:443", Services: []*ocmprovider.Service{
+			{Endpoint: &ocmprovider.ServiceEndpoint{Type: &ocmprovider.ServiceType{Name: "OCM"}, Path: peer.URL}},
+		}},
+	})
+	if mustStatus(t, err, res.GetStatus()).Code != rpcv1beta1.Code_CODE_OK {
+		t.Fatal(res.GetStatus())
 	}
-	if gw.calls() != 1 {
-		t.Fatalf("expected one GetUser call, got %d", gw.calls())
+	for _, id := range []*userpb.UserId{res.UserId, repo.lastAddRemoteUser.GetId()} {
+		if id.GetOpaqueId() != "Bob@https://peer.example:443" || id.GetIdp() != "peer.example:443" {
+			t.Fatalf("got %v", id)
+		}
 	}
-	if repo.addRemoteUserCalls != 0 {
-		t.Fatalf("expected no AddRemoteUser call, got %d", repo.addRemoteUserCalls)
+}
+
+func TestAcceptInviteInvalidAddress(t *testing.T) {
+	for _, id := range []*userpb.UserId{
+		{OpaqueId: "marie@remote.example.org"},
+		{OpaqueId: "marie", Idp: "remote.example.org/path"},
+		{OpaqueId: strings.Repeat("界", 247), Idp: "peer:443"},
+	} {
+		repo := &fakeRepo{}
+		req := acceptInviteReq()
+		req.RemoteUser.Id = id
+		resp, err := newTestService(repo).AcceptInvite(t.Context(), req)
+		assertInvalidArgument(t, mustStatus(t, err, resp.GetStatus()))
+		if repo.totalCalls() != 0 {
+			t.Fatal("invalid address reached storage")
+		}
 	}
 }
 
@@ -273,7 +323,9 @@ func TestAcceptInviteValidToken(t *testing.T) {
 	stampUserGateway(okGetUserResponse(), nil)
 	svc := newTestService(repo)
 
-	resp, err := svc.AcceptInvite(context.Background(), acceptInviteReq())
+	req := acceptInviteReq()
+	resp, err := svc.AcceptInvite(context.Background(), req)
+	req.RemoteUser.Id.OpaqueId = "changed after acceptance"
 	status := mustStatus(t, err, resp.GetStatus())
 	if status.Code != rpcv1beta1.Code_CODE_OK {
 		t.Fatalf("expected CODE_OK, got %v: %q", status.Code, status.Message)
@@ -290,7 +342,7 @@ func TestAcceptInviteValidToken(t *testing.T) {
 		t.Fatalf("expected the token initiator, got %v", got)
 	}
 	// the remote identity must be canonicalized against the remote Idp
-	if got := repo.lastAddRemoteUser.GetId(); got.GetOpaqueId() != "marie" || got.GetIdp() != "remote.example.org" {
+	if got := repo.lastAddRemoteUser.GetId(); got.GetOpaqueId() != "marie@remote.example.org" || got.GetIdp() != "remote.example.org" {
 		t.Fatalf("expected the canonicalized remote identity, got %v", got)
 	}
 
@@ -333,6 +385,7 @@ func TestAcceptInviteGetUserInfoFailures(t *testing.T) {
 		{"nil response", nil, nil, rpcv1beta1.Code_CODE_INTERNAL},
 		{"nil status", &userpb.GetUserResponse{}, nil, rpcv1beta1.Code_CODE_INTERNAL},
 		{"non ok status", &userpb.GetUserResponse{Status: &rpcv1beta1.Status{Code: rpcv1beta1.Code_CODE_NOT_FOUND, Message: "user missing"}}, nil, rpcv1beta1.Code_CODE_NOT_FOUND},
+		{"username match only", &userpb.GetUserResponse{Status: &rpcv1beta1.Status{Code: rpcv1beta1.Code_CODE_OK}, User: &userpb.User{Id: &userpb.UserId{OpaqueId: "other"}, Username: initiatorTokenID.OpaqueId}}, nil, rpcv1beta1.Code_CODE_NOT_FOUND},
 		{"nil user payload", &userpb.GetUserResponse{Status: &rpcv1beta1.Status{Code: rpcv1beta1.Code_CODE_OK}}, nil, rpcv1beta1.Code_CODE_INVALID_ARGUMENT},
 		{"user payload without id", &userpb.GetUserResponse{Status: &rpcv1beta1.Status{Code: rpcv1beta1.Code_CODE_OK}, User: &userpb.User{}}, nil, rpcv1beta1.Code_CODE_INVALID_ARGUMENT},
 		{"user payload with blank id", &userpb.GetUserResponse{Status: &rpcv1beta1.Status{Code: rpcv1beta1.Code_CODE_OK}, User: &userpb.User{Id: &userpb.UserId{OpaqueId: "  "}}}, nil, rpcv1beta1.Code_CODE_INVALID_ARGUMENT},

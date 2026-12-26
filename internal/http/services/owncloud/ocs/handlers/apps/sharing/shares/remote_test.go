@@ -48,8 +48,8 @@ func (g *ocmGateway) GetInfoByDomain(context.Context, *ocmprovider.GetInfoByDoma
 	return &ocmprovider.GetInfoByDomainResponse{Status: &rpc.Status{Code: rpc.Code_CODE_OK}}, nil
 }
 
-func (g *ocmGateway) GetAcceptedUser(context.Context, *invitepb.GetAcceptedUserRequest, ...grpc.CallOption) (*invitepb.GetAcceptedUserResponse, error) {
-	return &invitepb.GetAcceptedUserResponse{Status: &rpc.Status{Code: rpc.Code_CODE_OK}, RemoteUser: &userpb.User{Id: &userpb.UserId{OpaqueId: "einstein"}}}, nil
+func (g *ocmGateway) GetAcceptedUser(_ context.Context, req *invitepb.GetAcceptedUserRequest, _ ...grpc.CallOption) (*invitepb.GetAcceptedUserResponse, error) {
+	return &invitepb.GetAcceptedUserResponse{Status: &rpc.Status{Code: rpc.Code_CODE_OK}, RemoteUser: &userpb.User{Id: req.RemoteUserId}}, nil
 }
 
 func (g *ocmGateway) CreateOCMShare(_ context.Context, req *ocm.CreateOCMShareRequest, _ ...grpc.CallOption) (*ocm.CreateOCMShareResponse, error) {
@@ -93,9 +93,12 @@ func TestCreateFederatedShareExpiration(t *testing.T) {
 		{"tomorrow", false, 0},
 	} {
 		gw.created = nil
-		r := httptest.NewRequest(http.MethodPost, "/shares?shareWithUser=einstein&shareWithProvider=remote.example&expireDate="+tc.date, nil)
+		r := httptest.NewRequest(http.MethodPost, "/shares?shareWithUser=Einstein@remote.example&shareWithProvider=Remote.example&expireDate="+tc.date, nil)
 		r = r.WithContext(appctx.ContextSetUser(r.Context(), &userpb.User{Id: &userpb.UserId{OpaqueId: "marie"}}))
 		(&Handler{}).createFederatedCloudShare(httptest.NewRecorder(), r, &provider.ResourceInfo{}, permissions.NewViewerRole(), nil)
+		if id := gw.created.GetGrantee().GetUserId(); tc.created && (id.GetOpaqueId() != "Einstein@remote.example" || id.GetIdp() != "remote.example") {
+			t.Errorf("unexpected grantee %v", id)
+		}
 		if (gw.created != nil) != tc.created || gw.created.GetExpiration().GetSeconds() != tc.want {
 			t.Errorf("date %q: request is %v", tc.date, gw.created)
 		}

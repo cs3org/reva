@@ -112,21 +112,19 @@ func (h *Handler) FindSharees(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) userAsMatch(u *userpb.User) *conversions.MatchData {
-	shareWith := u.Username
-	if shareWith == "" {
-		shareWith = u.Id.OpaqueId
-	}
-
 	shareType := conversions.ShareTypeUser
+	shareWith := u.Id.OpaqueId
 	if u.Id.Type == userpb.UserType_USER_TYPE_FEDERATED {
 		shareType = conversions.ShareTypeFederatedCloudShare
+	} else if u.Username != "" {
+		// Local shares use the username for compatibility with oc10.
+		shareWith = u.Username
 	}
 
 	return &conversions.MatchData{
 		Label: u.DisplayName,
 		Value: &conversions.MatchValueData{
-			ShareType: int(shareType),
-			// api compatibility with oc10: always use the username
+			ShareType:               int(shareType),
 			ShareWith:               shareWith,
 			ShareWithProvider:       u.Id.Idp,
 			ShareWithAdditionalInfo: h.getAdditionalInfoAttribute(u),

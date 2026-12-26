@@ -19,15 +19,75 @@
 package ocmshareprovider
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
 
+	userpb "github.com/cs3org/go-cs3apis/cs3/identity/user/v1beta1"
+	ocmprovider "github.com/cs3org/go-cs3apis/cs3/ocm/provider/v1beta1"
+	rpc "github.com/cs3org/go-cs3apis/cs3/rpc/v1beta1"
 	ocm "github.com/cs3org/go-cs3apis/cs3/sharing/ocm/v1beta1"
+	providerpb "github.com/cs3org/go-cs3apis/cs3/storage/provider/v1beta1"
 	"github.com/cs3org/reva/v3/internal/http/services/opencloudmesh/ocmd"
+	"github.com/cs3org/reva/v3/pkg/appctx"
 	"github.com/cs3org/reva/v3/pkg/ocm/share"
 )
+
+func TestCreateOCMShareInvalidRecipient(t *testing.T) {
+	stampGateway(&statGateway{info: &providerpb.ResourceInfo{}})
+	ctx := appctx.ContextSetUser(t.Context(), einstein)
+	repo := &capturingRepo{}
+	svc := &service{conf: &config{ProviderDomain: "sender.example"}, repo: repo}
+	for _, id := range []*userpb.UserId{
+		{OpaqueId: "marie@peer:443"},
+		{OpaqueId: "marie", Idp: "peer"},
+		{OpaqueId: strings.Repeat("界", 247), Idp: "peer:443"},
+	} {
+		resp, err := svc.CreateOCMShare(ctx, &ocm.CreateOCMShareRequest{
+			Grantee:               &providerpb.Grantee{Type: providerpb.GranteeType_GRANTEE_TYPE_USER, Id: &providerpb.Grantee_UserId{UserId: id}},
+			RecipientMeshProvider: &ocmprovider.ProviderInfo{Domain: "peer:443"},
+		})
+		if err != nil || resp.GetStatus().GetCode() != rpc.Code_CODE_INVALID_ARGUMENT || repo.idN != 0 {
+			t.Fatalf("recipient %v: got %v, %v, allocated %d IDs", id, resp, err, repo.idN)
+		}
+	}
+}
+
+func TestReceivedShareFiltersRequireProvider(t *testing.T) {
+	ctx := appctx.ContextSetUser(t.Context(), einstein)
+	id := &userpb.UserId{OpaqueId: "marie@peer.example"}
+	for _, filter := range []*ocm.ListReceivedOCMSharesRequest_Filter{
+		{Term: &ocm.ListReceivedOCMSharesRequest_Filter_Creator{Creator: id}},
+		{Term: &ocm.ListReceivedOCMSharesRequest_Filter_Owner{Owner: id}},
+	} {
+		res, err := (&service{}).ListReceivedOCMShares(ctx, &ocm.ListReceivedOCMSharesRequest{Filters: []*ocm.ListReceivedOCMSharesRequest_Filter{filter}})
+		if err != nil || res.GetStatus().GetCode() != rpc.Code_CODE_INVALID_ARGUMENT {
+			t.Fatalf("unqualified filter: %v, %v", res.GetStatus(), err)
+		}
+	}
+}
+
+func TestShareKeyRequiresExactRecipient(t *testing.T) {
+	forEachRepo(t, func(t *testing.T, s *service, _ *recordingNotifier, ctx context.Context) {
+		stored := storeOutgoing(t, s, ctx)
+		id := &userpb.UserId{OpaqueId: marie.OpaqueId, Idp: "Peer.example", Type: marie.Type}
+		ref := &ocm.ShareReference{Spec: &ocm.ShareReference_Key{Key: &ocm.ShareKey{
+			Owner: stored.Owner, ResourceId: stored.ResourceId,
+			Grantee: &providerpb.Grantee{Type: providerpb.GranteeType_GRANTEE_TYPE_USER, Id: &providerpb.Grantee_UserId{UserId: id}},
+		}}}
+		res, err := s.GetOCMShare(ctx, &ocm.GetOCMShareRequest{Ref: ref})
+		if err != nil || res.GetShare().GetId().GetOpaqueId() != stored.Id.OpaqueId {
+			t.Fatalf("lookup: %v, %v", res.GetStatus(), err)
+		}
+		id.Idp = ""
+		deleted, err := s.RemoveOCMShare(ctx, &ocm.RemoveOCMShareRequest{Ref: ref})
+		if err != nil || deleted.GetStatus().GetCode() != rpc.Code_CODE_INVALID_ARGUMENT {
+			t.Fatalf("unqualified removal: %v, %v", deleted, err)
+		}
+	})
+}
 
 func TestCreateOCMShareWireAndStoreMatch(t *testing.T) {
 	wire, stored, _, _ := shareFixture{
@@ -38,6 +98,11 @@ func TestCreateOCMShareWireAndStoreMatch(t *testing.T) {
 		},
 		disco: capableDiscovery(),
 	}.run(t)
+	id := stored.GetGrantee().GetUserId()
+	if wire.ShareWith != "marie@https://remote.example@remote.example" || wire.Owner != "owner@sender.example@sender.example" || wire.Sender != "einstein@sender.example@sender.example" ||
+		id.GetOpaqueId() != "marie@https://remote.example" || id.GetIdp() != "remote.example" {
+		t.Fatalf("recipient %q, owner %q, sender %q, stored grantee %v", wire.ShareWith, wire.Owner, wire.Sender, id)
+	}
 	if want := ocmd.ParseResourceType(wire.ResourceType); stored.SharedResourceType != want || wire.ResourceType != "file" {
 		t.Fatalf("stored type %v, sent %q", stored.SharedResourceType, wire.ResourceType)
 	}

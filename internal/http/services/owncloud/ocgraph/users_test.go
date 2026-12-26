@@ -71,6 +71,21 @@ func mkUser(name string, t userpb.UserType) *userpb.User {
 	}
 }
 
+func TestFederatedUserIDSelection(t *testing.T) {
+	u := mkUser("Marie@peer.example", userpb.UserType_USER_TYPE_FEDERATED)
+	u.Id.Idp = "Peer.example"
+	stampGateway(&usersGateway{users: []*userpb.User{u}})
+	s := &svc{c: &config{GatewaySvc: "ocgraph-users-" + t.Name()}}
+	for _, selection := range []string{"", "&$select=id"} {
+		req := httptest.NewRequest(http.MethodGet, listUsersURL("userType eq 'federated'")+selection, nil)
+		rec := httptest.NewRecorder()
+		s.listUsers(rec, req)
+		if ids := decodeUserIDs(t, rec.Body.Bytes()); !slices.Equal(ids, []string{"Marie@peer.example@peer.example"}) {
+			t.Errorf("selection %q: got %v", selection, ids)
+		}
+	}
+}
+
 func listUsersURL(filter string) string {
 	q := url.Values{}
 	q.Set("$search", `"al"`)

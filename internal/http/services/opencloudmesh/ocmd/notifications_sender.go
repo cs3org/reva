@@ -95,9 +95,10 @@ func BuildContactRemoved(localID string, remote *userpb.UserId, localHost string
 	if err != nil {
 		return nil, fmt.Errorf("invalid senderDomain: %w", err)
 	}
-	peer, err := providerdomain.CanonicalOCMHost(remote.GetIdp())
-	if err != nil {
-		return nil, fmt.Errorf("invalid provider of the contact: %w", err)
+	user := FormatOCMUser(&userpb.UserId{OpaqueId: localID, Idp: sender})
+	target := FormatOCMUser(remote)
+	if user == "" || target == "" {
+		return nil, errors.New("invalid contact address")
 	}
 	return &OutgoingNotification{
 		Type:         NotificationContactRemoved,
@@ -105,10 +106,8 @@ func BuildContactRemoved(localID string, remote *userpb.UserId, localHost string
 		ShareType:    "user",
 		Notification: OutgoingNotificationBody{
 			User: &NotificationUser{
-				// The peer stored the ID as we sent it in the invite, so it stays complete
-				// even if it ends in our own host.
-				UserID:       localID + "@" + sender,
-				TargetUserID: FormatOCMUser(&userpb.UserId{OpaqueId: remote.OpaqueId, Idp: peer}),
+				UserID:       user,
+				TargetUserID: target,
 			},
 		},
 	}, nil

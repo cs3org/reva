@@ -156,7 +156,7 @@ func (f *fakeRepo) calls() int {
 
 func newTestService(repo invite.Repository) *service {
 	return &service{
-		conf: &config{tokenExpiration: 24 * time.Hour},
+		conf: &config{ProviderDomain: "local.example.com", tokenExpiration: 24 * time.Hour},
 		repo: repo,
 	}
 }
@@ -225,6 +225,7 @@ func TestGetAcceptedUserInvalidRemoteUserID(t *testing.T) {
 		req  *invitepb.GetAcceptedUserRequest
 	}{
 		{"nil remote user id", &invitepb.GetAcceptedUserRequest{}},
+		{"missing provider", &invitepb.GetAcceptedUserRequest{RemoteUserId: &userpb.UserId{OpaqueId: "alice@one.example.com"}}},
 		{"blank remote user id", &invitepb.GetAcceptedUserRequest{RemoteUserId: &userpb.UserId{}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -381,6 +382,8 @@ func TestGetAcceptedUserMalformedSuccess(t *testing.T) {
 	}{
 		{"nil user", &fakeRepo{}},
 		{"user without id", &fakeRepo{getRemoteUserRes: &userpb.User{}}},
+		{"other opaque id", &fakeRepo{getRemoteUserRes: &userpb.User{Id: &userpb.UserId{OpaqueId: "Alice", Idp: "one.example.com"}}}},
+		{"other provider", &fakeRepo{getRemoteUserRes: &userpb.User{Id: &userpb.UserId{OpaqueId: "alice", Idp: "two.example.com"}}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			svc := newTestService(tc.repo)
@@ -633,7 +636,7 @@ func assertSafeResultDiagnostic(t *testing.T, data, want string) {
 	case "error: bad request: missing invite token", "error: bad request: blank invite token",
 		"error: bad request: missing invite token user id", "error: bad request: blank invite token user id",
 		"error: bad request: missing remote user", "error: bad request: missing remote user id",
-		"error: bad request: blank remote user id":
+		"error: bad request: blank remote user id", "invalid OCM address":
 	default:
 		t.Fatal("unexpected result validation error")
 	}
@@ -696,6 +699,7 @@ func TestFindAcceptedUsersRejectsMalformedSuccess(t *testing.T) {
 		{"nil user", []*userpb.User{nil}},
 		{"missing id", []*userpb.User{{Username: "SYNTHETIC-CORRUPT-NAME", Mail: "SYNTHETIC-CORRUPT-MAIL"}}},
 		{"empty opaque id", []*userpb.User{{Id: &userpb.UserId{}}}},
+		{"missing provider", []*userpb.User{{Id: &userpb.UserId{OpaqueId: "SYNTHETIC-ID"}}}},
 		{"whitespace opaque id", []*userpb.User{{Id: &userpb.UserId{OpaqueId: "   "}}}},
 		{"mixed valid and invalid", []*userpb.User{validNeighbor, {Username: "SYNTHETIC-CORRUPT-NAME", Mail: "SYNTHETIC-CORRUPT-MAIL"}}},
 	} {

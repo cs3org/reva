@@ -48,6 +48,7 @@ import (
 type invitesMockGW struct {
 	gateway.GatewayAPIClient
 	acceptResp *invitepb.AcceptInviteResponse
+	accepted   *userpb.UserId
 }
 
 func (m *invitesMockGW) IsProviderAllowed(context.Context, *ocmprovider.IsProviderAllowedRequest, ...grpc.CallOption) (*ocmprovider.IsProviderAllowedResponse, error) {
@@ -56,18 +57,19 @@ func (m *invitesMockGW) IsProviderAllowed(context.Context, *ocmprovider.IsProvid
 	}, nil
 }
 
-func (m *invitesMockGW) AcceptInvite(context.Context, *invitepb.AcceptInviteRequest, ...grpc.CallOption) (*invitepb.AcceptInviteResponse, error) {
+func (m *invitesMockGW) AcceptInvite(_ context.Context, req *invitepb.AcceptInviteRequest, _ ...grpc.CallOption) (*invitepb.AcceptInviteResponse, error) {
+	m.accepted = req.RemoteUser.Id
 	return m.acceptResp, nil
 }
 
 func newInviteRequest(recipientProvider string) *http.Request {
 	body := []byte(fmt.Sprintf(`{
-		"userID":"remote-user",
+		"userID":"remote-user@https://%s",
 		"email":"marie@example.org",
 		"name":"Marie Curie",
 		"recipientProvider":%q,
 		"token":"invite-token"
-	}`, recipientProvider))
+	}`, recipientProvider, recipientProvider))
 	req := httptest.NewRequest(http.MethodPost, "/ocm/invite-accepted", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	req.RemoteAddr = "192.0.2.20:12345"
@@ -75,14 +77,15 @@ func newInviteRequest(recipientProvider string) *http.Request {
 }
 
 func TestAcceptInviteSuccessSetsJSONHeaders(t *testing.T) {
-	stampGateway(&invitesMockGW{
+	gw := &invitesMockGW{
 		acceptResp: &invitepb.AcceptInviteResponse{
 			Status:      &rpc.Status{Code: rpc.Code_CODE_OK},
 			UserId:      &userpb.UserId{OpaqueId: "local-user"},
 			Email:       "marie@example.org",
 			DisplayName: "Marie Curie",
 		},
-	})
+	}
+	stampGateway(gw)
 	disco := ocmDiscoveryServer(t, "webdav", "file")
 	defer disco.Close()
 	h := &invitesHandler{ocmClient: NewPublicOnlyClientWithConfig(client.TransportConfig{AllowLoopback: true})}
@@ -92,6 +95,10 @@ func TestAcceptInviteSuccessSetsJSONHeaders(t *testing.T) {
 
 	if rr.Code != http.StatusOK {
 		t.Fatalf("AcceptInvite() status = %d, want %d", rr.Code, http.StatusOK)
+	}
+	host := disco.Listener.Addr().String()
+	if gw.accepted.GetOpaqueId() != "remote-user@https://"+host || gw.accepted.GetIdp() != host {
+		t.Fatalf("accepted %v", gw.accepted)
 	}
 	if got := rr.Header().Get("Content-Type"); got != "application/json" {
 		t.Fatalf("AcceptInvite() Content-Type = %q, want application/json", got)

@@ -354,7 +354,9 @@ func TestSignedContactRemovalIsContactOnly(t *testing.T) {
 	bob := func(s signer) *userpb.UserId {
 		return &userpb.UserId{OpaqueId: "bob", Idp: s.host, Type: userpb.UserType_USER_TYPE_FEDERATED}
 	}
-	for _, c := range [][2]*userpb.UserId{{alice.Id, bob(e.a)}, {alice.Id, bob(e.b)}, {carol, bob(e.a)}} {
+	sibling := bob(e.a)
+	sibling.OpaqueId += "@" + e.a.host
+	for _, c := range [][2]*userpb.UserId{{alice.Id, sibling}, {alice.Id, bob(e.a)}, {alice.Id, bob(e.b)}, {carol, bob(e.a)}} {
 		require.NoError(t, e.contacts.AddRemoteUser(t.Context(), c[0], &userpb.User{Id: c[1]}))
 	}
 	contacts := func() (n int) {
@@ -370,19 +372,21 @@ func TestSignedContactRemovalIsContactOnly(t *testing.T) {
 		key                *httpsig.Key
 		status, left       int
 	}{
-		{"unsigned", "bob@" + e.a.host, "alice@receiver.example.org", nil, 401, 3},
-		{"signed by another server", "bob@" + e.a.host, "alice@receiver.example.org", e.b.key, 401, 3},
-		{"user of another server", "bob@" + e.b.host, "alice@receiver.example.org", e.a.key, 400, 3},
-		{"not our user", "bob@" + e.a.host, "alice@other.example.org", e.a.key, 400, 3},
-		{"no such contact", "dave@" + e.a.host, "alice@receiver.example.org", e.a.key, 201, 3},
-		{"contact with a doubled host", "bob@" + e.a.host + "@" + e.a.host, "alice@Receiver.example.org", e.a.key, 201, 2},
-		{"again", "bob@" + e.a.host, "alice@receiver.example.org", e.a.key, 201, 2},
+		{"unsigned", "bob@" + e.a.host, "alice@receiver.example.org", nil, 401, 4},
+		{"signed by another server", "bob@" + e.a.host, "alice@receiver.example.org", e.b.key, 401, 4},
+		{"user of another server", "bob@" + e.b.host, "alice@receiver.example.org", e.a.key, 400, 4},
+		{"not our user", "bob@" + e.a.host, "alice@other.example.org", e.a.key, 400, 4},
+		{"no such contact", "dave@" + e.a.host, "alice@receiver.example.org", e.a.key, 201, 4},
+		{"contact with a host in its opaque ID", "bob@" + e.a.host + "@" + e.a.host, "alice@Receiver.example.org", e.a.key, 201, 3},
+		{"again", "bob@" + e.a.host + "@" + e.a.host, "alice@receiver.example.org", e.a.key, 201, 3},
 	} {
 		body := fmt.Sprintf(`{"notificationType":"CONTACT_REMOVED","senderDomain":%q,"shareType":"user","notification":{"user":{"userId":%q,"targetUserId":%q}}}`, e.a.host, tc.user, tc.target)
 		require.Equal(t, tc.status, e.post(t, "notifications", "127.0.0.1", body, tc.key), tc.name)
 		require.Equal(t, tc.left, contacts(), tc.name)
 	}
 	_, err := e.contacts.GetRemoteUser(t.Context(), alice.Id, bob(e.a))
+	require.NoError(t, err)
+	_, err = e.contacts.GetRemoteUser(t.Context(), alice.Id, sibling)
 	require.Error(t, err)
 	require.Equal(t, shares, e.rights(t))
 }

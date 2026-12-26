@@ -23,12 +23,15 @@ package ocmincoming
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	ocmincoming "github.com/cs3org/go-cs3apis/cs3/ocm/incoming/v1beta1"
 	ocm "github.com/cs3org/go-cs3apis/cs3/sharing/ocm/v1beta1"
 	providerpb "github.com/cs3org/go-cs3apis/cs3/storage/provider/v1beta1"
 	typesv1beta1 "github.com/cs3org/go-cs3apis/cs3/types/v1beta1"
+	"github.com/cs3org/reva/v3/internal/http/services/opencloudmesh/ocmd"
 	"github.com/cs3org/reva/v3/pkg/auth/scope"
 	"github.com/cs3org/reva/v3/pkg/errtypes"
 	"github.com/cs3org/reva/v3/pkg/ocm/share"
@@ -108,8 +111,15 @@ func (s *service) UnprotectedEndpoints() []string {
 
 // CreateOCMIncomingShare is called when a remote OCM request comes into this reva instance.
 func (s *service) CreateOCMIncomingShare(ctx context.Context, req *ocmincoming.CreateOCMIncomingShareRequest) (*ocmincoming.CreateOCMIncomingShareResponse, error) {
-	if req.RecipientType != ocm.RecipientType_RECIPIENT_TYPE_USER {
+	if req.GetRecipientType() != ocm.RecipientType_RECIPIENT_TYPE_USER {
 		return nil, errtypes.NotSupported("share type not supported")
+	}
+
+	owner, sender := proto.CloneOf(req.Owner), proto.CloneOf(req.Sender)
+	recipient := req.ShareWith.GetOpaqueId()
+	if ocmd.CanonicalizeRemoteUserID(owner) != nil || ocmd.CanonicalizeRemoteUserID(sender) != nil ||
+		strings.TrimSpace(recipient) == "" || !utf8.ValidString(recipient) || utf8.RuneCountInString(recipient) > ocmd.MaxOCMAddressLength {
+		return &ocmincoming.CreateOCMIncomingShareResponse{Status: status.NewInvalidArg(ctx, "invalid incoming OCM identity")}, nil
 	}
 
 	now := &typesv1beta1.Timestamp{
@@ -127,8 +137,8 @@ func (s *service) CreateOCMIncomingShare(ctx context.Context, req *ocmincoming.C
 		},
 		SharedResourceType: req.SharedResourceType,
 		RecipientType:      req.RecipientType,
-		Owner:              req.Owner,
-		Creator:            req.Sender,
+		Owner:              owner,
+		Creator:            sender,
 		Protocols:          req.Protocols,
 		Ctime:              now,
 		Mtime:              now,
