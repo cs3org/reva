@@ -37,6 +37,7 @@ import (
 	"github.com/cs3org/reva/v3/pkg/errtypes"
 	"github.com/cs3org/reva/v3/pkg/rgrpc/status"
 	"github.com/cs3org/reva/v3/pkg/service"
+	"github.com/cs3org/reva/v3/pkg/utils"
 	"github.com/cs3org/reva/v3/pkg/utils/resourceid"
 )
 
@@ -362,6 +363,14 @@ func (s *svc) permissionsOnResource(ctx context.Context, id *provider.ResourceId
 // isOwnPublicLink tells if the caller authenticated with the public link of this token.
 func isOwnPublicLink(ctx context.Context, token string) bool {
 	if token == "" {
+		return false
+	}
+	// A user can have a link scope from an app password, but only a link session has the role.
+	user, ok := appctx.ContextGetUser(ctx)
+	if !ok {
+		return false
+	}
+	if _, ok := utils.HasPublicShareRole(user); !ok {
 		return false
 	}
 	scopes, ok := appctx.ContextGetScopes(ctx)
