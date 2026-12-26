@@ -23,9 +23,11 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -251,7 +253,35 @@ func (c *EOSHTTPClient) buildFullURL(urlpath string, auth eosclient.Authorizatio
 	return final, nil
 }
 
-// GETFile does an entire GET to download a full file. Returns a stream to read the content from.
+// Without Content-Length, net/http cannot verify the range length.
+type rangeBody struct {
+	io.LimitedReader
+	io.Closer
+}
+
+func (b *rangeBody) Read(p []byte) (int, error) {
+	n, err := b.LimitedReader.Read(p)
+	if err == io.EOF && b.N > 0 {
+		return n, io.ErrUnexpectedEOF
+	}
+	if b.N > 0 || n == 0 {
+		return n, err
+	}
+
+	// io.CopyN ignores errors returned with the last requested byte.
+	if err == nil {
+		var extra [1]byte
+		if _, err = io.ReadFull(b.R, extra[:]); err == nil {
+			err = errtypes.InternalError("overlong byte range response from EOS")
+		}
+	}
+	if err != io.EOF {
+		return n - 1, err
+	}
+	return n, err
+}
+
+// GETFile copies the response into stream or returns the body for the caller to close.
 func (c *EOSHTTPClient) GETFile(ctx context.Context, remoteuser string, auth eosclient.Authorization, urlpath string, stream io.WriteCloser, ranges []storage.Range) (io.ReadCloser, error) {
 	log := appctx.GetLogger(ctx)
 	log.Info().Str("func", "GETFile").Str("remoteuser", remoteuser).Str("uid,gid", auth.Role.UID+","+auth.Role.GID).Str("path", urlpath).Msg("")
@@ -270,11 +300,14 @@ func (c *EOSHTTPClient) GETFile(ctx context.Context, remoteuser string, auth eos
 	}
 	// similar to eosbinary.go::Read()
 	req.Header.Set(eosclient.EosAppHeader, fmt.Sprintf("%s_read", eosclient.EosAppPrefix))
-	rangeHeader := ""
+	var rangeHeader string
+	parts := make([]string, 0, len(ranges))
 	if len(ranges) > 0 {
-		var parts []string
 		for _, r := range ranges {
-			end := r.Start + r.Length - 1
+			if r.Start < 0 || r.Length <= 0 || r.Start > math.MaxInt64-(r.Length-1) {
+				return nil, errtypes.BadRequest("invalid byte range")
+			}
+			end := r.Start + (r.Length - 1)
 			parts = append(parts, fmt.Sprintf("%d-%d", r.Start, end))
 		}
 		rangeHeader = "bytes=" + strings.Join(parts, ",")
@@ -363,8 +396,30 @@ func (c *EOSHTTPClient) GETFile(ctx context.Context, remoteuser string, auth eos
 			return nil, errtypes.NotFound(fmt.Sprintf("url: %s", finalurl))
 		}
 
+		if len(ranges) == 1 {
+			r := ranges[0]
+			multipart := slices.ContainsFunc(resp.Header.Values(ocdav.HeaderContentType), func(value string) bool {
+				return strings.HasPrefix(strings.ToLower(strings.TrimSpace(value)), "multipart/")
+			})
+			bounds, size, _ := strings.Cut(resp.Header.Get(ocdav.HeaderContentRange), "/")
+			total, parseErr := strconv.ParseUint(size, 10, 64)
+			validSize := size == "*" || (parseErr == nil && total >= uint64(r.Start)+uint64(r.Length))
+			validLength := resp.ContentLength < 0 || resp.ContentLength == r.Length
+			if resp.StatusCode != http.StatusPartialContent || multipart || len(resp.Header.Values(ocdav.HeaderContentRange)) != 1 ||
+				!strings.EqualFold(bounds, "bytes "+parts[0]) || !validSize || !validLength {
+				resp.Body.Close()
+				return nil, errtypes.InternalError("invalid byte range response from EOS")
+			}
+			if resp.ContentLength < 0 {
+				resp.Body = &rangeBody{
+					LimitedReader: io.LimitedReader{R: resp.Body, N: r.Length},
+					Closer:        resp.Body,
+				}
+			}
+		}
+
 		if stream != nil {
-			// Streaming versus localfile. If we have bene given a dest stream then copy the body into it
+			defer resp.Body.Close()
 			_, err = io.Copy(stream, resp.Body)
 			return nil, err
 		}
