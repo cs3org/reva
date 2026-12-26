@@ -142,13 +142,14 @@ func authenticate(ctx context.Context, requestedID string) (*userpb.User, map[st
 func TestAuthenticateValidViewerShare(t *testing.T) {
 	grant := validShare("share-abc")
 	grant.GetGrantee().GetUserId().TenantId = "remote-tenant"
+	grant.GetGrantee().GetUserId().OpaqueId = "Grantee@remote.example.com"
 	fake := stampOK(grant)
 
 	user, scopes, err := authenticate(context.Background(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if user.GetId().GetOpaqueId() != "grantee" || user.GetId().GetIdp() != "remote.example.com" || user.GetId().GetType() != userpb.UserType_USER_TYPE_FEDERATED {
+	if user.GetId().GetOpaqueId() != "Grantee@remote.example.com" || user.GetId().GetIdp() != "remote.example.com" || user.GetId().GetType() != userpb.UserType_USER_TYPE_FEDERATED {
 		t.Fatalf("unexpected user: %v", user)
 	}
 	if user.GetUsername() != "" {

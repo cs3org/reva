@@ -81,6 +81,17 @@ func (h *invitesHandler) AcceptInvite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	userObj := &userpb.User{
+		Id:          &userpb.UserId{OpaqueId: req.UserID, Idp: req.RecipientProvider, Type: userpb.UserType_USER_TYPE_FEDERATED},
+		Mail:        req.Email,
+		DisplayName: req.Name,
+	}
+	if err := CanonicalizeRemoteUserID(userObj.Id); err != nil {
+		reqres.WriteError(w, r, reqres.APIErrorInvalidParameter, "invalid userID or recipientProvider", err)
+		return
+	}
+	req.RecipientProvider = userObj.Id.Idp
+
 	clientIP, err := utils.GetClientIP(r, h.trustForwardedFor)
 	if err != nil {
 		reqres.WriteError(w, r, reqres.APIErrorServerError, fmt.Sprintf("error retrieving client IP from request: %s", r.RemoteAddr), err)
@@ -131,19 +142,6 @@ func (h *invitesHandler) AcceptInvite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Some peers (oCIS, OpenCloud) send a fully-qualified userID such as
-	// "id@host" or "id@https://host" instead of the bare identifier the OCM
-	// spec mandates. Normalize it against the known provider domain so we do
-	// not later double-qualify it into "id@host@host" when building shareWith.
-	userObj := &userpb.User{
-		Id: &userpb.UserId{
-			OpaqueId: NormalizeRemoteUserID(req.UserID, req.RecipientProvider),
-			Idp:      TrimOCMScheme(req.RecipientProvider),
-			Type:     userpb.UserType_USER_TYPE_FEDERATED,
-		},
-		Mail:        req.Email,
-		DisplayName: req.Name,
-	}
 	acceptInviteRequest := &invitepb.AcceptInviteRequest{
 		InviteToken: &invitepb.InviteToken{
 			Token: req.Token,

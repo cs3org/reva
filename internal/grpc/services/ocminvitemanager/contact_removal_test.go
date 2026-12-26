@@ -57,8 +57,8 @@ func (r *recordingNotifier) NewNotification(_ context.Context, domain string, n 
 func (r *recordingNotifier) Close() error { return nil }
 
 func TestContactRemovalSendsOnlyAcknowledgedLocalChange(t *testing.T) {
-	const notification = `Peer.example {"notificationType":"CONTACT_REMOVED","senderDomain":"local.example","shareType":"user",` +
-		`"notification":{"user":{"userId":"einstein@local.example@local.example","targetUserId":"marie@peer.example"}}}`
+	const notification = `peer.example {"notificationType":"CONTACT_REMOVED","senderDomain":"local.example","shareType":"user",` +
+		`"notification":{"user":{"userId":"einstein@local.example@local.example","targetUserId":"marie@peer.example@peer.example"}}}`
 	einstein, marie := &userpb.UserId{OpaqueId: "einstein@local.example", Idp: "idp"}, &userpb.UserId{OpaqueId: "marie@peer.example", Idp: "peer.example"}
 	user := appctx.ContextSetUser(t.Context(), &userpb.User{Id: einstein})
 	machineScope, err := scope.AddMachineScope(nil)
@@ -80,7 +80,7 @@ func TestContactRemovalSendsOnlyAcknowledgedLocalChange(t *testing.T) {
 		{name: "removed", ctx: user, req: &invitepb.DeleteAcceptedUserRequest{RemoteUserId: &userpb.UserId{OpaqueId: "marie@peer.example", Idp: "Peer.example"}}, code: rpc.Code_CODE_OK, sent: []string{notification}},
 		{name: "not sent", ctx: user, req: &invitepb.DeleteAcceptedUserRequest{RemoteUserId: &userpb.UserId{OpaqueId: "marie@peer.example", Idp: "Peer.example"}}, fail: true, code: rpc.Code_CODE_OK, sent: []string{notification}},
 		{name: "no contact", ctx: user, req: &invitepb.DeleteAcceptedUserRequest{RemoteUserId: &userpb.UserId{OpaqueId: "pierre", Idp: "peer.example"}}, code: rpc.Code_CODE_OK, left: true},
-		{name: "no host", ctx: user, req: &invitepb.DeleteAcceptedUserRequest{RemoteUserId: &userpb.UserId{OpaqueId: "marie@peer.example"}}, code: rpc.Code_CODE_OK},
+		{name: "no host", ctx: user, req: &invitepb.DeleteAcceptedUserRequest{RemoteUserId: &userpb.UserId{OpaqueId: "marie@peer.example"}}, code: rpc.Code_CODE_INVALID_ARGUMENT, left: true},
 		{name: "notified", ctx: reva, req: &invitepb.DeleteAcceptedUserRequest{RemoteUserId: marie, LocalUserId: local, NotificationType: removed}, code: rpc.Code_CODE_OK},
 		{name: "notified without host", ctx: reva, req: &invitepb.DeleteAcceptedUserRequest{RemoteUserId: &userpb.UserId{OpaqueId: "marie@peer.example"}, LocalUserId: local, NotificationType: removed}, code: rpc.Code_CODE_INVALID_ARGUMENT, left: true},
 		{name: "notified for another host", ctx: reva, req: &invitepb.DeleteAcceptedUserRequest{RemoteUserId: marie, LocalUserId: &userpb.UserId{OpaqueId: einstein.OpaqueId, Idp: "other.example"}, NotificationType: removed}, code: rpc.Code_CODE_INVALID_ARGUMENT, left: true},
@@ -113,8 +113,9 @@ func TestContactRemovalSendsOnlyAcknowledgedLocalChange(t *testing.T) {
 			if sent.last == nil {
 				return
 			}
+			tc.req.RemoteUserId.OpaqueId = "other"
 			before := sent.last.StillCurrent(t.Context())
-			if err := repo.AddRemoteUser(t.Context(), einstein, &userpb.User{Id: tc.req.RemoteUserId}); err != nil {
+			if err := repo.AddRemoteUser(t.Context(), einstein, &userpb.User{Id: marie}); err != nil {
 				t.Fatal(err)
 			}
 			if !before || sent.last.StillCurrent(t.Context()) {
@@ -134,14 +135,7 @@ func (l logLines) Write(p []byte) (int, error) {
 // Nobody answers at the private peer, so a permitted notification fails too, but
 // for another reason than the address policy.
 func TestAllowedFederationCIDRs(t *testing.T) {
-	der, err := x509.MarshalPKCS8PrivateKey(ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	key := filepath.Join(t.TempDir(), "key.pem")
-	if err := os.WriteFile(key, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	key := testSigningKeyFile(t)
 	einstein, marie := &userpb.UserId{OpaqueId: "einstein"}, &userpb.UserId{OpaqueId: "marie", Idp: "10.50.1.1:9"}
 	for _, tc := range []struct {
 		name    string
@@ -181,4 +175,17 @@ func TestAllowedFederationCIDRs(t *testing.T) {
 			}
 		})
 	}
+}
+
+func testSigningKeyFile(t *testing.T) string {
+	t.Helper()
+	der, err := x509.MarshalPKCS8PrivateKey(ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := filepath.Join(t.TempDir(), "key.pem")
+	if err := os.WriteFile(key, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return key
 }

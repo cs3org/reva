@@ -61,7 +61,7 @@ func TestCreateOCMShareLogsProviderError(t *testing.T) {
 	}, nil).Once()
 	gw.On("GetInfoByDomain", mock.Anything, mock.Anything).Return(nil, errors.New("connection failed")).Once()
 	for range 2 {
-		_, err := (&svc{}).createOCMShare(ctx, gw, nil, &userpb.UserId{Idp: "peer.example"}, "")
+		_, err := (&svc{}).createOCMShare(ctx, gw, nil, &userpb.UserId{Idp: "peer.example"}, "", nil)
 		if err == nil || err.Error() != "error sending a grpc GetInfoByDomain request" {
 			t.Fatalf("unexpected provider error: %v", err)
 		}

@@ -388,7 +388,7 @@ func (f shareFixture) run(
 		Type:     f.resource,
 		MimeType: mimeType,
 		Owner: &userpb.UserId{
-			OpaqueId: "einstein",
+			OpaqueId: "owner@sender.example",
 			Idp:      "sender.example",
 		},
 	}
@@ -401,7 +401,7 @@ func (f shareFixture) run(
 	stampGateway(&statGateway{info: info})
 
 	user := &userpb.User{
-		Id:          &userpb.UserId{OpaqueId: "einstein", Idp: "sender.example"},
+		Id:          &userpb.UserId{OpaqueId: "einstein@sender.example", Idp: "sender.example"},
 		DisplayName: "Albert",
 	}
 	logger := zerolog.New(logs)
@@ -412,7 +412,7 @@ func (f shareFixture) run(
 		Grantee: &providerpb.Grantee{
 			Type: providerpb.GranteeType_GRANTEE_TYPE_USER,
 			Id: &providerpb.Grantee_UserId{
-				UserId: &userpb.UserId{OpaqueId: "marie", Idp: "remote.example"},
+				UserId: &userpb.UserId{OpaqueId: "marie@https://remote.example", Idp: "Remote.example"},
 			},
 		},
 		RecipientMeshProvider: &ocmprovider.ProviderInfo{

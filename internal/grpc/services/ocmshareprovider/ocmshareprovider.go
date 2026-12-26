@@ -22,6 +22,7 @@ package ocmshareprovider
 // to be sent to a remote EFSS system via OCM.
 
 import (
+	"cmp"
 	"context"
 	"net/url"
 	"path/filepath"
@@ -41,6 +42,7 @@ import (
 	"github.com/cs3org/reva/v3/pkg/ocm/client"
 	"github.com/cs3org/reva/v3/pkg/ocm/embedded"
 	"github.com/cs3org/reva/v3/pkg/ocm/httpsig"
+	"github.com/cs3org/reva/v3/pkg/ocm/providerdomain"
 	"github.com/cs3org/reva/v3/pkg/ocm/share"
 	"github.com/cs3org/reva/v3/pkg/ocm/share/repository/registry"
 	"github.com/cs3org/reva/v3/pkg/plugin"
@@ -54,6 +56,7 @@ import (
 	"github.com/pkg/errors"
 	"google.golang.org/genproto/protobuf/field_mask"
 	"google.golang.org/grpc"
+	"google.golang.org/protobuf/proto"
 )
 
 func init() {
@@ -192,12 +195,17 @@ func (s *service) UnprotectedEndpoints() []string {
 	return []string{"/cs3.sharing.ocm.v1beta1.OcmAPI/GetOCMShareByToken"}
 }
 
-func formatOCMUser(u *userpb.UserId) string {
-	// Delegate to the shared OCM Address formatter so recipient, owner and
-	// sender ids are always spec-conformant "<opaque-id>@<host>" strings and
-	// never the malformed "id@host@host" form produced when a non-conformant
-	// peer's qualified userID was stored verbatim.
-	return ocmd.FormatOCMUser(u)
+func canonicalShareReference(ref *ocm.ShareReference) (*ocm.ShareReference, error) {
+	if ref.GetKey() == nil {
+		return ref, nil
+	}
+	ref = proto.CloneOf(ref)
+	key := ref.GetKey()
+	if key.GetOwner().GetOpaqueId() == "" || key.GetResourceId() == nil || key.GetGrantee().GetType() != providerpb.GranteeType_GRANTEE_TYPE_USER ||
+		ocmd.CanonicalizeRemoteUserID(key.GetGrantee().GetUserId()) != nil {
+		return nil, errtypes.BadRequest("invalid OCM share key")
+	}
+	return ref, nil
 }
 
 func getResourceType(info *providerpb.ResourceInfo) string {
@@ -259,6 +267,13 @@ func (s *service) getProtocols(share *ocm.Share, apps []webapp) ocmd.Protocols {
 }
 
 func (s *service) CreateOCMShare(ctx context.Context, req *ocm.CreateOCMShareRequest) (*ocm.CreateOCMShareResponse, error) {
+	grantee := proto.CloneOf(req.GetGrantee())
+	peer, err := providerdomain.CanonicalOCMHost(ocmd.TrimOCMScheme(req.GetRecipientMeshProvider().GetDomain()))
+	recipient := grantee.GetUserId()
+	if err != nil || grantee.GetType() != providerpb.GranteeType_GRANTEE_TYPE_USER ||
+		ocmd.CanonicalizeRemoteUserID(recipient) != nil || recipient.Idp != peer {
+		return &ocm.CreateOCMShareResponse{Status: status.NewInvalidArg(ctx, "invalid OCM recipient")}, nil
+	}
 	log := appctx.GetLogger(ctx)
 	gw, err := revaservice.Gateway(ctx)
 	if err != nil {
@@ -291,9 +306,14 @@ func (s *service) CreateOCMShare(ctx context.Context, req *ocm.CreateOCMShareReq
 	info := statRes.Info
 	user := appctx.ContextMustGetUser(ctx)
 	// lightweight homes are owned by service accounts that may not resolve to a user with the current user provider
-	owner := info.Owner
+	owner := info.GetOwner()
 	if owner.GetOpaqueId() == "" {
 		owner = user.Id
+	}
+	ownerAddress := ocmd.FormatOCMUser(&userpb.UserId{OpaqueId: owner.GetOpaqueId(), Idp: s.conf.ProviderDomain})
+	senderAddress := ocmd.FormatOCMUser(&userpb.UserId{OpaqueId: user.GetId().GetOpaqueId(), Idp: s.conf.ProviderDomain})
+	if ownerAddress == "" || senderAddress == "" {
+		return &ocm.CreateOCMShareResponse{Status: status.NewInvalidArg(ctx, "invalid OCM owner or sender")}, nil
 	}
 	tkn := utils.RandString(32)
 	now := time.Now().UnixNano()
@@ -306,7 +326,7 @@ func (s *service) CreateOCMShare(ctx context.Context, req *ocm.CreateOCMShareReq
 		Token:         tkn,
 		Name:          filepath.Base(info.Path),
 		ResourceId:    req.ResourceId,
-		Grantee:       req.Grantee,
+		Grantee:       grantee,
 		RecipientType: ocm.RecipientType_RECIPIENT_TYPE_USER,
 		Owner:         owner,
 		Creator:       user.Id,
@@ -324,7 +344,7 @@ func (s *service) CreateOCMShare(ctx context.Context, req *ocm.CreateOCMShareReq
 			Key: &ocm.ShareKey{
 				Owner:      owner,
 				ResourceId: req.ResourceId,
-				Grantee:    req.Grantee,
+				Grantee:    grantee,
 			},
 		},
 	}); {
@@ -418,17 +438,11 @@ func (s *service) CreateOCMShare(ctx context.Context, req *ocm.CreateOCMShareReq
 
 	// prepare the request to be sent to the remote OCM server
 	newShareReq := &ocmd.NewShareRequest{
-		ShareWith:  formatOCMUser(req.Grantee.GetUserId()),
-		Name:       ocmshare.Name,
-		ProviderID: ocmshare.Id.OpaqueId,
-		Owner: formatOCMUser(&userpb.UserId{
-			OpaqueId: owner.OpaqueId,
-			Idp:      s.conf.ProviderDomain, // FIXME: this is not generally true in case of resharing
-		}),
-		Sender: formatOCMUser(&userpb.UserId{
-			OpaqueId: user.Id.OpaqueId,
-			Idp:      s.conf.ProviderDomain,
-		}),
+		ShareWith:         ocmd.FormatOCMUser(recipient),
+		Name:              ocmshare.Name,
+		ProviderID:        ocmshare.Id.OpaqueId,
+		Owner:             ownerAddress, // FIXME: this is not generally true in case of resharing
+		Sender:            senderAddress,
 		SenderDisplayName: user.DisplayName,
 		ShareType:         "user",
 		ResourceType:      resType,
@@ -476,8 +490,12 @@ func (s *service) CreateOCMShare(ctx context.Context, req *ocm.CreateOCMShareReq
 }
 
 func (s *service) RemoveOCMShare(ctx context.Context, req *ocm.RemoveOCMShareRequest) (*ocm.RemoveOCMShareResponse, error) {
+	ref, err := canonicalShareReference(req.GetRef())
+	if err != nil {
+		return &ocm.RemoveOCMShareResponse{Status: status.NewInvalidArg(ctx, err.Error())}, nil
+	}
 	user := appctx.ContextMustGetUser(ctx)
-	removed, err := s.repo.DeleteShare(ctx, user, req.Ref)
+	removed, err := s.repo.DeleteShare(ctx, user, ref)
 	if err != nil {
 		if errors.Is(err, share.ErrShareNotFound) {
 			return &ocm.RemoveOCMShareResponse{
@@ -496,12 +514,16 @@ func (s *service) RemoveOCMShare(ctx context.Context, req *ocm.RemoveOCMShareReq
 }
 
 func (s *service) GetOCMShare(ctx context.Context, req *ocm.GetOCMShareRequest) (*ocm.GetOCMShareResponse, error) {
+	ref, err := canonicalShareReference(req.GetRef())
+	if err != nil {
+		return &ocm.GetOCMShareResponse{Status: status.NewInvalidArg(ctx, err.Error())}, nil
+	}
 	// if the request is by token, the user does not need to be in the ctx
 	var user *userpb.User
-	if req.Ref.GetToken() == "" {
+	if ref.GetToken() == "" {
 		user = appctx.ContextMustGetUser(ctx)
 	}
-	ocmshare, err := s.repo.GetShare(ctx, user, req.Ref)
+	ocmshare, err := s.repo.GetShare(ctx, user, ref)
 	if err != nil {
 		if errors.Is(err, share.ErrShareNotFound) {
 			return &ocm.GetOCMShareResponse{
@@ -559,13 +581,17 @@ func (s *service) ListOCMShares(ctx context.Context, req *ocm.ListOCMSharesReque
 }
 
 func (s *service) UpdateOCMShare(ctx context.Context, req *ocm.UpdateOCMShareRequest) (*ocm.UpdateOCMShareResponse, error) {
+	ref, err := canonicalShareReference(req.GetRef())
+	if err != nil {
+		return &ocm.UpdateOCMShareResponse{Status: status.NewInvalidArg(ctx, err.Error())}, nil
+	}
 	user := appctx.ContextMustGetUser(ctx)
 	if len(req.Field) == 0 {
 		return &ocm.UpdateOCMShareResponse{
 			Status: status.NewOK(ctx),
 		}, nil
 	}
-	update, err := s.repo.UpdateShare(ctx, user, req.Ref, req.Field...)
+	update, err := s.repo.UpdateShare(ctx, user, ref, req.Field...)
 	if err != nil {
 		if errors.Is(err, share.ErrShareNotFound) {
 			return &ocm.UpdateOCMShareResponse{
@@ -586,7 +612,18 @@ func (s *service) UpdateOCMShare(ctx context.Context, req *ocm.UpdateOCMShareReq
 
 func (s *service) ListReceivedOCMShares(ctx context.Context, req *ocm.ListReceivedOCMSharesRequest) (*ocm.ListReceivedOCMSharesResponse, error) {
 	user := appctx.ContextMustGetUser(ctx)
-	shares, err := s.repo.ListReceivedShares(ctx, user, req.Filters)
+	filters := slices.Clone(req.Filters)
+	for j, filter := range filters {
+		switch filter.GetTerm().(type) {
+		case *ocm.ListReceivedOCMSharesRequest_Filter_Creator, *ocm.ListReceivedOCMSharesRequest_Filter_Owner:
+			filters[j] = proto.CloneOf(filter)
+			id := cmp.Or(filters[j].GetCreator(), filters[j].GetOwner())
+			if err := ocmd.CanonicalizeRemoteUserID(id); err != nil {
+				return &ocm.ListReceivedOCMSharesResponse{Status: status.NewInvalidArg(ctx, "invalid remote user filter")}, nil
+			}
+		}
+	}
+	shares, err := s.repo.ListReceivedShares(ctx, user, filters)
 	if err != nil {
 		return &ocm.ListReceivedOCMSharesResponse{
 			Status: status.NewStatusFromErrType(ctx, "error listing received shares", err),

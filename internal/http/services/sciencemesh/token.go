@@ -29,8 +29,10 @@ import (
 	invitepb "github.com/cs3org/go-cs3apis/cs3/ocm/invite/v1beta1"
 	ocmprovider "github.com/cs3org/go-cs3apis/cs3/ocm/provider/v1beta1"
 	rpc "github.com/cs3org/go-cs3apis/cs3/rpc/v1beta1"
+	"github.com/cs3org/reva/v3/internal/http/services/opencloudmesh/ocmd"
 	"github.com/cs3org/reva/v3/internal/http/services/reqres"
 	"github.com/cs3org/reva/v3/pkg/appctx"
+	"github.com/cs3org/reva/v3/pkg/ocm/providerdomain"
 
 	"github.com/cs3org/reva/v3/pkg/service"
 	"github.com/cs3org/reva/v3/pkg/smtpclient"
@@ -157,8 +159,9 @@ func (h *tokenHandler) AcceptInvite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if req.Token == "" || req.ProviderDomain == "" {
-		reqres.WriteError(w, r, reqres.APIErrorInvalidParameter, "token and providerDomain must not be null", nil)
+	req.ProviderDomain, err = providerdomain.CanonicalOCMHost(ocmd.TrimOCMScheme(req.ProviderDomain))
+	if req.Token == "" || err != nil {
+		reqres.WriteError(w, r, reqres.APIErrorInvalidParameter, "invalid token or providerDomain", nil)
 		return
 	}
 
@@ -180,6 +183,11 @@ func (h *tokenHandler) AcceptInvite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	domain, err := providerdomain.CanonicalOCMHost(ocmd.TrimOCMScheme(providerInfo.GetProviderInfo().GetDomain()))
+	if err != nil || domain != req.ProviderDomain {
+		reqres.WriteError(w, r, reqres.APIErrorInvalidParameter, "invalid origin provider", err)
+		return
+	}
 	forwardInviteReq := &invitepb.ForwardInviteRequest{
 		InviteToken: &invitepb.InviteToken{
 			Token: req.Token,
@@ -280,19 +288,19 @@ func (h *tokenHandler) DeleteAccepted(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	remote := &userpb.UserId{Idp: req.Idp, OpaqueId: req.UserID, Type: userpb.UserType_USER_TYPE_FEDERATED}
+	if err := ocmd.CanonicalizeRemoteUserID(remote); err != nil {
+		reqres.WriteError(w, r, reqres.APIErrorInvalidParameter, "invalid remote user", err)
+		return
+	}
+
 	gatewayClient, err := service.Gateway(ctx)
 	if err != nil {
 		reqres.WriteError(w, r, reqres.APIErrorServerError, "error getting gateway client", err)
 		return
 	}
 
-	res, err := gatewayClient.DeleteAcceptedUser(ctx, &invitepb.DeleteAcceptedUserRequest{
-		RemoteUserId: &userpb.UserId{
-			Idp:      req.Idp,
-			OpaqueId: req.UserID,
-			Type:     userpb.UserType_USER_TYPE_FEDERATED,
-		},
-	})
+	res, err := gatewayClient.DeleteAcceptedUser(ctx, &invitepb.DeleteAcceptedUserRequest{RemoteUserId: remote})
 	if err != nil {
 		reqres.WriteError(w, r, reqres.APIErrorServerError, "error sending a grpc get invite by domain info request", err)
 		return

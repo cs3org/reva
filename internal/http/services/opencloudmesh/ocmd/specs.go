@@ -26,10 +26,12 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	userpb "github.com/cs3org/go-cs3apis/cs3/identity/user/v1beta1"
 	ocm "github.com/cs3org/go-cs3apis/cs3/sharing/ocm/v1beta1"
 	providerv1beta1 "github.com/cs3org/go-cs3apis/cs3/storage/provider/v1beta1"
+	"github.com/cs3org/reva/v3/pkg/ocm/providerdomain"
 	ocmshare "github.com/cs3org/reva/v3/pkg/ocm/share"
 )
 
@@ -490,29 +492,19 @@ func validateProtocolURI(protocolName, uri string) error {
 	return nil
 }
 
-// GetUserIdFromOCMAddress parses an OCM address identifier in the form <id>@<provider>
-// according to the specifications, see https://github.com/cs3org/OCM-API/blob/develop/IETF-RFC.md#terms
+// MaxOCMAddressLength includes the provider because share keys use VARCHAR(255).
+const MaxOCMAddressLength = 255
+
+// GetUserIdFromOCMAddress parses a complete OCM address.
 func GetUserIdFromOCMAddress(user string) (*userpb.UserId, error) {
-	last := strings.LastIndex(user, "@")
-	if last == -1 {
-		return nil, errors.New("not in the form <id>@<provider>")
+	id, host, err := providerdomain.ParseOCMAddress(user)
+	if err != nil {
+		return nil, err
 	}
-
-	id, idp := user[:last], user[last+1:]
-	if id == "" {
-		return nil, errors.New("id cannot be empty")
+	if strings.TrimSpace(id) == "" || utf8.RuneCountInString(user) > MaxOCMAddressLength {
+		return nil, errors.New("invalid OCM user address")
 	}
-	if idp == "" {
-		return nil, errors.New("provider cannot be empty")
-	}
-	idp = TrimOCMScheme(idp)
-
-	return &userpb.UserId{
-		OpaqueId: id,
-		Idp:      idp,
-		// a remote user is a federated account for the local system
-		Type: userpb.UserType_USER_TYPE_FEDERATED,
-	}, nil
+	return &userpb.UserId{OpaqueId: id, Idp: host, Type: userpb.UserType_USER_TYPE_FEDERATED}, nil
 }
 
 // TrimOCMScheme removes a leading http(s):// scheme from an OCM host string.
@@ -524,49 +516,25 @@ func TrimOCMScheme(host string) string {
 	return host
 }
 
-// NormalizeRemoteUserID returns the bare OCM identifier for a remote user.
-//
-// Per the OCM spec the invite `userID` MUST be the bare identifier of the user
-// at their OCM Server, and the host travels separately in `recipientProvider`.
-// Some non-conformant servers append the host to `userID` anyway (oCIS sends
-// "id@host", OpenCloud sends "id@https://host"). If stored verbatim, CERNBox
-// keeps that qualified string as the OpaqueId and later re-appends the provider
-// domain when building `shareWith`, producing "id@host@host" (or with a scheme),
-// which the receiver cannot resolve to a local user.
-//
-// We strip a trailing "@<provider>" suffix ONLY when it matches the already-known
-// provider domain, repeating to collapse accidental double-qualification. A
-// spec-conformant identifier that legitimately contains '@' (e.g. an email local
-// part such as "a@b.org" belonging to a different provider) is left untouched.
-func NormalizeRemoteUserID(userID, providerDomain string) string {
-	host := TrimOCMScheme(providerDomain)
-	if host == "" {
-		return userID
+// CanonicalizeRemoteUserID validates a structured ID and normalizes only its provider.
+// Even a suffix identical to the provider can be part of the opaque ID.
+func CanonicalizeRemoteUserID(id *userpb.UserId) error {
+	host, err := providerdomain.CanonicalOCMHost(TrimOCMScheme(id.GetIdp()))
+	if err != nil {
+		return err
 	}
-	for {
-		uid, err := GetUserIdFromOCMAddress(userID)
-		if err != nil || !strings.EqualFold(TrimOCMScheme(uid.Idp), host) {
-			return userID
-		}
-		userID = uid.OpaqueId
+	if strings.TrimSpace(id.OpaqueId) == "" || !utf8.ValidString(id.OpaqueId) || utf8.RuneCountInString(id.OpaqueId)+1+len(host) > MaxOCMAddressLength {
+		return errors.New("invalid OCM user address")
 	}
+	id.Idp = host
+	return nil
 }
 
-// CanonicalizeRemoteUserID normalizes a federated remote user id in place.
-func CanonicalizeRemoteUserID(id *userpb.UserId) {
-	if id == nil {
-		return
-	}
-	id.Idp = TrimOCMScheme(id.Idp)
-	id.OpaqueId = NormalizeRemoteUserID(id.OpaqueId, id.Idp)
-}
-
-// FormatOCMUser renders a CS3 user id as an OCM Address "<opaque-id>@<host>".
-// It strips any scheme from the host and collapses a redundant, self-referential
-// provider suffix already present in the opaque id, so it never emits the
-// malformed "id@host@host" form even if a non-conformant peer polluted storage.
+// FormatOCMUser returns the OCM address, or an empty string for an invalid identity.
 func FormatOCMUser(u *userpb.UserId) string {
-	host := TrimOCMScheme(u.Idp)
-	opaque := NormalizeRemoteUserID(u.OpaqueId, host)
-	return fmt.Sprintf("%s@%s", opaque, host)
+	id := userpb.UserId{OpaqueId: u.GetOpaqueId(), Idp: u.GetIdp()}
+	if CanonicalizeRemoteUserID(&id) != nil {
+		return ""
+	}
+	return id.OpaqueId + "@" + id.Idp
 }

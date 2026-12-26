@@ -47,7 +47,6 @@ import (
 	"github.com/cs3org/reva/v3/internal/http/services/wellknown"
 	"github.com/cs3org/reva/v3/pkg/appctx"
 	"github.com/cs3org/reva/v3/pkg/ocm/client"
-	"github.com/cs3org/reva/v3/pkg/ocm/providerdomain"
 	"github.com/cs3org/reva/v3/pkg/service"
 	"github.com/cs3org/reva/v3/pkg/utils"
 	"github.com/go-playground/validator/v10"
@@ -171,6 +170,10 @@ func (h *sharesHandler) isAcceptedUser(ctx context.Context, recipient *userpb.Us
 	acceptedStatus := res.GetStatus()
 	switch acceptedStatus.GetCode() {
 	case rpc.Code_CODE_OK:
+		id := res.GetRemoteUser().GetId()
+		if !utils.UserEqual(id, remoteUser) {
+			return false, errors.New("accepted user identity mismatch")
+		}
 		return true, nil
 	case rpc.Code_CODE_NOT_FOUND:
 		return false, nil
@@ -210,17 +213,17 @@ func (h *sharesHandler) CreateShare(w http.ResponseWriter, r *http.Request) {
 		Msg("OCM /shares request received")
 
 	// All three addresses are checked as received, before any lookup.
-	sender, err := ocmUser(req.Sender)
+	sender, err := GetUserIdFromOCMAddress(req.Sender)
 	if err != nil {
 		reqres.WriteError(w, r, reqres.APIErrorInvalidParameter, "error with remote sender", err)
 		return
 	}
-	owner, err := ocmUser(req.Owner)
+	owner, err := GetUserIdFromOCMAddress(req.Owner)
 	if err != nil {
 		reqres.WriteError(w, r, reqres.APIErrorInvalidParameter, "error with remote owner", err)
 		return
 	}
-	shareWith, err := ocmUser(req.ShareWith)
+	shareWith, err := GetUserIdFromOCMAddress(req.ShareWith)
 	if err != nil {
 		reqres.WriteError(w, r, reqres.APIErrorInvalidParameter, "error with shareWith user", err)
 		return
@@ -275,8 +278,8 @@ func (h *sharesHandler) CreateShare(w http.ResponseWriter, r *http.Request) {
 		reqres.WriteError(w, r, reqres.APIErrorServerError, "error searching recipient", err)
 		return
 	}
-	if userRes.Status.Code != rpc.Code_CODE_OK {
-		reqres.WriteError(w, r, reqres.APIErrorNotFound, "user not found", errors.New(userRes.Status.Message))
+	if userRes.GetStatus().GetCode() != rpc.Code_CODE_OK || userRes.GetUser().GetId().GetOpaqueId() != shareWith.OpaqueId {
+		reqres.WriteError(w, r, reqres.APIErrorNotFound, "user not found", errors.New(userRes.GetStatus().GetMessage()))
 		return
 	}
 
@@ -444,29 +447,14 @@ func (h *sharesHandler) impersonate(ctx context.Context, user *userpb.User) (con
 	if err != nil {
 		return nil, err
 	}
-	if authRes.Status.Code != rpc.Code_CODE_OK {
-		return nil, errors.New("error impersonating user: " + authRes.Status.Message)
+	if authRes.GetStatus().GetCode() != rpc.Code_CODE_OK || !utils.UserEqual(authRes.GetUser().GetId(), user.Id) {
+		return nil, errors.New("error impersonating user: " + authRes.GetStatus().GetMessage())
 	}
 
 	userCtx := appctx.ContextSetToken(ctx, authRes.Token)
 	userCtx = appctx.ContextSetUser(userCtx, authRes.User)
 	userCtx = metadata.AppendToOutgoingContext(userCtx, appctx.TokenHeader, authRes.Token)
 	return userCtx, nil
-}
-
-// ocmUser parses an OCM address and puts the host in lower case. The address is
-// checked first, then a host repeated in the ID is removed: oCIS and OpenCloud
-// send "id@host@host", but invitations store the bare ID.
-func ocmUser(addr string) (*userpb.UserId, error) {
-	id, host, err := providerdomain.ParseOCMAddress(addr)
-	if err != nil {
-		return nil, err
-	}
-	return &userpb.UserId{
-		OpaqueId: NormalizeRemoteUserID(id, host),
-		Idp:      host,
-		Type:     userpb.UserType_USER_TYPE_FEDERATED,
-	}, nil
 }
 
 func (h *sharesHandler) getCreateShareRequest(r *http.Request) (*NewShareRequest, error) {

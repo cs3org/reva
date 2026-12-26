@@ -21,6 +21,7 @@ package ocmd
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -84,6 +85,7 @@ type sharesMockGW struct {
 	gateway.GatewayAPIClient
 	createResp     *ocmincoming.CreateOCMIncomingShareResponse
 	rejectAccepted bool
+	recipientID    string
 	createCalls    int
 	created        *ocmincoming.CreateOCMIncomingShareRequest
 }
@@ -94,11 +96,11 @@ func (m *sharesMockGW) IsProviderAllowed(context.Context, *ocmprovider.IsProvide
 	}, nil
 }
 
-func (m *sharesMockGW) GetUser(context.Context, *userpb.GetUserRequest, ...grpc.CallOption) (*userpb.GetUserResponse, error) {
+func (m *sharesMockGW) GetUser(_ context.Context, req *userpb.GetUserRequest, _ ...grpc.CallOption) (*userpb.GetUserResponse, error) {
 	return &userpb.GetUserResponse{
 		Status: &rpc.Status{Code: rpc.Code_CODE_OK},
 		User: &userpb.User{
-			Id: &userpb.UserId{OpaqueId: "local-recipient", Idp: "local.example.org"},
+			Id: &userpb.UserId{OpaqueId: cmp.Or(m.recipientID, req.UserId.OpaqueId), Idp: "local.example.org"},
 		},
 	}, nil
 }
@@ -109,13 +111,14 @@ func (m *sharesMockGW) CreateOCMIncomingShare(_ context.Context, req *ocmincomin
 	return m.createResp, nil
 }
 
-func (m *sharesMockGW) GetAcceptedUser(context.Context, *invitepb.GetAcceptedUserRequest, ...grpc.CallOption) (*invitepb.GetAcceptedUserResponse, error) {
+func (m *sharesMockGW) GetAcceptedUser(_ context.Context, req *invitepb.GetAcceptedUserRequest, _ ...grpc.CallOption) (*invitepb.GetAcceptedUserResponse, error) {
 	code := rpc.Code_CODE_OK
 	if m.rejectAccepted {
 		code = rpc.Code_CODE_NOT_FOUND
 	}
 	return &invitepb.GetAcceptedUserResponse{
-		Status: &rpc.Status{Code: code},
+		Status:     &rpc.Status{Code: code},
+		RemoteUser: &userpb.User{Id: req.RemoteUserId},
 	}, nil
 }
 
@@ -143,22 +146,23 @@ func TestCreateShareReturnsServerErrorForNonOKCreateStatus(t *testing.T) {
 	// so that the discovery calls it instead of the real internet.
 	senderAddr := disco.Listener.Addr().String() // e.g. "127.0.0.1:54321"
 
-	stampGateway(&sharesMockGW{
+	gw := &sharesMockGW{
 		createResp: &ocmincoming.CreateOCMIncomingShareResponse{
 			Status: &rpc.Status{
 				Code:    rpc.Code_CODE_INTERNAL,
 				Message: "store failed",
 			},
 		},
-	})
+	}
+	stampGateway(gw)
 	h := initSharesHandler(t, &config{AllowLoopbackFederation: true})
 
 	body, _ := json.Marshal(map[string]any{
-		"shareWith":    "marie@local.example.org",
+		"shareWith":    "marie@local.example.org@Local.example.org",
 		"name":         "test.txt",
 		"providerId":   "provider-id",
-		"owner":        fmt.Sprintf("einstein@%s", senderAddr),
-		"sender":       fmt.Sprintf("einstein@%s", senderAddr),
+		"owner":        "owner@https://" + senderAddr + "@" + senderAddr,
+		"sender":       "einstein@" + senderAddr + "@" + senderAddr,
 		"shareType":    "user",
 		"resourceType": "file",
 		"protocol": map[string]any{
@@ -177,8 +181,21 @@ func TestCreateShareReturnsServerErrorForNonOKCreateStatus(t *testing.T) {
 	rr := httptest.NewRecorder()
 	h.CreateShare(rr, req)
 
+	if gw.created.GetShareWith().GetOpaqueId() != "marie@local.example.org" || gw.created.GetSender().GetOpaqueId() != "einstein@"+senderAddr || gw.created.GetOwner().GetOpaqueId() != "owner@https://"+senderAddr {
+		t.Fatalf("unexpected recipient %v, sender %v, owner %v", gw.created.GetShareWith(), gw.created.GetSender(), gw.created.GetOwner())
+	}
 	if rr.Code != http.StatusInternalServerError {
 		t.Fatalf("CreateShare() status = %d, want %d", rr.Code, http.StatusInternalServerError)
+	}
+}
+
+func TestCreateShareRejectsUsernameMatch(t *testing.T) {
+	stampGateway(&sharesMockGW{recipientID: "another-user"})
+	body := shareBody("peer.example", "file", map[string]any{"webdav": map[string]any{
+		"sharedSecret": "secret", "permissions": []string{"read"}, "uri": "https://peer.example/dav/ocm/1",
+	}})
+	if rr := postShare(t, initSharesHandler(t, nil), body); rr.Code != http.StatusNotFound {
+		t.Fatalf("got %d, want 404", rr.Code)
 	}
 }
 
@@ -211,10 +228,10 @@ func TestOCMUser(t *testing.T) {
 		{"marie@cernbox2.docker", "marie", "cernbox2.docker"},
 		{"marie@CERNBox2.docker:8443", "marie", "cernbox2.docker:8443"},
 		{"Marie@example.org@cernbox2.docker", "Marie@example.org", "cernbox2.docker"},
-		{"4c510ada@ocis1.docker@ocis1.docker", "4c510ada", "ocis1.docker"},
-		{"b1f74ec4@https://opencloud1.docker@OpenCloud1.docker", "b1f74ec4", "opencloud1.docker"},
+		{"4c510ada@ocis1.docker@ocis1.docker", "4c510ada@ocis1.docker", "ocis1.docker"},
+		{"b1f74ec4@https://opencloud1.docker@OpenCloud1.docker", "b1f74ec4@https://opencloud1.docker", "opencloud1.docker"},
 	} {
-		got, err := ocmUser(tc.addr)
+		got, err := GetUserIdFromOCMAddress(tc.addr)
 		if err != nil || got.OpaqueId != tc.opaque || got.Idp != tc.idp {
 			t.Errorf("%q: got %v, %v, want %s at %s", tc.addr, got, err, tc.opaque, tc.idp)
 		}
@@ -227,7 +244,7 @@ func TestCreateShareRefusesMalformedAddresses(t *testing.T) {
 	h := initSharesHandler(t, nil)
 	for _, field := range []string{"sender", "owner", "shareWith"} {
 		for _, addr := range []string{"alice", "alice@https://peer.example.org", "alice@http://peer.example.org",
-			"alice@peer.example.org/nextcloud", "alice@peer.example.org:port"} {
+			"alice@peer.example.org/nextcloud", "alice@peer.example.org:port", strings.Repeat("界", 247) + "@peer:443"} {
 			body := shareBody("peer.example.org", "file", map[string]any{"webdav": map[string]any{
 				"sharedSecret": "secret", "permissions": []string{"read"}, "uri": "https://peer.example.org/dav/ocm/1",
 			}})
