@@ -281,19 +281,34 @@ func (d *driver) getTokenEndpoint(ctx context.Context, share *ocmpb.ReceivedShar
 	return offer.tokenEndpoint, nil
 }
 
+// isWebDAV401 checks each wrapped error, because gowebdav.IsErrCode looks only
+// at the outer one and a rejected GET has its 401 one level deeper.
 func isWebDAV401(err error) bool {
-	return gowebdav.IsErrCode(err, http.StatusUnauthorized)
+	for ; err != nil; err = errors.Unwrap(err) {
+		if gowebdav.IsErrCode(err, http.StatusUnauthorized) {
+			return true
+		}
+	}
+	return false
 }
 
 func (d *driver) exchangeAccessToken(ctx context.Context, tokenEndpoint, secret string) (string, int64, error) {
 	if err := providerdomain.Validate(d.providerDomain); err != nil {
-		return "", 0, err
+		return "", 0, errors.Wrap(err, "token exchange failed")
 	}
 	accessToken, expiresIn, err := d.ocmClient.ExchangeToken(ctx, tokenEndpoint, secret, d.providerDomain, d.signingKey)
-	if err != nil {
-		return "", 0, err
+	// The status mapping does not unwrap errors, so a refusal must stay bare.
+	// It is never InvalidCredentials: the local user cannot correct it with a new login.
+	switch e := err.(type) {
+	case nil:
+		return accessToken, expiresIn, nil
+	case errtypes.PermissionDenied:
+		return "", 0, e
+	case errtypes.InvalidCredentials:
+		return "", 0, errtypes.PermissionDenied(string(e))
+	default:
+		return "", 0, errors.Wrap(err, "token exchange failed")
 	}
-	return accessToken, expiresIn, nil
 }
 
 func (d *driver) webdavClient(ctx context.Context, ref *provider.Reference) (*gowebdav.Client, *ocmpb.ReceivedShare, string, error) {
@@ -343,7 +358,7 @@ func (d *driver) webdavClient(ctx context.Context, ref *provider.Reference) (*go
 	}
 	accessToken, _, err := d.exchangeAccessToken(ctx, tokenEndpoint, secret)
 	if err != nil {
-		return nil, nil, "", errors.Wrap(err, "token exchange failed")
+		return nil, nil, "", err
 	}
 	c := d.newWebDAVClient(endpoint, map[string]string{
 		"Authorization": "Bearer " + accessToken,
@@ -581,14 +596,14 @@ func (d *driver) Upload(ctx context.Context, ref *provider.Reference, r io.ReadC
 		// the legacy fallback, is an access denial.
 		gaveUp := attempt == 2 || (attempt == 1 && mode != modeExchange)
 		if gaveUp {
-			return errtypes.InvalidCredentials("remote OCM upload denied after token re-exchange")
+			return errtypes.PermissionDenied("remote OCM upload denied after token re-exchange")
 		}
 		_ = d.ccache.Remove(id.OpaqueId)
 		if attempt == 1 && mode == modeExchange {
 			rejected = modeExchange
 		}
 	}
-	return errtypes.InvalidCredentials("remote OCM upload denied after token re-exchange")
+	return errtypes.PermissionDenied("remote OCM upload denied after token re-exchange")
 }
 
 // uploadAuth returns the Authorization header value for an upload attempt.
@@ -604,7 +619,7 @@ func (d *driver) uploadAuth(ctx context.Context, share *ocmpb.ReceivedShare, end
 		}
 		accessToken, _, err := d.exchangeAccessToken(ctx, tokenEndpoint, secret)
 		if err != nil {
-			return "", errors.Wrap(err, "token exchange failed for upload")
+			return "", err
 		}
 		return "Bearer " + accessToken, nil
 	}

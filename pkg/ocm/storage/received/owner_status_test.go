@@ -20,6 +20,8 @@ package ocm
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -99,8 +101,14 @@ func TestReceivedOwnerStatusOnFirstRequest(t *testing.T) {
 	}{
 		{"refused", http.StatusForbidden, http.StatusForbidden, errtypes.PermissionDenied("")},
 		{"refused after the login", http.StatusUnauthorized, http.StatusForbidden, errtypes.PermissionDenied("")},
-		{"wrong secret", http.StatusUnauthorized, http.StatusUnauthorized, errtypes.InvalidCredentials("")},
+		{"wrong secret", http.StatusUnauthorized, http.StatusUnauthorized, errtypes.PermissionDenied("")},
 		{"owner takes only Basic", http.StatusForbidden, http.StatusOK, nil},
+		{"refused by an owner without Basic", http.StatusForbidden, http.StatusUnauthorized, errtypes.PermissionDenied("")},
+		{"missing", http.StatusNotFound, http.StatusNotFound, errtypes.NotFound("")},
+		{"missing after the login", http.StatusUnauthorized, http.StatusNotFound, errtypes.NotFound("")},
+		{"owner is down", http.StatusServiceUnavailable, http.StatusServiceUnavailable, gowebdav.NewPathError("", "", http.StatusServiceUnavailable)},
+		{"owner is down after the login", http.StatusUnauthorized, http.StatusServiceUnavailable, gowebdav.NewPathError("", "", http.StatusServiceUnavailable)},
+		{"owner without Basic is down", http.StatusServiceUnavailable, http.StatusUnauthorized, gowebdav.NewPathError("", "", http.StatusServiceUnavailable)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			owner := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -122,6 +130,182 @@ func TestReceivedOwnerStatusOnFirstRequest(t *testing.T) {
 			if reflect.TypeOf(err) != reflect.TypeOf(tc.want) {
 				t.Fatalf("got %T (%v), want %T", err, err, tc.want)
 			}
+			if gowebdav.IsErrCode(tc.want, http.StatusServiceUnavailable) && !gowebdav.IsErrCode(err, http.StatusServiceUnavailable) {
+				t.Fatalf("got %v, want the owner's 503", err)
+			}
 		})
 	}
+}
+
+// gowebdav wraps the 401 of a GET one level deeper than the 401 of a PROPFIND or a PUT.
+func TestReceivedDownloadRefreshesRejectedClient(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		fresh int
+		want  error
+	}{
+		{"new credentials work", http.StatusOK, nil},
+		{"new credentials are rejected", http.StatusUnauthorized, errtypes.PermissionDenied("")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var gets []string
+			owner := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				auth := r.Header.Get("Authorization")
+				switch {
+				case r.Method == "PROPFIND":
+					writeReceivedWebDAVPropfind(w, true)
+				case auth == "Bearer stale":
+					gets = append(gets, auth)
+					w.WriteHeader(http.StatusUnauthorized)
+				case auth == "Bearer secret":
+					gets = append(gets, auth)
+					w.WriteHeader(tc.fresh)
+					_, _ = io.WriteString(w, "data")
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer owner.Close()
+			stampGateway(&mockReceivedGateway{shares: []*ocmpb.ReceivedShare{
+				testReceivedShare(strings.TrimPrefix(owner.URL, "http://"), "received", false),
+			}})
+			d := newTestReceivedDriver(t)
+			stale := d.newWebDAVClient(owner.URL, map[string]string{"Authorization": "Bearer stale"})
+			if err := d.ccache.Set("received", &cachedClient{client: stale, mode: modeBearer}); err != nil {
+				t.Fatal(err)
+			}
+			rc, err := d.Download(context.Background(), &provider.Reference{Path: "/received/a.txt"}, nil)
+			if reflect.TypeOf(err) != reflect.TypeOf(tc.want) {
+				t.Fatalf("got %T (%v), want %T", err, err, tc.want)
+			}
+			if want := []string{"Bearer stale", "Bearer secret"}; !reflect.DeepEqual(gets, want) {
+				t.Fatalf("GET credentials = %v, want %v", gets, want)
+			}
+			if tc.want != nil {
+				return
+			}
+			defer rc.Close()
+			body, err := io.ReadAll(rc)
+			if err != nil || string(body) != "data" {
+				t.Fatalf("body = %q, err = %v", body, err)
+			}
+		})
+	}
+}
+
+func TestReceivedUploadFinal401IsPermissionDenied(t *testing.T) {
+	for _, strict := range []bool{false, true} {
+		t.Run(fmt.Sprintf("strict=%v", strict), func(t *testing.T) {
+			puts := 0
+			var owner *httptest.Server
+			owner = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.URL.Path == "/.well-known/ocm":
+					w.Header().Set("Content-Type", "application/json")
+					offer := map[string]any{"enabled": true, "apiVersion": "1.2.0", "endPoint": owner.URL + "/ocm"}
+					if strict {
+						offer["tokenEndPoint"] = owner.URL + "/ocm/token"
+					}
+					_ = json.NewEncoder(w).Encode(offer)
+				case r.URL.Path == "/ocm/token":
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = io.WriteString(w, `{"access_token":"token","token_type":"Bearer","expires_in":3600}`)
+				case r.Method == http.MethodPut:
+					puts++
+					w.WriteHeader(http.StatusUnauthorized)
+				default:
+					writeReceivedWebDAVPropfind(w, true)
+				}
+			}))
+			defer owner.Close()
+			stampGateway(&mockReceivedGateway{shares: []*ocmpb.ReceivedShare{scriptedShare(owner, strict)}})
+
+			err := newTestReceivedDriver(t).Upload(context.Background(), &provider.Reference{Path: "/share-abc/a.txt"}, io.NopCloser(strings.NewReader("data")), nil)
+			if _, ok := err.(errtypes.PermissionDenied); !ok {
+				t.Fatalf("got %T (%v), want permission denied", err, err)
+			}
+			if puts != 2 {
+				t.Fatalf("owner got %d uploads, want 2", puts)
+			}
+		})
+	}
+}
+
+// A share that must exchange its token has no fallback, so the caller sees the answer of the token endpoint.
+func TestReceivedStrictExchangeRefusal(t *testing.T) {
+	ref := &provider.Reference{Path: "/share-abc/a.txt"}
+	ops := map[string]func(*driver) error{
+		"stat": func(d *driver) error { _, err := d.GetMD(context.Background(), ref, nil); return err },
+		"download": func(d *driver) error {
+			_, err := d.Download(context.Background(), ref, nil)
+			return err
+		},
+		"upload": func(d *driver) error {
+			return d.Upload(context.Background(), ref, io.NopCloser(strings.NewReader("data")), nil)
+		},
+	}
+	for _, tc := range []struct {
+		name, body string
+		status     int
+		denied     bool
+		cause      string
+	}{
+		{"unauthorized", "", http.StatusUnauthorized, true, "rejected by the sender"},
+		{"forbidden", "", http.StatusForbidden, true, "rejected by the sender"},
+		{"invalid grant", `{"error":"invalid_grant"}`, http.StatusBadRequest, true, "invalid_grant"},
+		{"bad request", `{"error":"invalid_request"}`, http.StatusBadRequest, false, "HTTP 400"},
+		{"outage", "", http.StatusServiceUnavailable, false, "HTTP 503"},
+	} {
+		for op, run := range ops {
+			t.Run(tc.name+"/"+op, func(t *testing.T) {
+				var owner *httptest.Server
+				owner = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					switch r.URL.Path {
+					case "/.well-known/ocm":
+						w.Header().Set("Content-Type", "application/json")
+						_ = json.NewEncoder(w).Encode(map[string]any{
+							"enabled": true, "apiVersion": "1.2.0", "endPoint": owner.URL + "/ocm",
+							"tokenEndPoint": owner.URL + "/ocm/token",
+						})
+					case "/ocm/token":
+						w.WriteHeader(tc.status)
+						_, _ = io.WriteString(w, tc.body)
+					default:
+						t.Errorf("owner got %s %s without an access token", r.Method, r.URL.Path)
+					}
+				}))
+				defer owner.Close()
+				stampGateway(&mockReceivedGateway{shares: []*ocmpb.ReceivedShare{scriptedShare(owner, true)}})
+
+				err := run(newTestReceivedDriver(t))
+				if err == nil {
+					t.Fatal("expected the token exchange to fail")
+				}
+				if _, denied := err.(errtypes.PermissionDenied); denied != tc.denied {
+					t.Fatalf("got %T (%v), want permission denied = %v", err, err, tc.denied)
+				}
+				if _, ok := err.(errtypes.IsInvalidCredentials); ok {
+					t.Fatalf("got %T (%v), which asks the local user to log in again", err, err)
+				}
+				if !strings.Contains(err.Error(), tc.cause) || strings.Contains(err.Error(), ocmShareSecret) {
+					t.Fatalf("error = %q, want cause %q and no secret", err, tc.cause)
+				}
+			})
+		}
+	}
+}
+
+func TestReceivedExchangeFailureKeepsCauseInLog(t *testing.T) {
+	script := &scriptedSender{tokenStatus: http.StatusServiceUnavailable}
+	srv := startScriptedSender(t, script)
+	stampGateway(&mockReceivedGateway{shares: []*ocmpb.ReceivedShare{scriptedShare(srv, false)}})
+	ctx, logs := loggedContext(t)
+
+	if _, _, _, err := newTestReceivedDriver(t).webdavClient(ctx, &provider.Reference{Path: "/share-abc"}); err != nil {
+		t.Fatalf("webdavClient: %v", err)
+	}
+	if !strings.Contains(logs.String(), "token exchange returned HTTP 503") {
+		t.Fatalf("logs miss the exchange failure cause: %s", logs)
+	}
+	assertLogMode(t, logs, modeBearer)
 }

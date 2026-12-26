@@ -163,6 +163,7 @@ func (d *driver) resolveOpportunistic(
 		}
 		d.rememberExchangeFailure(shareID)
 		appctx.GetLogger(ctx).Info().
+			Err(err).
 			Str("shareId", shareID).
 			Msg("OCM token exchange failed, trying shared secret")
 		return nil, nil
@@ -264,10 +265,19 @@ func (d *driver) selectLegacyWebDAVAuth(
 				Str("endpoint", endpoint).
 				Str("shareId", share.GetId().GetOpaqueId()).
 				Msg("failed accessing OCM share")
-			if denied, ok := ownerDenied(err2, "access").(errtypes.PermissionDenied); ok {
-				return "", nil, "", denied
+			// A 401 on Basic can mean that the owner takes only Bearer, so the
+			// Bearer answer then tells more about the share.
+			cause := err2
+			if isWebDAV401(err2) {
+				cause = err
 			}
-			return "", nil, "", errtypes.InvalidCredentials("error accessing OCM share: " + err2.Error())
+			if isWebDAV401(cause) {
+				return "", nil, "", errtypes.PermissionDenied("error accessing OCM share: " + cause.Error())
+			}
+			if gowebdav.IsErrNotFound(cause) {
+				return "", nil, "", errtypes.NotFound("remote OCM share")
+			}
+			return "", nil, "", ownerDenied(cause, "access")
 		}
 		authHdr = basicHdr
 		mode = modeLegacy
@@ -350,8 +360,8 @@ func (d *driver) openAttempt(
 // retryUnauthorized runs fn and, on HTTP 401, drops the cached client and
 // tries once more. An exchanged token that is still rejected falls back to
 // the legacy shared secret for one further attempt. A 401 from that legacy
-// attempt stays invalid credentials. Any other error, including a policy
-// violation, is returned as-is.
+// attempt is permission denied, because a new login of the local user cannot
+// correct it. Any other error, including a policy violation, is returned as-is.
 func retryUnauthorized[T any](
 	d *driver,
 	ctx context.Context,
@@ -384,7 +394,7 @@ func retryUnauthorized[T any](
 		return zero, nil, "", err
 	}
 	if mode != modeExchange {
-		return zero, nil, "", errtypes.InvalidCredentials(denied)
+		return zero, nil, "", errtypes.PermissionDenied(denied)
 	}
 
 	c, share, rel, _, err = d.openAttempt(ctx, ref, true, modeExchange)
@@ -394,7 +404,7 @@ func retryUnauthorized[T any](
 	got, err = fn(c, rel)
 	if err != nil {
 		if isWebDAV401(err) {
-			return zero, nil, "", errtypes.InvalidCredentials(denied)
+			return zero, nil, "", errtypes.PermissionDenied(denied)
 		}
 		return zero, nil, "", err
 	}
