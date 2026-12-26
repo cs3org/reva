@@ -39,6 +39,7 @@ import (
 	mockgateway "github.com/cs3org/go-cs3apis/mocks/github.com/cs3org/go-cs3apis/cs3/gateway/v1beta1"
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/mock"
+	rpcstatus "google.golang.org/grpc/status"
 
 	"github.com/cs3org/reva/v3/pkg/appctx"
 	"github.com/cs3org/reva/v3/pkg/permissions"
@@ -61,8 +62,8 @@ func TestCreateOCMShareLogsProviderError(t *testing.T) {
 	}, nil).Once()
 	gw.On("GetInfoByDomain", mock.Anything, mock.Anything).Return(nil, errors.New("connection failed")).Once()
 	for range 2 {
-		_, err := (&svc{}).createOCMShare(ctx, gw, nil, &userpb.UserId{Idp: "peer.example"}, "")
-		if err == nil || err.Error() != "error sending a grpc GetInfoByDomain request" {
+		_, err := (&svc{}).createOCMShare(ctx, gw, nil, &userpb.UserId{Idp: "peer.example"}, "", nil)
+		if err == nil || rpcstatus.Convert(err).Message() != "error sending a grpc GetInfoByDomain request" {
 			t.Fatalf("unexpected provider error: %v", err)
 		}
 	}

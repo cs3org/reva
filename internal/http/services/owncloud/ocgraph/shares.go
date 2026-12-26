@@ -39,6 +39,7 @@ import (
 	ocm "github.com/cs3org/go-cs3apis/cs3/sharing/ocm/v1beta1"
 	types "github.com/cs3org/go-cs3apis/cs3/types/v1beta1"
 	"github.com/pkg/errors"
+	rpcstatus "google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/fieldmaskpb"
 
 	collaboration "github.com/cs3org/go-cs3apis/cs3/sharing/collaboration/v1beta1"
@@ -207,7 +208,10 @@ func (s *svc) createOCMShare(ctx context.Context, gw gateway.GatewayAPIClient, r
 	if err != nil || recipientProviderInfo.GetStatus().GetCode() != rpc.Code_CODE_OK {
 		const msg = "error sending a grpc GetInfoByDomain request"
 		appctx.GetLogger(ctx).Error().Err(err).Str("status", recipientProviderInfo.GetStatus().GetMessage()).Msg(msg)
-		return nil, errors.New(msg)
+		if err != nil {
+			return nil, rpcstatus.Error(rpcstatus.Code(err), msg)
+		}
+		return nil, rpcstatus.Error(rpcCodeToGRPCCode(recipientProviderInfo.GetStatus().GetCode()), msg)
 	}
 
 	perm := UnifiedRoleToOCMPermissions(role)
@@ -228,11 +232,11 @@ func (s *svc) createOCMShare(ctx context.Context, gw gateway.GatewayAPIClient, r
 	})
 
 	if err != nil {
-		return nil, err
+		return nil, rpcstatus.Error(rpcstatus.Code(err), "failed to create remote share: "+err.Error())
 	}
 
 	if resp.Status.Code != rpc.Code_CODE_OK {
-		return nil, errors.New("failed to create remote share: " + resp.Status.Message)
+		return nil, rpcstatus.Error(rpcCodeToGRPCCode(resp.Status.Code), "failed to create remote share: "+resp.Status.Message)
 	}
 	return resp, nil
 }
@@ -328,8 +332,9 @@ func (s *svc) share(w http.ResponseWriter, r *http.Request) {
 	// Finally, we create the actual share for every requested recipient
 	for _, recipient := range invite.Recipients {
 		// We check if the sharee exists
-		if recipient.ObjectId == nil {
+		if recipient.ObjectId == nil || recipient.LibreGraphRecipientType == nil {
 			handleBadRequest(ctx, errors.New("missing recipient data"), w)
+			return
 		}
 		// If the recipient is a user or a group, we create a local share
 		switch *recipient.LibreGraphRecipientType {
@@ -618,6 +623,7 @@ func (s *svc) getSharedByMe(w http.ResponseWriter, r *http.Request) {
 
 	if utils.IsExternalUser(user) {
 		handleCustomError(ctx, errors.New("external accounts do not have permission to share"), http.StatusUnauthorized, w)
+		return
 	}
 
 	shares, err := gw.ListExistingShares(ctx, &collaboration.ListSharesRequest{

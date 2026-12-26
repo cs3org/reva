@@ -21,6 +21,8 @@ import (
 	libregraph "github.com/owncloud/libre-graph-api-go"
 	"github.com/pkg/errors"
 	"golang.org/x/sync/errgroup"
+	"google.golang.org/grpc/codes"
+	rpcstatus "google.golang.org/grpc/status"
 
 	"github.com/cs3org/reva/v3/pkg/appctx"
 	"github.com/cs3org/reva/v3/pkg/errtypes"
@@ -81,7 +83,7 @@ func (s *svc) getGenericShare(ctx context.Context, shareID string, resourceId *p
 		return nil, err
 	}
 
-	share, err := gw.GetShare(ctx, &collaborationv1beta1.GetShareRequest{
+	share, shareErr := gw.GetShare(ctx, &collaborationv1beta1.GetShareRequest{
 		Ref: &collaborationv1beta1.ShareReference{
 			Spec: &collaborationv1beta1.ShareReference_Id{
 				Id: &collaborationv1beta1.ShareId{
@@ -91,7 +93,7 @@ func (s *svc) getGenericShare(ctx context.Context, shareID string, resourceId *p
 		},
 	})
 
-	if err == nil && share != nil && share.Status.Code == rpcv1beta1.Code_CODE_OK {
+	if shareErr == nil && share != nil && share.Status.Code == rpcv1beta1.Code_CODE_OK {
 		if share.Share.ResourceId.StorageId != resourceId.StorageId || share.Share.ResourceId.OpaqueId != resourceId.OpaqueId {
 			log.Error().Str("share-id", shareID).Str("resource-id", resourceId.String()).Msg("share does not match resource id")
 			return nil, errtypes.BadRequest("share id does not match resource id")
@@ -103,7 +105,7 @@ func (s *svc) getGenericShare(ctx context.Context, shareID string, resourceId *p
 		}, nil
 	}
 
-	link, err := gw.GetPublicShare(ctx, &linkv1beta1.GetPublicShareRequest{
+	link, linkErr := gw.GetPublicShare(ctx, &linkv1beta1.GetPublicShareRequest{
 		Ref: &linkv1beta1.PublicShareReference{
 			Spec: &linkv1beta1.PublicShareReference_Id{
 				Id: &linkv1beta1.PublicShareId{
@@ -113,7 +115,7 @@ func (s *svc) getGenericShare(ctx context.Context, shareID string, resourceId *p
 		},
 	})
 
-	if err == nil && link != nil && link.Status.Code == rpcv1beta1.Code_CODE_OK {
+	if linkErr == nil && link != nil && link.Status.Code == rpcv1beta1.Code_CODE_OK {
 		if link.Share.ResourceId.StorageId != resourceId.StorageId || link.Share.ResourceId.OpaqueId != resourceId.OpaqueId {
 			log.Error().Str("share-id", shareID).Str("resource-id", resourceId.String()).Msg("link does not match resource id")
 			return nil, errtypes.BadRequest("share id does not match resource id")
@@ -124,6 +126,27 @@ func (s *svc) getGenericShare(ctx context.Context, shareID string, resourceId *p
 			ID:        shareID,
 			link:      link.Share,
 		}, nil
+	}
+
+	// Without OCM there may be no provider to ask.
+	if !s.c.OCMEnabled {
+		for _, lookup := range []struct {
+			err    error
+			status *rpcv1beta1.Status
+		}{{shareErr, share.GetStatus()}, {linkErr, link.GetStatus()}} {
+			code, msg := rpcCodeToGRPCCode(lookup.status.GetCode()), lookup.status.GetMessage()
+			if lookup.err != nil {
+				code, msg = rpcstatus.Code(lookup.err), lookup.err.Error()
+				// The user share provider returns a missing share as an error without a gRPC code, only its text tells.
+				if code == codes.Unknown && strings.Contains(msg, errtypes.NotFound("").Error()) {
+					code = codes.NotFound
+				}
+			}
+			if code != codes.NotFound {
+				return nil, rpcstatus.Error(code, "failed to look up share: "+msg)
+			}
+		}
+		return nil, rpcstatus.Error(codes.NotFound, "share not found")
 	}
 
 	ocm_share, err := gw.GetOCMShare(ctx, &ocm.GetOCMShareRequest{
@@ -148,7 +171,11 @@ func (s *svc) getGenericShare(ctx context.Context, shareID string, resourceId *p
 		}, nil
 	}
 
-	return nil, err
+	if err != nil {
+		return nil, rpcstatus.Error(codes.Internal, "failed to look up share: "+err.Error())
+	}
+	// Keep the status of the last lookup, so that a failed one is not answered as not found.
+	return nil, rpcstatus.Error(rpcCodeToGRPCCode(ocm_share.GetStatus().GetCode()), "failed to look up share: "+ocm_share.GetStatus().GetMessage())
 }
 
 func (s *svc) updateDrivePermissions(w http.ResponseWriter, r *http.Request) {
@@ -170,7 +197,7 @@ func (s *svc) updateDrivePermissions(w http.ResponseWriter, r *http.Request) {
 
 	genericShare, err := s.getGenericShare(ctx, shareID, resourceID)
 	if err != nil {
-		w.WriteHeader(http.StatusInternalServerError)
+		handleError(ctx, err, w)
 		return
 	}
 
@@ -229,7 +256,7 @@ func (s *svc) deleteDrivePermissions(w http.ResponseWriter, r *http.Request) {
 
 	genericShare, err := s.getGenericShare(ctx, shareID, resourceID)
 	if err != nil {
-		w.WriteHeader(http.StatusInternalServerError)
+		handleError(ctx, err, w)
 		return
 	}
 
@@ -342,8 +369,7 @@ func (s *svc) updateSharePermissions(ctx context.Context, w http.ResponseWriter,
 		}
 
 		if res.Status.Code != rpcv1beta1.Code_CODE_OK {
-			log.Error().Interface("response", res).Msg("error updating ocm share")
-			w.WriteHeader(http.StatusInternalServerError)
+			handleRpcStatus(ctx, res.Status, "ocgraph: failed to update ocm share", w)
 			return
 		}
 
@@ -443,11 +469,17 @@ func (s *svc) updateLinkPassword(w http.ResponseWriter, r *http.Request) {
 
 	shareOrLink, err := s.getGenericShare(ctx, shareID, resourceID)
 	if err != nil {
-		w.WriteHeader(http.StatusNotFound)
+		// A share of another resource is not a link of this one.
+		if _, ok := err.(errtypes.IsBadRequest); ok {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		handleError(ctx, err, w)
 		return
 	}
 	if shareOrLink.shareType != ShareTypeLink {
 		w.WriteHeader(http.StatusNotFound)
+		return
 	}
 
 	password := &libregraph.SharingLinkPassword{}
@@ -578,8 +610,7 @@ func (s *svc) deleteSharePermissions(ctx context.Context, w http.ResponseWriter,
 		w.WriteHeader(http.StatusInternalServerError)
 		return
 	} else if genericShare.shareType == ShareTypeOCMShare && res_ocm.Status.Code != rpcv1beta1.Code_CODE_OK {
-		log.Error().Interface("response", res_ocm).Msg("error removing ocm share")
-		w.WriteHeader(http.StatusInternalServerError)
+		handleRpcStatus(ctx, res_ocm.Status, "ocgraph: failed to remove ocm share", w)
 		return
 	}
 	w.WriteHeader(http.StatusOK)
@@ -978,20 +1009,6 @@ func (s *svc) getShareUpdate(ctx context.Context, permission *libregraph.Permiss
 
 func (s *svc) getOCMShareUpdateRequest(ctx context.Context, permission *libregraph.Permission, resourceType provider.ResourceType, id string) (*ocm.UpdateOCMShareRequest, error) {
 
-	perms, err := s.lgPermToCS3Perm(ctx, permission, resourceType)
-	if err != nil || perms == nil {
-		return nil, errors.New("Failed to extract permissions")
-	}
-
-	unifiedRole := CS3ResourcePermissionsToUnifiedRole(ctx, perms)
-	if unifiedRole == nil {
-		return nil, errors.New("Failed to map permissions to role")
-	}
-
-	permissions := UnifiedRoleToOCMPermissions(*unifiedRole.Id)
-	if permissions == nil {
-		return nil, errors.New("Failed to map role to ocm permissions")
-	}
 	shareRequest := &ocm.UpdateOCMShareRequest{
 		Ref: &ocm.ShareReference{
 			Spec: &ocm.ShareReference_Id{
@@ -1007,6 +1024,25 @@ func (s *svc) getOCMShareUpdateRequest(ctx context.Context, permission *libregra
 				Expiration: nullableTimeToCs3Timestamp(permission.ExpirationDateTime),
 			},
 		})
+		// Like for user shares, the date can change on its own.
+		if len(permission.Roles) == 0 {
+			return shareRequest, nil
+		}
+	}
+
+	perms, err := s.lgPermToCS3Perm(ctx, permission, resourceType)
+	if err != nil || perms == nil {
+		return nil, errors.New("Failed to extract permissions")
+	}
+
+	unifiedRole := CS3ResourcePermissionsToUnifiedRole(ctx, perms)
+	if unifiedRole == nil {
+		return nil, errors.New("Failed to map permissions to role")
+	}
+
+	permissions := UnifiedRoleToOCMPermissions(*unifiedRole.Id)
+	if permissions == nil {
+		return nil, errors.New("Failed to map role to ocm permissions")
 	}
 
 	shareRequest.Field = append(shareRequest.Field, &ocm.UpdateOCMShareRequest_UpdateField{
