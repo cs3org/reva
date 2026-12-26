@@ -101,7 +101,7 @@ func pathEnv(t *testing.T, typ provider.ResourceType) (*driver, *[]string) {
 	gw.EXPECT().Stat(mock.Anything, mock.Anything).RunAndReturn(
 		func(_ context.Context, req *provider.StatRequest, _ ...grpc.CallOption) (*provider.StatResponse, error) {
 			return &provider.StatResponse{Status: ok, Info: &provider.ResourceInfo{
-				Type: typ, Path: "/eos/owner/" + req.GetRef().GetResourceId().GetOpaqueId(),
+				Type: typ, Size: 10, Path: "/eos/owner/" + req.GetRef().GetResourceId().GetOpaqueId(),
 			}}, nil
 		}).Maybe()
 	gw.EXPECT().Delete(mock.Anything, mock.Anything).RunAndReturn(

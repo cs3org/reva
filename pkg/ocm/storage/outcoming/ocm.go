@@ -20,6 +20,7 @@ package outcoming
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -45,6 +46,7 @@ import (
 	"github.com/cs3org/reva/v3/pkg/appctx"
 	"github.com/cs3org/reva/v3/pkg/errtypes"
 	"github.com/cs3org/reva/v3/pkg/httpclient"
+	"github.com/cs3org/reva/v3/pkg/ocm/storage/internal/byterange"
 	"github.com/cs3org/reva/v3/pkg/rhttp/router"
 	"github.com/cs3org/reva/v3/pkg/service"
 	"github.com/cs3org/reva/v3/pkg/sharedconf"
@@ -319,20 +321,20 @@ func resolveOCMSharePath(resourcePath, shareName string, isContainer bool, rel s
 
 // translateOCMShareResourceToCS3Refs reads the share root once and resolves every path against it,
 // so the references of one request cannot come from two different locations of the shared folder.
-func (d *driver) translateOCMShareResourceToCS3Refs(ctx context.Context, share *ocmv1beta1.Share, rels ...string) ([]*provider.Reference, error) {
+func (d *driver) translateOCMShareResourceToCS3Refs(ctx context.Context, share *ocmv1beta1.Share, rels ...string) ([]*provider.Reference, *provider.ResourceInfo, error) {
 	info, err := d.stat(ctx, &provider.Reference{ResourceId: share.GetResourceId()})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	refs := make([]*provider.Reference, 0, len(rels))
 	for _, rel := range rels {
 		p, ok := resolveOCMSharePath(info.Path, share.GetName(), info.Type == provider.ResourceType_RESOURCE_TYPE_CONTAINER, rel)
 		if !ok {
-			return nil, errtypes.NotFound(rel)
+			return nil, nil, errtypes.NotFound(rel)
 		}
 		refs = append(refs, &provider.Reference{Path: p})
 	}
-	return refs, nil
+	return refs, info, nil
 }
 
 func (d *driver) CreateDir(ctx context.Context, ref *provider.Reference) error {
@@ -427,7 +429,7 @@ func (d *driver) Move(ctx context.Context, from, to *provider.Reference) error {
 	}
 
 	return d.opFromUser(ctx, share.Creator, func(ctx context.Context) error {
-		refs, err := d.translateOCMShareResourceToCS3Refs(ctx, share, fromRel, toRel)
+		refs, _, err := d.translateOCMShareResourceToCS3Refs(ctx, share, fromRel, toRel)
 		if err != nil {
 			return err
 		}
@@ -484,7 +486,7 @@ func (d *driver) opFromUser(ctx context.Context, userID *userv1beta1.UserId, f f
 
 func (d *driver) unwrappedOpFromShareCreator(ctx context.Context, share *ocmv1beta1.Share, rel string, f func(ctx context.Context, ref *provider.Reference) error) error {
 	return d.opFromUser(ctx, share.Creator, func(ctx context.Context) error {
-		refs, err := d.translateOCMShareResourceToCS3Refs(ctx, share, rel)
+		refs, _, err := d.translateOCMShareResourceToCS3Refs(ctx, share, rel)
 		if err != nil {
 			return err
 		}
@@ -686,8 +688,8 @@ func getDownloadProtocol(protocols []*gateway.FileDownloadProtocol, lst []string
 }
 
 func (d *driver) Download(ctx context.Context, ref *provider.Reference, ranges []storage.Range) (io.ReadCloser, error) {
-	if len(ranges) > 0 {
-		return nil, errtypes.NotSupported("Download with ranges is not supported with this storage driver")
+	if err := byterange.Validate(ranges); err != nil {
+		return nil, err
 	}
 	share, rel, err := d.shareAndRelativePathFromRef(ctx, ref)
 	if err != nil {
@@ -695,12 +697,16 @@ func (d *driver) Download(ctx context.Context, ref *provider.Reference, ranges [
 	}
 
 	var r io.ReadCloser
-	if err := d.unwrappedOpFromShareCreator(ctx, share, rel, func(ctx context.Context, newRef *provider.Reference) error {
-		gw, err := service.Gateway(ctx)
+	if err := d.opFromUser(ctx, share.Creator, func(ownerCtx context.Context) error {
+		refs, root, err := d.translateOCMShareResourceToCS3Refs(ownerCtx, share, rel)
 		if err != nil {
 			return err
 		}
-		initRes, err := gw.InitiateFileDownload(ctx, &provider.InitiateFileDownloadRequest{Ref: newRef})
+		gw, err := service.Gateway(ownerCtx)
+		if err != nil {
+			return err
+		}
+		initRes, err := gw.InitiateFileDownload(ownerCtx, &provider.InitiateFileDownloadRequest{Ref: refs[0]})
 		switch {
 		case err != nil:
 			return err
@@ -715,18 +721,35 @@ func (d *driver) Download(ctx context.Context, ref *provider.Reference, ranges [
 			return errtypes.InternalError("simple download not supported")
 		}
 
-		httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+		// The owner context has the credentials but not the caller's cancellation.
+		transferCtx := appctx.ContextSetToken(ctx, appctx.ContextMustGetToken(ownerCtx))
+		httpReq, err := http.NewRequestWithContext(transferCtx, http.MethodGet, endpoint, nil)
 		if err != nil {
 			return err
 		}
 		httpReq.Header.Set(datagateway.TokenTransportHeader, token)
 
-		httpRes, err := httpclient.New().Do(httpReq) //nolint:golint,bodyclose
+		client := httpclient.New()
+		if len(ranges) == 1 {
+			rg := ranges[0]
+			httpReq.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", rg.Start, rg.Start+rg.Length-1))
+			client.GetNativeHTTP().CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		}
+		httpRes, err := client.Do(httpReq)
 		if err != nil {
 			return err
 		}
 
-		if httpRes.StatusCode != http.StatusOK {
+		if len(ranges) == 1 {
+			var size *uint64
+			if root.Type == provider.ResourceType_RESOURCE_TYPE_FILE {
+				size = &root.Size
+			}
+			if err := byterange.CheckResponse(httpRes, ranges[0], size); err != nil {
+				return err
+			}
+		} else if httpRes.StatusCode != http.StatusOK {
+			httpRes.Body.Close()
 			return errors.New(httpRes.Status)
 		}
 		r = httpRes.Body
