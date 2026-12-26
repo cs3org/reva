@@ -32,6 +32,7 @@ import (
 	"github.com/cs3org/reva/v3/pkg/ocm/invite/repository/registry"
 	"github.com/cs3org/reva/v3/pkg/utils"
 	"github.com/cs3org/reva/v3/pkg/utils/list"
+	"google.golang.org/protobuf/proto"
 )
 
 func init() {
@@ -138,7 +139,9 @@ func (m *manager) AddRemoteUser(ctx context.Context, initiator *userpb.UserId, r
 		}
 	}
 
-	m.acceptedUsers[key] = append(acceptedUsers, remoteUser)
+	stored := proto.CloneOf(remoteUser)
+	stored.Id.Idp = strings.ToLower(stored.Id.Idp)
+	m.acceptedUsers[key] = append(acceptedUsers, stored)
 	return nil
 }
 
@@ -163,8 +166,8 @@ func (m *manager) GetRemoteUser(ctx context.Context, initiator *userpb.UserId, r
 			}
 			continue
 		}
-		if (acceptedUser.Id.GetOpaqueId() == remoteUserID.OpaqueId) && (remoteUserID.Idp == "" || strings.EqualFold(acceptedUser.Id.GetIdp(), remoteUserID.Idp)) {
-			return acceptedUser, nil
+		if acceptedUser.Id.OpaqueId == remoteUserID.OpaqueId && strings.EqualFold(acceptedUser.Id.Idp, remoteUserID.Idp) {
+			return proto.CloneOf(acceptedUser), nil
 		}
 	}
 	return nil, errtypes.NotFound(remoteUserID.OpaqueId)
@@ -190,7 +193,7 @@ func (m *manager) FindRemoteUsers(ctx context.Context, initiator *userpb.UserId,
 			continue
 		}
 		if query == "" || userContains(acceptedUser, query) {
-			users = append(users, acceptedUser)
+			users = append(users, proto.CloneOf(acceptedUser))
 		}
 	}
 	return users, nil
@@ -228,7 +231,7 @@ func (m *manager) DeleteRemoteUser(ctx context.Context, initiator *userpb.UserId
 			}
 			continue
 		}
-		if (user.Id.GetOpaqueId() == remoteUser.OpaqueId) && (remoteUser.Idp == "" || strings.EqualFold(user.Id.GetIdp(), remoteUser.Idp)) {
+		if user.Id.OpaqueId == remoteUser.OpaqueId && strings.EqualFold(user.Id.Idp, remoteUser.Idp) {
 			m.acceptedUsers[key] = list.Remove(acceptedUsers, i)
 			return true, nil
 		}

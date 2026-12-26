@@ -33,8 +33,8 @@ import (
 // storage access, so invalid input never writes or locks. Stored records are
 // untrusted too: malformed rows are skipped or surfaced as internal errors
 // instead of crashing lookups. Initiator keys are the unmodified opaque ids
-// as provided; whether an empty Idp acts as a wildcard in GetRemoteUser and
-// DeleteRemoteUser depends on the driver.
+// as provided. GetRemoteUser and DeleteRemoteUser match the opaque id exactly
+// and the Idp case-insensitively; an empty Idp is not a wildcard.
 type Repository interface {
 	// AddToken stores the token in the repository.
 	AddToken(ctx context.Context, token *invitepb.InviteToken) error

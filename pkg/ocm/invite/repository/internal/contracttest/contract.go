@@ -39,8 +39,7 @@ import (
 // Run exercises the invite.Repository contract against a repository produced
 // by newRepository: caller-input validation, the valid CRUD flows, and the
 // record-matching guarantees that do not depend on the storage backend.
-// Backend-specific behavior (wildcard versus exact Idp matching, expiry
-// policy) is covered by the adapter test packages, not here.
+// The adapter test packages cover backend-specific expiry policies.
 func Run(t *testing.T, newRepository func(*testing.T) invite.Repository) {
 	t.Helper()
 
@@ -458,6 +457,124 @@ func Run(t *testing.T, newRepository func(*testing.T) invite.Repository) {
 		}
 		if _, err := repo.GetRemoteUser(ctx, newInitiator(), alice.Id); err != nil {
 			t.Fatalf("record disappeared after a no-op delete: %v", err)
+		}
+	})
+
+	t.Run("ExactIdpMatching", func(t *testing.T) {
+		repo := newRepository(t)
+		initiator := newInitiator()
+		siblings := []*userpb.User{
+			newRemoteUser("alice", "one.example.com"),
+			newRemoteUser("alice", "one.example.com:8443"),
+		}
+		for _, user := range siblings {
+			if err := repo.AddRemoteUser(ctx, initiator, user); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		empty := newRemoteUser("alice", "")
+		for _, id := range []*userpb.UserId{empty.Id, newRemoteUser("alice", "two.example.com").Id} {
+			_, err := repo.GetRemoteUser(ctx, initiator, id)
+			assertNotFound(t, err)
+			if changed, err := repo.DeleteRemoteUser(ctx, initiator, id); err != nil || changed {
+				t.Fatalf("delete missing %v: changed=%v, err=%v", id, changed, err)
+			}
+		}
+
+		if err := repo.AddRemoteUser(ctx, initiator, empty); err != nil {
+			t.Fatal(err)
+		}
+		got, err := repo.GetRemoteUser(ctx, initiator, empty.Id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertUsersEqual(t, got, empty)
+		if changed, err := repo.DeleteRemoteUser(ctx, initiator, empty.Id); err != nil || !changed {
+			t.Fatalf("delete empty provider: changed=%v, err=%v", changed, err)
+		}
+		_, err = repo.GetRemoteUser(ctx, initiator, empty.Id)
+		assertNotFound(t, err)
+		for _, sibling := range siblings {
+			got, err := repo.GetRemoteUser(ctx, initiator, sibling.Id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertUsersEqual(t, got, sibling)
+		}
+	})
+
+	t.Run("ExactIdentityAndPartialSearch", func(t *testing.T) {
+		repo := newRepository(t)
+		initiator := newInitiator()
+		const host = "cloud.example.org"
+		ids := []string{"Alice", "alice", "Alice ", "Alice@cloud.example.org", "Álice", "A\u0301lice"}
+		for _, id := range ids {
+			if err := repo.AddRemoteUser(ctx, initiator, newRemoteUser(id, host)); err != nil {
+				t.Fatalf("add %q: %v", id, err)
+			}
+		}
+		users, err := repo.FindRemoteUsers(ctx, initiator, "lice")
+		if err != nil || len(users) != len(ids) {
+			t.Fatalf("partial search: got %d users, %v", len(users), err)
+		}
+		_, err = repo.GetRemoteUser(ctx, initiator, &userpb.UserId{OpaqueId: "lice", Idp: host})
+		assertNotFound(t, err)
+
+		alice := newRemoteUser("Alice", host)
+		for _, key := range []string{"Initiator", "initiator "} {
+			other := newInitiator()
+			other.OpaqueId = key
+			_, err := repo.GetRemoteUser(ctx, other, alice.Id)
+			assertNotFound(t, err)
+			if users, err := repo.FindRemoteUsers(ctx, other, ""); err != nil || len(users) != 0 {
+				t.Fatalf("find as %q: got %d users, %v", key, len(users), err)
+			}
+			if changed, err := repo.DeleteRemoteUser(ctx, other, alice.Id); err != nil || changed {
+				t.Fatalf("delete as %q: changed=%v, err=%v", key, changed, err)
+			}
+		}
+		if changed, err := repo.DeleteRemoteUser(ctx, initiator, alice.Id); err != nil || !changed {
+			t.Fatalf("delete Alice: changed=%v, err=%v", changed, err)
+		}
+		_, err = repo.GetRemoteUser(ctx, initiator, alice.Id)
+		assertNotFound(t, err)
+		for _, id := range ids[1:] {
+			want := newRemoteUser(id, host)
+			got, err := repo.GetRemoteUser(ctx, initiator, want.Id)
+			if err != nil {
+				t.Fatalf("get %q: %v", id, err)
+			}
+			assertUsersEqual(t, got, want)
+		}
+	})
+
+	t.Run("StoredIdentityIsIndependentOfCaller", func(t *testing.T) {
+		repo := newRepository(t)
+		initiator := newInitiator()
+		user := newRemoteUser("Alice@Cloud.Example.org", "Cloud.Example.org:8443")
+		want := proto.CloneOf(user)
+		if err := repo.AddRemoteUser(ctx, initiator, user); err != nil {
+			t.Fatal(err)
+		}
+		assertUsersEqual(t, user, want)
+		want.Id.Idp = "cloud.example.org:8443"
+		user.Id.OpaqueId = "changed"
+		got, err := repo.GetRemoteUser(ctx, initiator, want.Id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertUsersEqual(t, got, want)
+		got.Id.Idp = ""
+		users, err := repo.FindRemoteUsers(ctx, initiator, "")
+		if err != nil || len(users) != 1 {
+			t.Fatalf("find: got %d users, %v", len(users), err)
+		}
+		assertUsersEqual(t, users[0], want)
+		users[0].Id.OpaqueId = "changed"
+		id := &userpb.UserId{OpaqueId: want.Id.OpaqueId, Idp: "CLOUD.example.org:8443"}
+		if changed, err := repo.DeleteRemoteUser(ctx, initiator, id); err != nil || !changed {
+			t.Fatalf("delete by original identity: changed=%v, err=%v", changed, err)
 		}
 	})
 
