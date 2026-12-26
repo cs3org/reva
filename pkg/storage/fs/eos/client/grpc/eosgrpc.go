@@ -25,7 +25,7 @@ package eosgrpc
 import (
 	"context"
 	"crypto/x509"
-	"fmt"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -36,8 +36,6 @@ import (
 	"github.com/cs3org/reva/v3/pkg/storage"
 	eosclient "github.com/cs3org/reva/v3/pkg/storage/fs/eos/client"
 	"github.com/cs3org/reva/v3/pkg/trace"
-	"github.com/google/uuid"
-	"github.com/pkg/errors"
 	"github.com/rs/zerolog"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
@@ -265,44 +263,42 @@ func (c *Client) initMDRequest(ctx context.Context, auth eosclient.Authorization
 	return rq, nil
 }
 
-// Read reads a file from the mgm and returns a handle to read it
-// This handle could be directly the body of the response or a local tmp file
-//
-//	returning a handle to the body is nice, yet it gives less control on the transaction
-//	itself, e.g. strange timeouts or TCP issues may be more difficult to trace
-//
-// Let's consider this experimental for the moment, maybe I'll like to add a config
-// parameter to choose between the two behaviours.
+type tempReadFile struct{ *os.File }
+
+func (f tempReadFile) Close() error {
+	return errors.Join(f.File.Close(), os.Remove(f.Name()))
+}
+
+// Read returns the HTTP body or a temporary file. The caller must close the reader.
 func (c *Client) Read(ctx context.Context, auth eosclient.Authorization, path string, ranges []storage.Range) (io.ReadCloser, error) {
 	log := appctx.GetLogger(ctx)
 	log.Info().Str("func", "Read").Any("Ranges", ranges).Str("uid,gid", auth.Role.UID+","+auth.Role.GID).Str("path", path).Msg("")
 
-	var localTarget string
-	var err error
-	var localfile io.WriteCloser
-	localfile = nil
-
+	var dst io.WriteCloser
+	var temp tempReadFile
 	if c.opt.ReadUsesLocalTemp {
-		rand := "eosread-" + uuid.New().String()
-		localTarget := fmt.Sprintf("%s/%s", c.opt.CacheDirectory, rand)
-		defer os.RemoveAll(localTarget)
-
-		log.Info().Str("func", "Read").Str("uid,gid", auth.Role.UID+","+auth.Role.GID).Str("path", path).Str("tempfile", localTarget).Msg("")
-		localfile, err = os.Create(localTarget)
+		file, err := os.CreateTemp(c.opt.CacheDirectory, "eosread-")
 		if err != nil {
 			log.Error().Str("func", "Read").Str("path", path).Str("uid,gid", auth.Role.UID+","+auth.Role.GID).Str("err", err.Error()).Msg("")
-			return nil, errtypes.InternalError(fmt.Sprintf("can't open local temp file '%s'", localTarget))
+			return nil, errtypes.InternalError("can't create local temp file")
 		}
+		temp.File = file
+		dst = file
 	}
 
-	bodystream, err := c.httpcl.GETFile(ctx, auth.Role.UID, auth, path, localfile, ranges)
+	body, err := c.httpcl.GETFile(ctx, auth.Role.UID, auth, path, dst, ranges)
+	if err == nil && dst != nil {
+		_, err = temp.Seek(0, io.SeekStart)
+		body = temp
+	}
 	if err != nil {
+		if dst != nil {
+			err = errors.Join(err, temp.Close())
+		}
 		log.Error().Str("func", "Read").Str("path", path).Str("uid,gid", auth.Role.UID+","+auth.Role.GID).Str("err", err.Error()).Msg("")
-		return nil, errtypes.InternalError(fmt.Sprintf("can't GET local cache file '%s'", localTarget))
+		return nil, errtypes.InternalError("can't read file from EOS")
 	}
-
-	return bodystream, nil
-	// return os.Open(localTarget)
+	return body, nil
 }
 
 // Write writes a file to the mgm
