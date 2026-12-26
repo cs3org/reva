@@ -44,6 +44,7 @@ import (
 	"github.com/cs3org/reva/v3/pkg/ocm/client"
 	"github.com/cs3org/reva/v3/pkg/ocm/httpsig"
 	"github.com/cs3org/reva/v3/pkg/ocm/providerdomain"
+	"github.com/cs3org/reva/v3/pkg/ocm/storage/internal/byterange"
 	"github.com/cs3org/reva/v3/pkg/rhttp/router"
 	"github.com/cs3org/reva/v3/pkg/service"
 	"github.com/cs3org/reva/v3/pkg/sharedconf"
@@ -162,17 +163,51 @@ func New(ctx context.Context, m map[string]any) (storage.FS, error) {
 
 func (d *driver) newWebDAVClient(endpoint string, headers map[string]string) *gowebdav.Client {
 	// The default gowebdav auth sends the first request of a new client two times, so an upload writes the file two times.
-	// The interceptor runs after BasicAuth, so these headers replace its empty Basic header.
 	c := gowebdav.NewAuthClient(endpoint, gowebdav.NewPreemptiveAuth(&gowebdav.BasicAuth{}))
-	c.SetInterceptor(func(_ string, rq *http.Request) {
-		for key, value := range headers {
-			rq.Header.Set(key, value)
-		}
-		// A redirected write becomes a GET, and its 200 looks like a successful write.
-		rq.Header.Set(gowebdav.XInhibitRedirect, "1")
-	})
-	c.SetTransport(d.webdavTransport)
+	// A redirected write becomes a GET, and its 200 looks like a successful write.
+	c.SetHeader(gowebdav.XInhibitRedirect, "1")
+	transport := d.webdavTransport
+	if transport == nil {
+		transport = http.DefaultTransport
+	}
+	c.SetTransport(webDAVTransport{transport, headers})
 	return c
+}
+
+type rangeKey struct{}
+
+type webDAVTransport struct {
+	base    http.RoundTripper
+	headers map[string]string
+}
+
+func (t webDAVTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	// The transport runs after BasicAuth, so these headers replace its empty Basic header.
+	req = req.Clone(req.Context())
+	for key, value := range t.headers {
+		req.Header.Set(key, value)
+	}
+	res, err := t.base.RoundTrip(req)
+	if err != nil {
+		return nil, err
+	}
+	// ReadStreamRange discards response headers and silently slices a 200.
+	r, ok := req.Context().Value(rangeKey{}).(storage.Range)
+	if !ok {
+		return res, nil
+	}
+	switch res.StatusCode {
+	case http.StatusOK, http.StatusPartialContent:
+		if err := byterange.CheckResponse(res, r, nil); err != nil {
+			return nil, err
+		}
+	case http.StatusRequestedRangeNotSatisfiable:
+		if unsatisfied, ok := byterange.NoOverlap(res, r); ok {
+			res.Body.Close()
+			return nil, unsatisfied
+		}
+	}
+	return res, nil
 }
 
 func shareInfoFromPath(path string) (*ocmpb.ShareId, string) {
@@ -656,10 +691,27 @@ func (d *driver) withExchangeDownloadOpenRetry(ctx context.Context, ref *provide
 }
 
 func (d *driver) Download(ctx context.Context, ref *provider.Reference, ranges []storage.Range) (io.ReadCloser, error) {
-	if len(ranges) > 0 {
-		return nil, errtypes.NotSupported("Download with ranges is not supported with this storage driver")
+	if err := byterange.Validate(ranges); err != nil {
+		return nil, err
 	}
 	return d.withExchangeDownloadOpenRetry(ctx, ref, func(c *gowebdav.Client, rel string) (io.ReadCloser, error) {
+		if len(ranges) == 1 {
+			r := ranges[0]
+			// Only the interceptor is local to the copy. SetTransport would change the cached HTTP client.
+			scoped := *c
+			scoped.SetInterceptor(func(_ string, req *http.Request) {
+				*req = *req.WithContext(context.WithValue(ctx, rangeKey{}, r))
+			})
+			rc, err := scoped.ReadStreamRange(rel, r.Start, r.Length)
+			var unsatisfied byterange.Unsatisfiable
+			if errors.As(err, &unsatisfied) {
+				return nil, unsatisfied
+			}
+			if gowebdav.IsErrNotFound(err) {
+				return nil, errtypes.NotFound(ref.GetPath())
+			}
+			return rc, ownerDenied(err, "download")
+		}
 		rc, err := c.ReadStream(rel)
 		return rc, ownerDenied(err, "download")
 	})
