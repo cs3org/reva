@@ -36,8 +36,7 @@ import (
 // users.
 var ErrSeeker = errors.New("seeker can't seek")
 
-// ErrNoOverlap is returned by serveContent's parseRange if first-byte-pos of
-// all of the byte-range-spec values is greater than the content size.
+// ErrNoOverlap indicates that none of the ranges overlap the content.
 var ErrNoOverlap = errors.New("invalid range: failed to overlap")
 
 // ParseRange parses a Range header string as per RFC 7233.
@@ -70,14 +69,16 @@ func ParseRange(s string, size int64) ([]storage.Range, error) {
 			// If no start is specified, end specifies the
 			// range start relative to the end of the file.
 			i, err := strconv.ParseInt(end, 10, 64)
-			if err != nil {
+			if err != nil || i < 0 {
 				return nil, errors.New("invalid range")
 			}
-			if i > size {
-				i = size
+			i = min(i, size)
+			if i == 0 {
+				noOverlap = true
+				continue
 			}
 			r.Start = size - i
-			r.Length = size - r.Start
+			r.Length = i
 		} else {
 			i, err := strconv.ParseInt(start, 10, 64)
 			if err != nil || i < 0 {
