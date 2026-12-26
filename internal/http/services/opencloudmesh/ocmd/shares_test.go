@@ -1008,6 +1008,7 @@ func TestCreateShareAsksIfFileIsFolder(t *testing.T) {
 		isDir    bool
 		noAnswer bool
 		cutOff   bool
+		redirect bool
 		wantAsks int
 		want     ocm.SharedResourceType
 	}{
@@ -1015,6 +1016,7 @@ func TestCreateShareAsksIfFileIsFolder(t *testing.T) {
 		{name: "file", protocol: webdav(nextcloud), wantAsks: 1, want: file},
 		{name: "no answer in time", protocol: webdav(nextcloud), isDir: true, noAnswer: true, wantAsks: 1, want: file},
 		{name: "answer cut off", protocol: webdav(nextcloud), isDir: true, cutOff: true, wantAsks: 1, want: file},
+		{name: "redirect is not followed", protocol: webdav(nextcloud), isDir: true, redirect: true, wantAsks: 1, want: file},
 		{name: "not Nextcloud", protocol: webdav("item"), isDir: true, want: file},
 		{name: "with requirements", protocol: webdav(nextcloud, "must-exchange-token"), isDir: true, want: file},
 	}
@@ -1035,6 +1037,9 @@ func TestCreateShareAsksIfFileIsFolder(t *testing.T) {
 				}
 				if tt.cutOff {
 					return &http.Response{StatusCode: http.StatusMultiStatus, Body: http.NoBody}, nil
+				}
+				if tt.redirect {
+					return &http.Response{StatusCode: http.StatusFound, Header: http.Header{"Location": {"/elsewhere"}}, Body: http.NoBody}, nil
 				}
 				return base.RoundTrip(r)
 			})

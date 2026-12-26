@@ -187,10 +187,7 @@ func (c *OCMClient) postNotification(ctx context.Context, endpoint string, body 
 	if err := key.Sign(req, body); err != nil {
 		return nil, fmt.Errorf("error signing request: %w", err)
 	}
-	// The signature covers this URL only, so redirects are not followed.
-	noRedirect := *c.client
-	noRedirect.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	resp, err := noRedirect.Do(req)
+	resp, err := c.doNoRedirect(req)
 	if err != nil {
 		return nil, err
 	}

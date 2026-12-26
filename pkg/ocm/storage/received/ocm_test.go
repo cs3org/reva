@@ -2287,7 +2287,9 @@ func assertReceivedLiveRedirect(t *testing.T, d *driver, rawURL, text string) {
 	_, err := d.ocmClient.Discover(ctx, rawURL)
 	assertReceivedPolicyText(t, "ocm redirect", err, text)
 	_, err = d.newWebDAVClient(rawURL, nil).Stat("")
-	assertReceivedPolicyText(t, "webdav redirect", err, text)
+	if !gowebdav.IsErrCode(err, http.StatusFound) {
+		t.Fatalf("webdav redirect = %v, want the 302 of the owner", err)
+	}
 }
 
 type getUserGuard struct {

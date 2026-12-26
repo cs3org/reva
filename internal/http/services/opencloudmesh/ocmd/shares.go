@@ -322,7 +322,10 @@ func (h *sharesHandler) CreateShare(w http.ResponseWriter, r *http.Request) {
 		// check the type. With requirements the secret alone doesn't open it. A CERNBox would refuse the question,
 		// there the share exists only after our answer.
 		c := gowebdav.NewAuthClient(dav.Uri, gowebdav.NewPreemptiveAuth(&gowebdav.BasicAuth{}))
-		c.SetInterceptor(func(_ string, rq *http.Request) { rq.SetBasicAuth(dav.SharedSecret, "") })
+		c.SetInterceptor(func(_ string, rq *http.Request) {
+			rq.SetBasicAuth(dav.SharedSecret, "")
+			rq.Header.Set(gowebdav.XInhibitRedirect, "1")
+		})
 		c.SetTransport(h.webdavTransport)
 		c.SetTimeout(3 * time.Second) // Nextcloud waits 5 seconds for our answer
 		target, err := c.Stat("")
