@@ -20,8 +20,11 @@ import (
 	"github.com/cs3org/reva/v3/pkg/permissions"
 
 	"github.com/cs3org/reva/v3/pkg/appctx"
+	"github.com/cs3org/reva/v3/pkg/errtypes"
 	invitesql "github.com/cs3org/reva/v3/pkg/ocm/invite/repository/sql"
 	"github.com/cs3org/reva/v3/pkg/ocm/share"
+	"github.com/stretchr/testify/require"
+	"golang.org/x/sync/errgroup"
 	"google.golang.org/genproto/protobuf/field_mask"
 	"google.golang.org/protobuf/proto"
 )
@@ -401,6 +404,163 @@ func TestGetOCMShareByIdAllowsFederatedGrantee(t *testing.T) {
 	}
 }
 
+func TestOCMOutgoingIdentities(t *testing.T) {
+	m := openGrants(t)
+	ctx := getUserContext("Creator")
+	creator := appctx.ContextMustGetUser(ctx)
+	owner := &userpb.User{Id: &userpb.UserId{OpaqueId: "Owner@Local"}}
+	const opaque = "Éva@Peer.example:8443"
+	grantee := getUserOcmShareGrantee(opaque)
+	grantee.GetUserId().Idp = "PEER.example:8443"
+	s := getOcmShare(getOcmAccessMethods("viewer"), grantee, creator.Id, getResourceId(), "first")
+	s.Owner = owner.Id
+	stored, err := storeOcmShareWithID(m, ctx, s)
+	require.NoError(t, err)
+	require.Equal(t, "PEER.example:8443", grantee.GetUserId().Idp)
+	require.Equal(t, "peer.example:8443", stored.Grantee.GetUserId().Idp)
+
+	key := &ocm.ShareKey{Owner: owner.Id, ResourceId: s.ResourceId, Grantee: getUserOcmShareGrantee(opaque)}
+	key.Grantee.GetUserId().Idp = "Peer.EXAMPLE:8443"
+	ref := &ocm.ShareReference{Spec: &ocm.ShareReference_Key{Key: key}}
+	got, err := m.GetShare(ctx, creator, ref)
+	require.NoError(t, err)
+	require.Equal(t, opaque, got.Grantee.GetUserId().OpaqueId)
+	require.Equal(t, "peer.example:8443", got.Grantee.GetUserId().Idp)
+	require.Equal(t, "Owner@Local", got.Owner.OpaqueId)
+	require.Equal(t, "Creator", got.Creator.OpaqueId)
+
+	byID := &ocm.ShareReference{Spec: &ocm.ShareReference_Id{Id: stored.Id}}
+	remote := &userpb.User{Id: &userpb.UserId{OpaqueId: opaque, Idp: "Peer.example:8443", Type: userpb.UserType_USER_TYPE_FEDERATED}}
+	_, err = m.GetShare(ctx, remote, byID)
+	require.NoError(t, err)
+	remote.Id.Idp = "peer.example"
+	_, err = m.GetShare(ctx, remote, byID)
+	require.ErrorIs(t, err, share.ErrShareNotFound)
+	remote.Id.OpaqueId = owner.Id.OpaqueId
+	_, err = m.GetShare(ctx, remote, byID)
+	require.ErrorIs(t, err, share.ErrShareNotFound)
+
+	other := proto.CloneOf(s)
+	other.Creator = &userpb.UserId{OpaqueId: "creator"}
+	other.Token = "second"
+	other.Grantee.GetUserId().Idp = "peer.example:8443"
+	_, err = storeOcmShareWithID(m, ctx, other)
+	require.NoError(t, err)
+	filter := share.ResourceIDFilter(s.ResourceId)
+	active, err := m.ListShares(ctx, owner, []*ocm.ListOCMSharesRequest_Filter{filter})
+	require.NoError(t, err)
+	require.Len(t, active, 2)
+	active, err = m.ListShares(ctx, owner, []*ocm.ListOCMSharesRequest_Filter{
+		filter, share.ResourceIDFilter(&provider.ResourceId{StorageId: "other", OpaqueId: s.ResourceId.OpaqueId}),
+		{Term: &ocm.ListOCMSharesRequest_Filter_Creator{Creator: creator.Id}},
+	})
+	require.NoError(t, err)
+	require.Len(t, active, 1)
+	require.Equal(t, stored.Id.OpaqueId, active[0].Id.OpaqueId)
+	removed, err := m.DeleteShare(ctx, owner, ref)
+	require.NoError(t, err)
+	require.Equal(t, stored.Id.OpaqueId, removed.Id.OpaqueId)
+	active, err = m.ListShares(ctx, owner, []*ocm.ListOCMSharesRequest_Filter{filter})
+	require.NoError(t, err)
+	require.Len(t, active, 1)
+	require.Equal(t, other.Id.OpaqueId, active[0].Id.OpaqueId)
+}
+
+func TestOCMShareAfterRemoteAcceptance(t *testing.T) {
+	m := openGrants(t)
+	ctx := getUserContext("owner")
+	owner := appctx.ContextMustGetUser(ctx)
+	grantee := getUserOcmShareGrantee("Alice")
+	grantee.GetUserId().Idp = "peer.example"
+	key := &ocm.ShareKey{Owner: owner.Id, ResourceId: getResourceId(), Grantee: grantee}
+	ref := &ocm.ShareReference{Spec: &ocm.ShareReference_Key{Key: key}}
+	accepted := []*ocm.Share{
+		getOcmShare(getOcmAccessMethods("viewer"), grantee, owner.Id, key.ResourceId, "first"),
+		getOcmShare(getOcmAccessMethods("editor"), grantee, owner.Id, key.ResourceId, "second"),
+	}
+	for _, s := range accepted {
+		_, err := m.GetShare(ctx, owner, ref)
+		require.ErrorIs(t, err, share.ErrShareNotFound)
+		s.Id, err = m.GenerateID(ctx)
+		require.NoError(t, err)
+	}
+	require.NotEqual(t, accepted[0].Id.OpaqueId, accepted[1].Id.OpaqueId)
+
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	var stores errgroup.Group
+	for _, s := range accepted {
+		stores.Go(func() error {
+			_, err := m.StoreShare(canceled, s)
+			return err
+		})
+	}
+	require.NoError(t, stores.Wait())
+	for _, s := range accepted {
+		got, err := m.GetShare(ctx, owner, &ocm.ShareReference{Spec: &ocm.ShareReference_Id{Id: s.Id}})
+		require.NoError(t, err)
+		require.Equal(t, s.Token, got.Token)
+		require.Len(t, got.AccessMethods, len(s.AccessMethods))
+		want := findWebDAVAccessMethod(s.AccessMethods).Permissions
+		require.True(t, proto.Equal(want, findWebDAVAccessMethod(got.AccessMethods).GetPermissions()))
+	}
+}
+
+func TestOCMShareRetry(t *testing.T) {
+	m := openGrants(t)
+	ctx := getUserContext("owner")
+	owner := appctx.ContextMustGetUser(ctx)
+	grantee := getUserOcmShareGrantee("Alice@peer.example")
+	grantee.GetUserId().Idp = "PEER.example"
+	s := getOcmShare(getOcmAccessMethods("viewer"), grantee, owner.Id, getResourceId(), "token")
+	id, err := m.GenerateID(ctx)
+	require.NoError(t, err)
+	s.Id = id
+	retry := proto.CloneOf(s)
+	retry.Grantee.GetUserId().Idp = "peer.example"
+	var stores errgroup.Group
+	for _, request := range []*ocm.Share{s, retry} {
+		stores.Go(func() error {
+			_, err := m.StoreShare(ctx, request)
+			return err
+		})
+	}
+	require.NoError(t, stores.Wait())
+	retry.AccessMethods = nil
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	stored, err := m.StoreShare(canceled, retry)
+	require.NoError(t, err)
+	require.Equal(t, id.OpaqueId, stored.Id.OpaqueId)
+	require.Equal(t, "Alice@peer.example", stored.Grantee.GetUserId().OpaqueId)
+	require.Len(t, stored.AccessMethods, len(s.AccessMethods))
+	retry.Grantee.GetUserId().OpaqueId = "Alice"
+	_, err = m.StoreShare(ctx, retry)
+	require.ErrorIs(t, err, share.ErrShareAlreadyExisting)
+	active, err := m.ListShares(ctx, owner, []*ocm.ListOCMSharesRequest_Filter{share.ResourceIDFilter(s.ResourceId)})
+	require.NoError(t, err)
+	require.Len(t, active, 1)
+}
+
+func TestOCMAddressLength(t *testing.T) {
+	m := openGrants(t)
+	ctx := getUserContext("owner")
+	owner := appctx.ContextMustGetUser(ctx)
+	grantee := getUserOcmShareGrantee(strings.Repeat("É", 255-len("@peer.example")))
+	grantee.GetUserId().Idp = "Peer.example"
+	s := getOcmShare(nil, grantee, owner.Id, getResourceId(), "token")
+	_, err := storeOcmShareWithID(m, ctx, s)
+	require.NoError(t, err)
+	grantee.GetUserId().OpaqueId += "a"
+	ref := &ocm.ShareReference{Spec: &ocm.ShareReference_Key{Key: &ocm.ShareKey{
+		Owner: owner.Id, ResourceId: s.ResourceId, Grantee: grantee,
+	}}}
+	_, err = m.GetShare(ctx, owner, ref)
+	require.ErrorAs(t, err, new(errtypes.BadRequest))
+	_, err = storeOcmShareWithID(m, ctx, getOcmShare(nil, grantee, owner.Id, getResourceId(), "long"))
+	require.ErrorAs(t, err, new(errtypes.BadRequest))
+}
+
 func TestGetOcmShareByKey(t *testing.T) {
 	mgr, err, teardown := setupSuiteOcmShares(t)
 	defer teardown(t)
@@ -552,6 +712,90 @@ func TestStoreReceivedOCMShare(t *testing.T) {
 
 	if storedReceivedShare.Id.OpaqueId != share.Id.OpaqueId {
 		t.Errorf("Expected received share ID %s, got %s", share.Id.OpaqueId, storedReceivedShare.Id.OpaqueId)
+	}
+}
+
+func TestReceivedOCMIdentityFilters(t *testing.T) {
+	m := openGrants(t)
+	ctx := t.Context()
+	const opaque = "Éva@Peer.example:8443"
+	sender := &userpb.User{Id: &userpb.UserId{OpaqueId: opaque, Idp: "PEER.example:8443"}}
+	s := getOCMReceivedShare(sender, getUserOcmShareGrantee(grantRecipient.Id.OpaqueId), "file", "viewer", "target")
+	s.Owner = &userpb.UserId{OpaqueId: "Service@Elsewhere", Idp: "OWNER.example"}
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	_, err := m.StoreReceivedShare(canceled, s)
+	require.ErrorIs(t, err, context.Canceled)
+	stored, err := m.StoreReceivedShare(ctx, s)
+	require.NoError(t, err)
+	require.Equal(t, "PEER.example:8443", sender.Id.Idp)
+	require.Equal(t, "OWNER.example", s.Owner.Idp)
+	require.Equal(t, "peer.example:8443", stored.Creator.Idp)
+	require.Equal(t, "owner.example", stored.Owner.Idp)
+	hidden := &ocm.ReceivedShare{Id: stored.Id, Hidden: true}
+	updated, err := m.UpdateReceivedShare(ctx, grantRecipient, hidden, &field_mask.FieldMask{Paths: []string{"hidden"}})
+	require.NoError(t, err)
+	stored.Protocols = nil
+	retry, err := m.StoreReceivedShare(ctx, stored)
+	require.NoError(t, err)
+	require.True(t, proto.Equal(updated.After, retry))
+	retry.Creator.Idp = "peer.example"
+	_, err = m.StoreReceivedShare(ctx, retry)
+	require.ErrorIs(t, err, share.ErrShareAlreadyExisting)
+
+	for _, id := range []*userpb.UserId{
+		{OpaqueId: opaque, Idp: "peer.example"},
+		{OpaqueId: "éva@Peer.example:8443", Idp: "peer.example:8443"},
+		{OpaqueId: "Éva", Idp: "peer.example:8443"},
+	} {
+		sibling := proto.CloneOf(s)
+		sibling.Creator = id
+		sibling.Owner.Idp = "owner.example:443"
+		_, err = m.StoreReceivedShare(ctx, sibling)
+		require.NoError(t, err)
+	}
+	active, err := m.ListReceivedShares(ctx, grantRecipient, nil)
+	require.NoError(t, err)
+	require.Len(t, active, 4)
+	creator := &ocm.ListReceivedOCMSharesRequest_Filter{Term: &ocm.ListReceivedOCMSharesRequest_Filter_Creator{
+		Creator: &userpb.UserId{OpaqueId: opaque, Idp: "Peer.EXAMPLE:8443"},
+	}}
+	owner := &ocm.ListReceivedOCMSharesRequest_Filter{Term: &ocm.ListReceivedOCMSharesRequest_Filter_Owner{
+		Owner: &userpb.UserId{OpaqueId: "Service@Elsewhere", Idp: "Owner.example"},
+	}}
+	other := &ocm.ListReceivedOCMSharesRequest_Filter{Term: &ocm.ListReceivedOCMSharesRequest_Filter_Creator{
+		Creator: &userpb.UserId{OpaqueId: opaque, Idp: "peer.example"},
+	}}
+	for _, filters := range [][]*ocm.ListReceivedOCMSharesRequest_Filter{{creator}, {owner}, {other, creator, owner}, {creator, other, owner}} {
+		got, err := m.ListReceivedShares(ctx, grantRecipient, filters)
+		require.NoError(t, err)
+		require.Len(t, got, 1)
+		require.Equal(t, stored.Id.OpaqueId, got[0].Id.OpaqueId)
+		require.Equal(t, opaque, got[0].Creator.OpaqueId)
+		require.Equal(t, "peer.example:8443", got[0].Creator.Idp)
+		require.Equal(t, "Service@Elsewhere", got[0].Owner.OpaqueId)
+		require.Equal(t, "owner.example", got[0].Owner.Idp)
+	}
+}
+
+func TestReceivedOCMShareCaller(t *testing.T) {
+	m := openGrants(t)
+	id := storeGrant(t, m, "peer.example", "remote", embedded, func(s *ocm.ReceivedShare) {
+		s.Protocols = []*ocm.Protocol{share.NewEmbeddedProtocol(`{"name":"doc"}`)}
+	})
+	ctx := t.Context()
+	submitted := &ocm.ReceivedShare{Id: id, Grantee: getUserOcmShareGrantee(grantRecipient.Id.OpaqueId)}
+	payload, err := m.GetEmbeddedPayload(ctx, grantRecipient, submitted)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"name":"doc"}`, payload)
+	for _, caller := range []*userpb.User{
+		{Id: &userpb.UserId{OpaqueId: "Marie"}},
+		{Id: &userpb.UserId{OpaqueId: "marie", Idp: "peer.example", Type: userpb.UserType_USER_TYPE_FEDERATED}},
+	} {
+		_, err = m.GetEmbeddedPayload(ctx, caller, submitted)
+		require.ErrorIs(t, err, share.ErrShareNotFound)
+		_, err = m.UpdateReceivedShare(ctx, caller, submitted, &field_mask.FieldMask{Paths: []string{"hidden"}})
+		require.ErrorIs(t, err, share.ErrShareNotFound)
 	}
 }
 

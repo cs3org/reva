@@ -52,7 +52,17 @@ func openGrants(t *testing.T) *mgr {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return repo.(*mgr)
+	m := repo.(*mgr)
+	db, err := m.db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := db.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	return m
 }
 
 func storeGrant(t *testing.T, m *mgr, host, remoteID string, typ ocm.SharedResourceType, change func(*ocm.ReceivedShare)) *ocm.ShareId {
