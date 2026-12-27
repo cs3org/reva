@@ -21,12 +21,14 @@ package download
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
 	"path"
 	"strconv"
+	"sync"
 
 	provider "github.com/cs3org/go-cs3apis/cs3/storage/provider/v1beta1"
 	"github.com/cs3org/reva/v3/pkg/appctx"
@@ -69,28 +71,25 @@ func GetOrHeadFile(w http.ResponseWriter, r *http.Request, fs storage.FS, spaceI
 	}
 	// TODO check preconditions like If-Range, If-Match ...
 
-	var (
-		md      *provider.ResourceInfo
-		content io.ReadCloser
-		size    int64
-		err     error
-	)
-
-	// do a stat to get the mime type
-	if md, err = fs.GetMD(ctx, ref, nil); err != nil {
+	md, err := fs.GetMD(ctx, ref, nil)
+	if err != nil {
 		handleError(w, &sublog, err, "stat")
 		return
 	}
-	size = int64(md.Size)
-	mimeType := md.MimeType
-	code := http.StatusOK
+	if md.PermissionSet != nil && !md.PermissionSet.InitiateFileDownload {
+		w.WriteHeader(http.StatusForbidden)
+		return
+	}
 
+	versionKey := r.URL.Query().Get("version_key")
+	size := int64(md.Size)
+	header := r.Header.Get("Range")
 	var ranges []storage.Range
 
 	// No byte range is satisfiable on an empty file, not even "bytes=0-". RFC 9110 section 14.2
 	// lets a server ignore the Range header, which is friendlier to clients than a 416.
-	if r.Header.Get("Range") != "" && size > 0 {
-		ranges, err = ParseRange(r.Header.Get("Range"), size)
+	if r.Method == http.MethodGet && versionKey == "" && header != "" && size > 0 {
+		ranges, err = ParseRange(header, size)
 		if err != nil {
 			if err == ErrNoOverlap {
 				w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", size))
@@ -109,113 +108,105 @@ func GetOrHeadFile(w http.ResponseWriter, r *http.Request, fs storage.FS, spaceI
 		}
 	}
 
-	var sendSize int64 = 0
-	if versionKey := r.URL.Query().Get("version_key"); versionKey != "" {
-		// the request is for a version file
+	if versionKey != "" {
 		stat, err := statRevision(ctx, fs, ref, versionKey)
 		if err != nil {
 			handleError(w, &sublog, err, "stat revision")
 			return
 		}
-		sendSize = int64(stat.Size)
+		size = int64(stat.Size)
+	}
+
+	if r.Method == http.MethodHead {
+		if w.Header().Get("Content-Encoding") == "" {
+			w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
+		}
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+
+	var content io.ReadCloser
+	if versionKey != "" {
 		content, err = fs.DownloadRevision(ctx, ref, versionKey)
 		if err != nil {
 			handleError(w, &sublog, err, "download revision")
 			return
 		}
 	} else {
-		// If our FS supports it, and the client has request one or multiple
-		// byte ranges, then we honour this request
-
-		// Check if any ranges were requested
-		if len(ranges) > 0 {
-			// tell clients they can send range  (in case of a HEAD reqeuest)
-			w.Header().Set("Accept-Ranges", "bytes")
-
-			switch {
-			case len(ranges) == 1:
-				// RFC 7233, Section 4.1:
-				// "If a single part is being transferred, the server
-				// generating the 206 response MUST generate a
-				// Content-Range header field, describing what range
-				// of the selected representation is enclosed, and a
-				// payload consisting of the range.
-				// ...
-				// A server MUST NOT generate a multipart response to
-				// a request for a single range, since a client that
-				// does not request multiple parts might not support
-				// multipart responses."
-				// ra := ranges[0]
-				if content, err = fs.Download(ctx, ref, ranges); err != nil {
-					sublog.Error().Err(err).Any("Ranges", ranges).Msg("content is not seekable")
-					w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
-					return
-				}
-				sendSize = ranges[0].Length
-				code = http.StatusPartialContent
-				w.Header().Set("Content-Range", ranges[0].ContentRange(size))
-			case len(ranges) > 1:
-				rangedContent, err := fs.Download(ctx, ref, ranges)
-				if err != nil {
-					sublog.Error().Err(err).Any("Ranges", ranges).Msg("content is not seekable")
-					w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
-					return
-				}
-				sendSize = RangesMIMESize(ranges, mimeType, size)
-				code = http.StatusPartialContent
-
-				pr, pw := io.Pipe()
-				mw := multipart.NewWriter(pw)
-				w.Header().Set("Content-Type", "multipart/byteranges; boundary="+mw.Boundary())
-				content = pr
-				defer pr.Close() // cause writing goroutine to fail and exit if CopyN doesn't finish.
-				go func() {
-					for _, ra := range ranges {
-						// If we have multiple ranges, we split up into parts
-						part, err := mw.CreatePart(ra.MimeHeader(mimeType, size))
-						if err != nil {
-							_ = pw.CloseWithError(err) // CloseWithError always returns nil
-							return
-						}
-						// For every range, we can just copy the next `len` bytes, since the
-						// FS has already only sent the requested ranges
-						if _, err := io.CopyN(part, rangedContent, ra.Length); err != nil {
-							_ = pw.CloseWithError(err) // CloseWithError always returns nil
-							return
-						}
-					}
-					mw.Close()
-					pw.Close()
-				}()
-			}
-		} else {
-			sendSize = int64(md.Size)
-			content, err = fs.Download(ctx, ref, nil)
-		}
-
+		content, err = fs.Download(ctx, ref, ranges)
 		if err != nil {
+			var unsatisfied interface{ UnsatisfiedRangeSize() int64 }
+			var refused interface{ IsRangeNotSatisfiable() }
+			var unsupported errtypes.IsNotSupported
+			if len(ranges) > 0 && (errors.As(err, &unsatisfied) || errors.As(err, &refused) || errors.As(err, &unsupported)) {
+				if unsatisfied != nil {
+					current := unsatisfied.UnsatisfiedRangeSize()
+					// Suffix ranges move when the file shrinks after stat.
+					if _, rangeErr := ParseRange(header, current); current < 0 || rangeErr != ErrNoOverlap {
+						handleError(w, &sublog, err, "download")
+						return
+					}
+					w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", current))
+				}
+				sublog.Error().Err(err).Any("ranges", ranges).Msg("range request not satisfiable")
+				w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+				return
+			}
 			handleError(w, &sublog, err, "download")
 			return
 		}
 	}
-	defer content.Close()
+
+	code, sendSize := http.StatusOK, size
+	var mw *multipart.Writer
+	if len(ranges) > 0 {
+		code = http.StatusPartialContent
+		w.Header().Set("Accept-Ranges", "bytes")
+	}
+	if len(ranges) > 1 {
+		// Cancellation must also release a blocked storage read.
+		closeSource := sync.OnceFunc(func() { _ = content.Close() })
+		defer closeSource()
+		stop := context.AfterFunc(ctx, closeSource)
+		defer stop()
+
+		sendSize = RangesMIMESize(ranges, md.MimeType, size)
+		mw = multipart.NewWriter(w)
+		w.Header().Set("Content-Type", "multipart/byteranges; boundary="+mw.Boundary())
+	} else {
+		defer content.Close()
+		if len(ranges) == 1 {
+			sendSize = ranges[0].Length
+			w.Header().Set("Content-Range", ranges[0].ContentRange(size))
+		}
+	}
 
 	if w.Header().Get("Content-Encoding") == "" {
 		w.Header().Set("Content-Length", strconv.FormatInt(sendSize, 10))
 	}
-
 	w.WriteHeader(code)
 
-	if r.Method != http.MethodHead {
-		var c int64
-		c, err = io.CopyN(w, content, sendSize)
-		if err != nil {
-			sublog.Error().Err(err).Msg("error copying data to response")
-			return
+	if mw == nil {
+		_, err = io.CopyN(w, content, sendSize)
+	} else {
+		for _, ra := range ranges {
+			if ctx.Err() != nil {
+				return
+			}
+			part, err := mw.CreatePart(ra.MimeHeader(md.MimeType, size))
+			if err != nil {
+				sublog.Error().Err(err).Msg("error creating multipart response")
+				return
+			}
+			if _, err := io.CopyN(part, content, ra.Length); err != nil {
+				sublog.Error().Err(err).Msg("error copying range to response")
+				return
+			}
 		}
-		if c != sendSize {
-			sublog.Error().Int64("copied", c).Int64("size", sendSize).Msg("copied vs size mismatch")
-		}
+		err = mw.Close()
+	}
+	if err != nil {
+		sublog.Error().Err(err).Msg("error copying data to response")
 	}
 }
 
@@ -233,11 +224,13 @@ func statRevision(ctx context.Context, fs storage.FS, ref *provider.Reference, r
 }
 
 func handleError(w http.ResponseWriter, log *zerolog.Logger, err error, action string) {
-	switch err.(type) {
-	case errtypes.IsNotFound:
+	var notFound errtypes.IsNotFound
+	var denied errtypes.IsPermissionDenied
+	switch {
+	case errors.As(err, &notFound):
 		log.Debug().Err(err).Str("action", action).Msg("file not found")
 		w.WriteHeader(http.StatusNotFound)
-	case errtypes.IsPermissionDenied:
+	case errors.As(err, &denied):
 		log.Debug().Err(err).Str("action", action).Msg("permission denied")
 		w.WriteHeader(http.StatusForbidden)
 	default:
