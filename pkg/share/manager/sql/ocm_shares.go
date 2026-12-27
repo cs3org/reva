@@ -36,7 +36,6 @@ import (
 	"github.com/cs3org/reva/v3/pkg/ocm/providerdomain"
 	"github.com/cs3org/reva/v3/pkg/ocm/share"
 	model "github.com/cs3org/reva/v3/pkg/share/manager/sql/model"
-	"github.com/cs3org/reva/v3/pkg/utils"
 	"github.com/cs3org/reva/v3/pkg/utils/cfg"
 	"github.com/pkg/errors"
 	"google.golang.org/genproto/protobuf/field_mask"
@@ -174,26 +173,10 @@ func (m *mgr) StoreShare(ctx context.Context, s *ocm.Share) (*ocm.Share, error) 
 		}
 		return nil
 	})
-	if err == nil {
-		return s, nil
-	}
-	if !errors.Is(err, share.ErrShareAlreadyExisting) {
-		return nil, err
-	}
-
-	stored, err := m.getByToken(ctx, s.Token)
-	if errors.Is(err, share.ErrShareNotFound) {
-		return nil, share.ErrShareAlreadyExisting
-	}
 	if err != nil {
 		return nil, err
 	}
-	if stored.Id.OpaqueId != s.Id.OpaqueId || stored.Token != s.Token ||
-		stored.Owner.OpaqueId != s.Owner.OpaqueId || stored.Creator.OpaqueId != s.Creator.OpaqueId ||
-		!utils.ResourceIDEqual(stored.ResourceId, s.ResourceId) || !utils.UserEqual(stored.Grantee.GetUserId(), s.Grantee.GetUserId()) {
-		return nil, share.ErrShareAlreadyExisting
-	}
-	return stored, nil
+	return s, nil
 }
 
 func storeWebDAVAccessMethod(tx *gorm.DB, shareID uint, o *ocm.AccessMethod_WebdavOptions) error {
@@ -335,6 +318,9 @@ func (m *mgr) GetEmbeddedPayload(ctx context.Context, user *userpb.User, share *
 }
 
 func (m *mgr) StoreReceivedShare(ctx context.Context, s *ocm.ReceivedShare) (*ocm.ReceivedShare, error) {
+	if s.Id != nil {
+		return nil, share.ErrShareAlreadyExisting
+	}
 	owner, ownerHost, err := formatUserID(s.Owner)
 	if err != nil {
 		return nil, err
@@ -346,24 +332,11 @@ func (m *mgr) StoreReceivedShare(ctx context.Context, s *ocm.ReceivedShare) (*oc
 	s = proto.CloneOf(s)
 	s.Owner.Idp = ownerHost
 	s.Creator.Idp = creatorHost
-	itemType := convertFromCS3ResourceType(s.SharedResourceType)
-	// A remote ID can name several grants. Only a local ID identifies a retry.
-	if s.Id != nil {
-		stored, err := m.getReceivedByID(ctx, &userpb.User{Id: s.Grantee.GetUserId()}, s.Id)
-		if err != nil {
-			return nil, err
-		}
-		if stored.RemoteShareId != s.RemoteShareId || convertFromCS3ResourceType(stored.SharedResourceType) != itemType ||
-			!utils.UserEqual(stored.Owner, s.Owner) || !utils.UserEqual(stored.Creator, s.Creator) {
-			return nil, share.ErrShareAlreadyExisting
-		}
-		return stored, nil
-	}
 	if err := m.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		receivedShare := &model.OcmReceivedShare{
 			Name:          s.Name,
 			RemoteShareID: s.RemoteShareId,
-			ItemType:      itemType,
+			ItemType:      convertFromCS3ResourceType(s.SharedResourceType),
 			ShareWith:     s.Grantee.GetUserId().OpaqueId,
 			Owner:         owner,
 			Initiator:     creator,
