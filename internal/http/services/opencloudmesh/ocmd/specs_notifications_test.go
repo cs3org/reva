@@ -223,7 +223,7 @@ func TestParseCollectionDeclineIsNotAFileGrant(t *testing.T) {
 	if err := reg.SetHandler(NotificationShareDeclined, h); err != nil {
 		t.Fatal(err)
 	}
-	n, err := reg.Parse([]byte(`{"notificationType":"SHARE_DECLINED","senderDomain":"b.example.org","resourceType":"collection","notification":{"file":{"providerId":"grant-1"}}}`))
+	n, err := reg.Parse([]byte(`{"notificationType":"SHARE_DECLINED","senderDomain":"b.example.org","resourceType":"collection","collectionId":"catalog-7","notification":{"collection":{"shareWith":"user@receiver.example.org"},"file":{"providerId":"grant-1"}}}`))
 	if code, ok := NotificationErrorCodeOf(err); !ok || code != NotificationErrNotImplemented || n.Class != NotificationClassRequest {
 		t.Fatalf("class %s: %v", n.Class, err)
 	}
@@ -236,22 +236,16 @@ func TestParseCollectionDeclineIsNotAFileGrant(t *testing.T) {
 }
 
 func TestRegistryRejectsInvalidNotificationFields(t *testing.T) {
-	const server = `{"notificationType":"OCM_SERVER_ADDED","senderDomain":"a.example.org","resourceType":"federation","notification":{"federation":{"federationId":"mesh","url":"%s"%s}}}`
+	const server = `{"notificationType":"OCM_SERVER_ADDED","senderDomain":"a.example.org","resourceType":"federation","notification":{"federation":{"federationId":"%s"%s}}}`
 
 	for _, tc := range []struct {
 		name, body, field string
 	}{
-		{"relative federation URL", fmt.Sprintf(server, "/ocm", ""), "notification.federation.url"},
-		{"hostless federation URL", fmt.Sprintf(server, "https://:8443", ""), "notification.federation.url"},
-		{"federation URL scheme", fmt.Sprintf(server, "ftp://b.example.org", ""), "notification.federation.url"},
-		{"federation URL path", fmt.Sprintf(server, "https://b.example.org/ocm", ""), "notification.federation.url"},
-		{"federation URL userinfo", fmt.Sprintf(server, "https://user@b.example.org", ""), "notification.federation.url"},
-		{"federation URL query", fmt.Sprintf(server, "https://b.example.org?", ""), "notification.federation.url"},
-		{"federation URL fragment", fmt.Sprintf(server, "https://b.example.org#", ""), "notification.federation.url"},
-		{"numeric federation name", fmt.Sprintf(server, "https://b.example.org", `,"name":7`), "notification.federation.name"},
-		{"null federation name", fmt.Sprintf(server, "https://b.example.org", `,"name":null`), "notification.federation.name"},
-		{"boolean federation group", fmt.Sprintf(server, "https://b.example.org", `,"mlsGroupId":true`), "notification.federation.mlsGroupId"},
-		{"null federation group", fmt.Sprintf(server, "https://b.example.org", `,"mlsGroupId":null`), "notification.federation.mlsGroupId"},
+		{"federation ID with a capital letter", fmt.Sprintf(server, "Mesh", ""), "notification.federation.federationId"},
+		{"numeric federation name", fmt.Sprintf(server, "mesh", `,"name":7`), "notification.federation.name"},
+		{"null federation name", fmt.Sprintf(server, "mesh", `,"name":null`), "notification.federation.name"},
+		{"boolean federation group", fmt.Sprintf(server, "mesh", `,"mlsGroupId":true`), "notification.federation.mlsGroupId"},
+		{"null federation group", fmt.Sprintf(server, "mesh", `,"mlsGroupId":null`), "notification.federation.mlsGroupId"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			reg := NewNotificationRegistry()
