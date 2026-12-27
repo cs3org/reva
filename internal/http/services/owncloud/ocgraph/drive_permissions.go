@@ -978,20 +978,6 @@ func (s *svc) getShareUpdate(ctx context.Context, permission *libregraph.Permiss
 
 func (s *svc) getOCMShareUpdateRequest(ctx context.Context, permission *libregraph.Permission, resourceType provider.ResourceType, id string) (*ocm.UpdateOCMShareRequest, error) {
 
-	perms, err := s.lgPermToCS3Perm(ctx, permission, resourceType)
-	if err != nil || perms == nil {
-		return nil, errors.New("Failed to extract permissions")
-	}
-
-	unifiedRole := CS3ResourcePermissionsToUnifiedRole(ctx, perms)
-	if unifiedRole == nil {
-		return nil, errors.New("Failed to map permissions to role")
-	}
-
-	permissions := UnifiedRoleToOCMPermissions(*unifiedRole.Id)
-	if permissions == nil {
-		return nil, errors.New("Failed to map role to ocm permissions")
-	}
 	shareRequest := &ocm.UpdateOCMShareRequest{
 		Ref: &ocm.ShareReference{
 			Spec: &ocm.ShareReference_Id{
@@ -1007,6 +993,29 @@ func (s *svc) getOCMShareUpdateRequest(ctx context.Context, permission *libregra
 				Expiration: nullableTimeToCs3Timestamp(permission.ExpirationDateTime),
 			},
 		})
+		if len(permission.Roles) == 0 {
+			if permission.Link == nil {
+				return shareRequest, nil
+			}
+			if permission.Link.Type == nil {
+				return nil, errors.New("Link type is missing")
+			}
+		}
+	}
+
+	perms, err := s.lgPermToCS3Perm(ctx, permission, resourceType)
+	if err != nil || perms == nil {
+		return nil, errors.New("Failed to extract permissions")
+	}
+
+	unifiedRole := CS3ResourcePermissionsToUnifiedRole(ctx, perms)
+	if unifiedRole == nil {
+		return nil, errors.New("Failed to map permissions to role")
+	}
+
+	permissions := UnifiedRoleToOCMPermissions(*unifiedRole.Id)
+	if permissions == nil {
+		return nil, errors.New("Failed to map role to ocm permissions")
 	}
 
 	shareRequest.Field = append(shareRequest.Field, &ocm.UpdateOCMShareRequest_UpdateField{
