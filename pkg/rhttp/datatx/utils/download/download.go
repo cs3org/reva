@@ -83,11 +83,12 @@ func GetOrHeadFile(w http.ResponseWriter, r *http.Request, fs storage.FS, spaceI
 
 	versionKey := r.URL.Query().Get("version_key")
 	size := int64(md.Size)
+	header := r.Header.Get("Range")
 	var ranges []storage.Range
 
 	// No byte range is satisfiable on an empty file, not even "bytes=0-". RFC 9110 section 14.2
 	// lets a server ignore the Range header, which is friendlier to clients than a 416.
-	if header := r.Header.Get("Range"); r.Method == http.MethodGet && versionKey == "" && header != "" && size > 0 {
+	if r.Method == http.MethodGet && versionKey == "" && header != "" && size > 0 {
 		ranges, err = ParseRange(header, size)
 		if err != nil {
 			if err == ErrNoOverlap {
@@ -134,17 +135,20 @@ func GetOrHeadFile(w http.ResponseWriter, r *http.Request, fs storage.FS, spaceI
 	} else {
 		content, err = fs.Download(ctx, ref, ranges)
 		if err != nil {
-			// The file may have shrunk since the stat, so report the size from the error.
 			var unsatisfied interface{ UnsatisfiedRangeSize() int64 }
-			if len(ranges) > 0 && errors.As(err, &unsatisfied) && unsatisfied.UnsatisfiedRangeSize() >= 0 {
-				sublog.Error().Err(err).Any("ranges", ranges).Msg("range request not satisfiable")
-				w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", unsatisfied.UnsatisfiedRangeSize()))
-				w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
-				return
-			}
+			var refused interface{ IsRangeNotSatisfiable() }
 			var unsupported errtypes.IsNotSupported
-			if len(ranges) > 0 && errors.As(err, &unsupported) {
-				sublog.Error().Err(err).Any("ranges", ranges).Msg("content is not seekable")
+			if len(ranges) > 0 && (errors.As(err, &unsatisfied) || errors.As(err, &refused) || errors.As(err, &unsupported)) {
+				if unsatisfied != nil {
+					current := unsatisfied.UnsatisfiedRangeSize()
+					// Suffix ranges move when the file shrinks after stat.
+					if _, rangeErr := ParseRange(header, current); current < 0 || rangeErr != ErrNoOverlap {
+						handleError(w, &sublog, err, "download")
+						return
+					}
+					w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", current))
+				}
+				sublog.Error().Err(err).Any("ranges", ranges).Msg("range request not satisfiable")
 				w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
 				return
 			}

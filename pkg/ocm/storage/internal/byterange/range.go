@@ -54,17 +54,23 @@ func (e Unsatisfiable) Error() string { return "HTTP 416: range not satisfiable"
 
 func (e Unsatisfiable) UnsatisfiedRangeSize() int64 { return int64(e) }
 
-func NoOverlap(res *http.Response, r storage.Range) (Unsatisfiable, bool) {
-	fields := res.Header.Values("Content-Range")
-	if len(fields) != 1 {
-		return 0, false
+type unsizedRefusal struct{}
+
+func (unsizedRefusal) Error() string          { return "HTTP 416: range not satisfiable" }
+func (unsizedRefusal) IsRangeNotSatisfiable() {}
+
+func checkUnsatisfied(fields []string, r storage.Range) error {
+	switch len(fields) {
+	case 0:
+		return unsizedRefusal{}
+	case 1:
+		if m := unsatisfiedRange.FindStringSubmatch(fields[0]); m != nil {
+			if total, err := strconv.ParseInt(m[1], 10, 64); err == nil && r.Start >= total {
+				return Unsatisfiable(total)
+			}
+		}
 	}
-	m := unsatisfiedRange.FindStringSubmatch(fields[0])
-	if m == nil {
-		return 0, false
-	}
-	total, err := strconv.ParseInt(m[1], 10, 64)
-	return Unsatisfiable(total), err == nil && r.Start >= total
+	return errors.New("invalid Content-Range for HTTP 416")
 }
 
 // CheckResponse takes ownership of the response body on failure.
@@ -80,11 +86,7 @@ func CheckResponse(res *http.Response, r storage.Range, size *uint64) error {
 	case res.StatusCode == http.StatusNotFound:
 		err = errtypes.NotFound(res.Status)
 	case res.StatusCode == http.StatusRequestedRangeNotSatisfiable:
-		if unsatisfied, ok := NoOverlap(res, r); ok {
-			err = unsatisfied
-		} else {
-			err = errors.New("invalid Content-Range for HTTP 416")
-		}
+		err = checkUnsatisfied(fields, r)
 	case res.StatusCode != http.StatusPartialContent:
 		err = errors.New(res.Status)
 	case strings.EqualFold(strings.TrimSpace(mediaType), "multipart/byteranges"):

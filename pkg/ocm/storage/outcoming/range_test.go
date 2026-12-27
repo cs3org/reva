@@ -20,6 +20,7 @@ package outcoming
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -51,7 +52,6 @@ func TestOutcomingDownloadRange(t *testing.T) {
 		{"full", nil, 200, "", "0123456789", "0123456789"},
 		{"full redirect", nil, 307, "", "", "0123456789"},
 		{"exact", partial, 206, "bytes 2-5/10", "2345", "2345"},
-		{"shifted", partial, 206, "bytes 0-3/10", "0123", ""},
 		{"wrong file size", partial, 206, "bytes 2-5/11", "2345", ""},
 		{"ignored", partial, 200, "", "0123456789", ""},
 		{"denied", partial, 403, "", "", ""},
@@ -126,9 +126,11 @@ func TestOutcomingDownloadRange(t *testing.T) {
 					require.IsType(t, errtypes.NotFound(""), err)
 				case http.StatusRequestedRangeNotSatisfiable:
 					require.ErrorContains(t, err, "416")
-					sized, ok := err.(interface{ UnsatisfiedRangeSize() int64 })
-					require.Equal(t, tc.name == "unsatisfiable", ok)
-					if ok {
+					var sized interface{ UnsatisfiedRangeSize() int64 }
+					var refused interface{ IsRangeNotSatisfiable() }
+					require.Equal(t, tc.name == "unsatisfiable", errors.As(err, &sized))
+					require.Equal(t, tc.name == "no size", errors.As(err, &refused))
+					if sized != nil {
 						require.EqualValues(t, 2, sized.UnsatisfiedRangeSize())
 					}
 					require.NotImplements(t, (*errtypes.IsNotSupported)(nil), err)

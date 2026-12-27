@@ -197,14 +197,9 @@ func (t webDAVTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		return res, nil
 	}
 	switch res.StatusCode {
-	case http.StatusOK, http.StatusPartialContent:
+	case http.StatusOK, http.StatusPartialContent, http.StatusRequestedRangeNotSatisfiable:
 		if err := byterange.CheckResponse(res, r, nil); err != nil {
 			return nil, err
-		}
-	case http.StatusRequestedRangeNotSatisfiable:
-		if unsatisfied, ok := byterange.NoOverlap(res, r); ok {
-			res.Body.Close()
-			return nil, unsatisfied
 		}
 	}
 	return res, nil
