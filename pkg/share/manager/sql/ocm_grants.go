@@ -31,25 +31,20 @@ import (
 	"gorm.io/gorm"
 )
 
-// activeShares returns the shares of g that have not expired.
-func activeShares(tx *gorm.DB, g *share.Grant) ([]model.OcmReceivedShare, error) {
+func matchingShares(tx *gorm.DB, g *share.Grant) ([]model.OcmReceivedShare, error) {
 	origin, err := providerdomain.CanonicalOCMHost(g.Origin)
 	if err != nil || g.RemoteShareID == "" {
 		return nil, errtypes.BadRequest("invalid grant")
 	}
-	var rows, active []model.OcmReceivedShare
+	var rows, matches []model.OcmReceivedShare
 	if err := tx.Where("remote_share_id = ?", g.RemoteShareID).Find(&rows).Error; err != nil {
 		return nil, err
 	}
-	now := time.Now()
 	for _, row := range rows {
 		// The database can ignore case and trailing spaces. The share belongs
 		// to the host of its sender, the owner can be on another one.
 		_, host, err := providerdomain.ParseOCMAddress(row.Initiator)
 		if err != nil || host != origin || row.RemoteShareID != g.RemoteShareID {
-			continue
-		}
-		if row.Expiration.Valid && !row.Expiration.V.After(now) {
 			continue
 		}
 		// Nextcloud can call a folder a file, so only embedded shares are told apart.
@@ -59,16 +54,16 @@ func activeShares(tx *gorm.DB, g *share.Grant) ([]model.OcmReceivedShare, error)
 		if g.RecipientType != ocm.RecipientType_RECIPIENT_TYPE_INVALID && row.RecipientType != convertFromCS3OCMShareType(g.RecipientType) {
 			continue
 		}
-		active = append(active, row)
+		matches = append(matches, row)
 	}
-	return active, nil
+	return matches, nil
 }
 
 // WithdrawReceivedGrant deletes the shares and their protocols. A share that is
 // still being copied goes too, but the copy isn't stopped.
 func (m *mgr) WithdrawReceivedGrant(ctx context.Context, g *share.Grant) error {
 	return m.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		rows, err := activeShares(tx, g)
+		rows, err := matchingShares(tx, g)
 		if err != nil || len(rows) == 0 {
 			return err
 		}
@@ -95,11 +90,15 @@ func (m *mgr) ChangeReceivedWebDAVPermissions(ctx context.Context, g *share.Gran
 		webapp |= model.OcmPermissionShare
 	}
 	return m.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		rows, err := activeShares(tx, g)
+		rows, err := matchingShares(tx, g)
 		if err != nil {
 			return err
 		}
+		now := time.Now()
 		for _, row := range rows {
+			if row.Expiration.Valid && !row.Expiration.V.After(now) {
+				continue
+			}
 			var protocols []model.OcmReceivedShareProtocol
 			if err := tx.Where("ocm_received_share_id = ?", row.ID).Find(&protocols).Error; err != nil {
 				return err

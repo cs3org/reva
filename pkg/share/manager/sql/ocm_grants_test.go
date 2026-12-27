@@ -140,9 +140,9 @@ func TestWithdrawReceivedGrant(t *testing.T) {
 		storeGrant(t, m, host, "ExactID", file, nil),
 		storeGrant(t, m, "PEER.example:8443", "ExactID", folder, expiresIn(time.Hour)),
 		storeGrant(t, m, host, "ExactID", file, func(rs *ocm.ReceivedShare) { rs.State = ocm.ShareState_SHARE_STATE_TRANSFERRING }),
+		storeGrant(t, m, host, "ExactID", file, expiresIn(-time.Hour)),
 	}
 	kept := []*ocm.ShareId{
-		storeGrant(t, m, host, "ExactID", file, expiresIn(-time.Hour)),
 		storeGrant(t, m, "peer.example:8444", "ExactID", file, nil),
 		storeGrant(t, m, host, "exactid", file, nil),
 		storeGrant(t, m, host, "ExactID ", file, nil),

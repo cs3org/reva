@@ -35,8 +35,8 @@ type Grant struct {
 }
 
 // GrantReceiver is implemented by the stores that can apply the changes a
-// provider announces. Both methods only touch shares that have not expired. A
-// grant without such a share is not an error.
+// provider announces. Withdrawal includes expired shares. Permission changes
+// skip them. A grant without a matching share is not an error.
 type GrantReceiver interface {
 	WithdrawReceivedGrant(ctx context.Context, g *Grant) error
 	// ChangeReceivedWebDAVPermissions also changes the rights of a web app that
