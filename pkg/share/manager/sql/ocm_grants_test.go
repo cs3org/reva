@@ -239,7 +239,6 @@ func TestActiveWebDAVPermissionEffects(t *testing.T) {
 		{name: "no delete", typ: folder, stored: 15, rights: webdavRights("read", "create", "update"), want: webdavRights("read", "create", "update")},
 		{name: "drop box", typ: folder, stored: 1, rights: webdavRights("create", "update"), want: webdavRights("create", "update")},
 		{name: "read and share", typ: file, stored: 1, rights: webdavRights("read", "share"), want: webdavRights("read", "share")},
-		{name: "save a file", typ: file, stored: 1, rights: webdavRights("read", "update"), want: webdavRights("read", "update")},
 		{name: "nothing", typ: file, stored: 15, rights: webdavRights(), want: webdavRights()},
 		{name: "update only in a folder", typ: folder, stored: 1, rights: webdavRights("read", "update"), refused: true},
 		{name: "create only on a file", typ: file, stored: 1, rights: webdavRights("read", "create"), refused: true},

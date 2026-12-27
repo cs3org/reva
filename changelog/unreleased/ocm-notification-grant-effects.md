@@ -7,7 +7,7 @@ answers 501, and so does a right that Reva cannot keep.
 
 If the new rights are those of a Viewer or an Editor, the share gets that role.
 A mounted OCM share now always shows its current rights, not the ones from when
-the connection was opened. Expired shares are left alone.
+the connection was opened.
 
 A share that is taken back is removed even while its files are still being
 copied. The copy still runs to its end and its files stay.

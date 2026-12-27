@@ -274,7 +274,7 @@ func TestNotificationsDiagnosticsCarryNoCallerText(t *testing.T) {
 
 func TestNotificationsHandlerFailure(t *testing.T) {
 	s, host := newNotificationsService(t)
-	body := `{"notificationType":"SHARE_ACCEPTED","senderDomain":"` + host + `","resourceType":"file","notification":{"message":"payload-marker","file":{"providerId":"42"}}}`
+	body := `{"notificationType":"SHARE_ACCEPTED","senderDomain":"` + host + `","resourceType":"file","notification":{"message":"payload-marker","file":{"providerId":"payload-marker"}}}`
 	for _, fail := range []bool{true, false} {
 		t.Run(fmt.Sprintf("fail=%t", fail), func(t *testing.T) {
 			calls := 0
@@ -291,10 +291,13 @@ func TestNotificationsHandlerFailure(t *testing.T) {
 			if calls != 1 {
 				t.Fatalf("handler calls %d, want 1", calls)
 			}
-			if strings.Contains(logs, "handler-error-marker") != fail || strings.Contains(rr.Body.String(), "marker") {
-				t.Fatalf("want the handler error in the logs only: %s %s", rr.Body.String(), logs)
+			if strings.Contains(logs+rr.Body.String(), "handler-error-marker") || strings.Contains(logs+rr.Body.String(), "payload-marker") {
+				t.Fatal("handler error or payload appeared in diagnostics")
 			}
 			if fail {
+				if !strings.Contains(logs, `"type":"SHARE_ACCEPTED"`) {
+					t.Fatal("missing notification type in failure log")
+				}
 				checkResponse(t, rr, 500, reqres.APIErrorServerError)
 				var apiErr reqres.APIError
 				if err := json.Unmarshal(rr.Body.Bytes(), &apiErr); err != nil || apiErr.Message != "error handling OCM notification" {

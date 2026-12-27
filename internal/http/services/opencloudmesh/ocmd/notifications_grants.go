@@ -91,7 +91,6 @@ func notificationContext(ctx context.Context) (context.Context, error) {
 	return scope.ContextWithMachineScope(appctx.ContextSetUser(ctx, &userpb.User{Id: &userpb.UserId{OpaqueId: "ocm-notification-service"}}))
 }
 
-// rpcError returns the error of a call, which can also be in its status.
 func rpcError(st *rpc.Status, err error) error {
 	if err == nil && st.GetCode() != rpc.Code_CODE_OK {
 		return status.NewErrtypeFromStatus(st)

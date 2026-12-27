@@ -19,6 +19,7 @@
 package ocmd_test
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -31,7 +32,7 @@ import (
 	"testing"
 
 	userpb "github.com/cs3org/go-cs3apis/cs3/identity/user/v1beta1"
-	ocmincomingpb "github.com/cs3org/go-cs3apis/cs3/ocm/incoming/v1beta1"
+	incoming "github.com/cs3org/go-cs3apis/cs3/ocm/incoming/v1beta1"
 	rpc "github.com/cs3org/go-cs3apis/cs3/rpc/v1beta1"
 	ocm "github.com/cs3org/go-cs3apis/cs3/sharing/ocm/v1beta1"
 	provider "github.com/cs3org/go-cs3apis/cs3/storage/provider/v1beta1"
@@ -44,7 +45,6 @@ import (
 	"github.com/cs3org/reva/v3/internal/grpc/services/ocmproviderauthorizer"
 	"github.com/cs3org/reva/v3/internal/grpc/services/userprovider"
 	"github.com/cs3org/reva/v3/internal/http/services/opencloudmesh/ocmd"
-	"github.com/cs3org/reva/v3/internal/http/services/wellknown"
 	"github.com/cs3org/reva/v3/pkg/appctx"
 	"github.com/cs3org/reva/v3/pkg/auth/scope"
 	"github.com/cs3org/reva/v3/pkg/ocm/httpsig"
@@ -68,7 +68,13 @@ import (
 	"google.golang.org/grpc/metadata"
 )
 
-const testJWT = "test-only-jwt-secret"
+const (
+	testJWT          = "test-only-jwt-secret"
+	providerID       = "Ab%2F 1"
+	unshared         = "SHARE_UNSHARED"
+	changePermission = "SHARE_CHANGE_PERMISSION"
+	fileFields       = `"resourceType":"file"`
+)
 
 func init() { sharedconf.Init(&config.Shared{JWTSecret: testJWT}) }
 
@@ -82,20 +88,11 @@ type signer struct {
 }
 
 func newSigner(t *testing.T) signer {
+	t.Helper()
 	name := ocmd.NewSigningKeyFile(t)
 	key, err := httpsig.LoadKey(name)
 	require.NoError(t, err)
-	jwks, err := key.JWKS()
-	require.NoError(t, err)
-	mux := http.NewServeMux()
-	mux.HandleFunc("/.well-known/ocm", func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(wellknown.OcmDiscoveryData{
-			Endpoint: "http://" + r.Host, JwksURI: "http://" + r.Host + "/jwks",
-			ResourceTypes: []wellknown.ResourceTypes{{Name: "file", Protocols: map[string]any{"webdav": "/dav"}}},
-		})
-	})
-	mux.HandleFunc("/jwks", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(jwks) })
-	server := httptest.NewServer(mux)
+	server := ocmd.SigningServerWithCapabilities(t, key, "/dav")
 	t.Cleanup(server.Close)
 	return signer{server.Listener.Addr().String(), key, name}
 }
@@ -105,20 +102,6 @@ type grantEnv struct {
 	repo     share.Repository
 	contacts invite.Repository
 	a, b     signer
-}
-
-// serve runs svc with the auth interceptor, like revad.
-func serve(t *testing.T, svc rgrpc.Service, err error) string {
-	require.NoError(t, err)
-	lis, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	authn, err := auth.NewUnary(map[string]any{"token_managers": map[string]any{"jwt": map[string]any{"secret": testJWT}}}, svc.UnprotectedEndpoints())
-	require.NoError(t, err)
-	srv := grpc.NewServer(grpc.ChainUnaryInterceptor(token.NewUnary(), authn))
-	svc.Register(srv)
-	go func() { _ = srv.Serve(lis) }()
-	t.Cleanup(func() { srv.Stop(); _ = svc.Close() })
-	return lis.Addr().String()
 }
 
 func newGrantEnv(t *testing.T, driver string) *grantEnv {
@@ -144,31 +127,43 @@ func newGrantEnv(t *testing.T, driver string) *grantEnv {
 	}
 	secret := map[string]any{"jwt": map[string]any{"secret": testJWT}}
 
-	authorizer, err := ocmproviderauthorizer.New(ctx, map[string]any{"driver": "json", "drivers": map[string]any{"json": map[string]any{
-		"providers": file("providers.json", providers), "verify_request_hostname": true,
-	}}})
-	addrs := map[string]string{service.NameOCMProvider: serve(t, authorizer, err)}
-	incoming, err := ocmincoming.New(ctx, map[string]any{"driver": driver, "drivers": map[string]any{driver: conf}})
-	addrs[service.NameOCMIncoming] = serve(t, incoming, err)
-	contacts := map[string]any{"db_engine": "sqlite", "db_name": filepath.Join(t.TempDir(), "contacts")}
-	invites, err := ocminvitemanager.New(ctx, map[string]any{
-		"driver": "sql", "drivers": map[string]any{"sql": contacts}, "gatewaysvc": "localhost:0",
-		"signing_key": e.b.keyFile, "provider_domain": "receiver.example.org",
-	})
-	addrs[service.NameOCMInvite] = serve(t, invites, err)
-	users, err := userprovider.New(ctx, map[string]any{"driver": "json", "drivers": map[string]any{"json": map[string]any{
-		"users": file("users.json", []*userpb.User{alice}),
-	}}})
-	addrs[service.NameUserProvider] = serve(t, users, err)
-	gw, err := gateway.New(ctx, map[string]any{"token_managers": secret})
-	addrs[service.NameGateway] = serve(t, gw, err)
-
-	reg := memory.New(nil)
-	for name, addr := range addrs {
-		require.NoError(t, reg.Add(registry.NewService(name, []registry.Node{registry.NewNode(name, addr, map[string]string{
-			registry.MetaTransport: registry.TransportGRPC, registry.MetaState: registry.StateReady,
-		})})))
+	driverConfig := func(name string, options map[string]any) map[string]any {
+		return map[string]any{"driver": name, "drivers": map[string]any{name: options}}
 	}
+	reg := memory.New(nil)
+	serve := func(name string, newService rgrpc.NewService, cfg map[string]any) {
+		t.Helper()
+		svc, err := newService(ctx, cfg)
+		require.NoError(t, err, name)
+		t.Cleanup(func() { _ = svc.Close() })
+		lis, err := net.Listen("tcp", "127.0.0.1:0")
+		require.NoError(t, err, name)
+		authn, err := auth.NewUnary(map[string]any{"token_managers": secret}, svc.UnprotectedEndpoints())
+		require.NoError(t, err, name)
+		srv := grpc.NewServer(grpc.ChainUnaryInterceptor(token.NewUnary(), authn))
+		svc.Register(srv)
+		go func() { _ = srv.Serve(lis) }()
+		t.Cleanup(srv.Stop)
+
+		node := registry.NewNode(name, lis.Addr().String(), map[string]string{
+			registry.MetaTransport: registry.TransportGRPC, registry.MetaState: registry.StateReady,
+		})
+		require.NoError(t, reg.Add(registry.NewService(name, []registry.Node{node})), name)
+	}
+	serve(service.NameOCMProvider, ocmproviderauthorizer.New, driverConfig("json", map[string]any{
+		"providers": file("providers.json", providers), "verify_request_hostname": true,
+	}))
+	serve(service.NameOCMIncoming, ocmincoming.New, driverConfig(driver, conf))
+	contacts := map[string]any{"db_engine": "sqlite", "db_name": filepath.Join(t.TempDir(), "contacts")}
+	inviteConfig := driverConfig("sql", contacts)
+	inviteConfig["gatewaysvc"] = "localhost:0"
+	inviteConfig["signing_key"] = e.b.keyFile
+	inviteConfig["provider_domain"] = "receiver.example.org"
+	serve(service.NameOCMInvite, ocminvitemanager.New, inviteConfig)
+	serve(service.NameUserProvider, userprovider.New, driverConfig("json", map[string]any{
+		"users": file("users.json", []*userpb.User{alice}),
+	}))
+	serve(service.NameGateway, gateway.New, map[string]any{"token_managers": secret})
 	ocmd.UseTestClients(service.NewClients(reg, service.FirstSelector{}))
 	t.Cleanup(func() { ocmd.UseTestClients(nil) })
 
@@ -201,7 +196,6 @@ func (e *grantEnv) post(t *testing.T, path, ip, body string, key *httpsig.Key) i
 	return rec.Code
 }
 
-// rights returns the rights of each share of alice, by the host of the sender.
 func (e *grantEnv) rights(t *testing.T) map[string]string {
 	shares, err := e.repo.ListReceivedShares(t.Context(), alice, nil)
 	require.NoError(t, err)
@@ -235,52 +229,60 @@ func (e *grantEnv) receive(t *testing.T) {
 	}
 }
 
+func (e *grantEnv) notification(typ, fields, id, permissions string) string {
+	if permissions != "" {
+		permissions = `,"permissions":` + permissions
+	}
+	return fmt.Sprintf(`{"notificationType":%q,"senderDomain":%q,%s,"notification":{"file":{"providerId":%q%s}}}`,
+		typ, e.a.host, fields, id, permissions)
+}
+
 func TestSignedNotificationsChangeOnlyTheNamedShare(t *testing.T) {
 	e := newGrantEnv(t, "sql")
 	e.receive(t)
-	const unshared, change, editor = "SHARE_UNSHARED", "SHARE_CHANGE_PERMISSION", "read create update delete"
-	rights := editor
+	const editor = "read create update delete"
+	want := map[string]string{e.a.host: editor, e.b.host: editor}
 	for _, tc := range []struct {
-		name, typ, fields, file string
-		key                     *httpsig.Key
-		ip                      string
-		status                  int
-		// The rights afterwards, "-" if nothing changes.
-		want string
+		name, typ, fields, permissions string
+		key                            *httpsig.Key
+		ip                             string
+		status                         int
+		rights                         string
 	}{
-		{"unsigned", unshared, `"resourceType":"file"`, ``, nil, "", 401, "-"},
-		{"unsigned change", change, `"resourceType":"file"`, `,"permissions":[]`, nil, "", 401, "-"},
-		{"signed by another server", unshared, `"resourceType":"file"`, ``, e.b.key, "", 401, "-"},
-		{"other address", unshared, `"resourceType":"file"`, ``, e.a.key, "127.0.0.2", 403, "-"},
-		{"unknown resource type", unshared, `"resourceType":"thing"`, ``, e.a.key, "", 400, "-"},
-		{"unknown share type", unshared, `"resourceType":"file","shareType":"thing"`, ``, e.a.key, "", 400, "-"},
-		{"embedded share", unshared, `"resourceType":"ro-crate"`, ``, e.a.key, "", 201, "-"},
-		{"group share", change, `"resourceType":"file","shareType":"group"`, `,"permissions":[]`, e.a.key, "", 201, "-"},
-		{"no permissions", change, `"resourceType":"file"`, ``, e.a.key, "", 201, "-"},
-		{"view", change, `"resourceType":"file"`, `,"permissions":["read","view"]`, e.a.key, "", 501, "-"},
-		{"create in a file", change, `"resourceType":"file"`, `,"permissions":["read","create"]`, e.a.key, "", 501, "-"},
-		{"overwrite", change, `"resourceType":"file","shareType":"user"`, `,"permissions":["read","update"]`, e.a.key, "", 201, "read update"},
-		{"share", change, `"resourceType":"file"`, `,"permissions":["read","share"]`, e.a.key, "", 201, "read share"},
-		{"empty list", change, `"resourceType":"file"`, `,"permissions":[]`, e.a.key, "", 201, ""},
-		{"write", change, `"resourceType":"file"`, `,"permissions":["read","write"]`, e.a.key, "", 201, editor},
+		{"unsigned", unshared, fileFields, "", nil, "", 401, editor},
+		{"unsigned change", changePermission, fileFields, "[]", nil, "", 401, editor},
+		{"signed by another server", unshared, fileFields, "", e.b.key, "", 401, editor},
+		{"other address", unshared, fileFields, "", e.a.key, "127.0.0.2", 403, editor},
+		{"unknown resource type", unshared, `"resourceType":"thing"`, "", e.a.key, "", 400, editor},
+		{"unknown share type", unshared, fileFields + `,"shareType":"thing"`, "", e.a.key, "", 400, editor},
+		{"embedded share", unshared, `"resourceType":"ro-crate"`, "", e.a.key, "", 201, editor},
+		{"group share", changePermission, fileFields + `,"shareType":"group"`, "[]", e.a.key, "", 201, editor},
+		{"no permissions", changePermission, fileFields, "", e.a.key, "", 201, editor},
+		{"view", changePermission, fileFields, `["read","view"]`, e.a.key, "", 501, editor},
+		{"create in a file", changePermission, fileFields, `["read","create"]`, e.a.key, "", 501, editor},
+		{"overwrite", changePermission, fileFields + `,"shareType":"user"`, `["read","update"]`, e.a.key, "", 201, "read update"},
+		{"share", changePermission, fileFields, `["read","share"]`, e.a.key, "", 201, "read share"},
+		{"empty list", changePermission, fileFields, "[]", e.a.key, "", 201, ""},
+		{"write", changePermission, fileFields, `["read","write"]`, e.a.key, "", 201, editor},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			body := fmt.Sprintf(`{"notificationType":%q,"senderDomain":%q,%s,"notification":{"file":{"providerId":"Ab%%2F 1"%s}}}`, tc.typ, e.a.host, tc.fields, tc.file)
-			require.Equal(t, tc.status, e.post(t, "notifications", max(tc.ip, "127.0.0.1"), body, tc.key))
-			if tc.want != "-" {
-				rights = tc.want
-			}
-			require.Equal(t, map[string]string{e.a.host: rights, e.b.host: editor}, e.rights(t))
+			body := e.notification(tc.typ, tc.fields, providerID, tc.permissions)
+			status := e.post(t, "notifications", cmp.Or(tc.ip, "127.0.0.1"), body, tc.key)
+			require.Equal(t, tc.status, status)
+			want[e.a.host] = tc.rights
+			require.Equal(t, want, e.rights(t))
 		})
 	}
 
-	for _, id := range []string{"ab%2F 1", "Ab%2F 1", "Ab%2F 1"} {
-		require.Equal(t, 201, e.post(t, "notifications", "127.0.0.1", fmt.Sprintf(`{"notificationType":"SHARE_UNSHARED","senderDomain":%q,"resourceType":"file","notification":{"file":{"providerId":%q}}}`, e.a.host, id), e.a.key))
-		want := map[string]string{e.b.host: editor}
-		if id == "ab%2F 1" {
-			want[e.a.host] = rights
+	for i, id := range []string{"ab%2F 1", providerID, providerID} {
+		body := e.notification(unshared, fileFields, id, "")
+		status := e.post(t, "notifications", "127.0.0.1", body, e.a.key)
+		name := fmt.Sprintf("withdrawal %d for %q", i+1, id)
+		require.Equal(t, 201, status, name)
+		if id == providerID {
+			delete(want, e.a.host)
 		}
-		require.Equal(t, want, e.rights(t))
+		require.Equal(t, want, e.rights(t), name)
 	}
 }
 
@@ -288,9 +290,9 @@ func TestJSONStoreRefusesShareNotifications(t *testing.T) {
 	e := newGrantEnv(t, "json")
 	e.receive(t)
 	before := e.rights(t)
-	for typ, permissions := range map[string]string{"SHARE_UNSHARED": "", "SHARE_CHANGE_PERMISSION": `,"permissions":["read"]`} {
-		body := fmt.Sprintf(`{"notificationType":%q,"senderDomain":%q,"resourceType":"file","notification":{"file":{"providerId":"Ab%%2F 1"%s}}}`, typ, e.a.host, permissions)
-		require.Equal(t, 501, e.post(t, "notifications", "127.0.0.1", body, e.a.key))
+	for typ, permissions := range map[string]string{unshared: "", changePermission: `["read"]`} {
+		body := e.notification(typ, fileFields, providerID, permissions)
+		require.Equal(t, 501, e.post(t, "notifications", "127.0.0.1", body, e.a.key), typ)
 	}
 	require.Equal(t, before, e.rights(t))
 }
@@ -311,39 +313,37 @@ func TestIncomingShareAPIRefusesOtherCalls(t *testing.T) {
 	gw, err := service.Gateway(t.Context())
 	require.NoError(t, err)
 
-	const file, change = ocm.SharedResourceType_SHARE_RESOURCE_TYPE_FILE, ocmincomingpb.NotificationType_NOTIFICATION_TYPE_SHARE_CHANGE_PERMISSION
-	none := &provider.ResourcePermissions{}
-	del := func(r *ocmincomingpb.DeleteOCMIncomingShareRequest) func(context.Context) (*rpc.Status, error) {
-		r.SenderDomain, r.ProviderId = e.a.host, "Ab%2F 1"
-		return func(ctx context.Context) (*rpc.Status, error) {
-			res, err := gw.DeleteOCMIncomingShare(ctx, r)
-			return res.GetStatus(), err
-		}
-	}
-	upd := func(r *ocmincomingpb.UpdateOCMIncomingShareRequest) func(context.Context) (*rpc.Status, error) {
-		r.SenderDomain, r.ProviderId = e.a.host, "Ab%2F 1"
-		return func(ctx context.Context) (*rpc.Status, error) {
-			res, err := gw.UpdateOCMIncomingShare(ctx, r)
-			return res.GetStatus(), err
-		}
-	}
-	for name, tc := range map[string]struct {
-		ctx  context.Context
-		call func(context.Context) (*rpc.Status, error)
-		want rpc.Code
-	}{
-		"user deletes":          {user, del(&ocmincomingpb.DeleteOCMIncomingShareRequest{SharedResourceType: file}), rpc.Code_CODE_PERMISSION_DENIED},
-		"user updates":          {user, upd(&ocmincomingpb.UpdateOCMIncomingShareRequest{SharedResourceType: file, NotificationType: change, Permissions: none}), rpc.Code_CODE_PERMISSION_DENIED},
-		"collection":            {reva, del(&ocmincomingpb.DeleteOCMIncomingShareRequest{SharedResourceType: file, CollectionId: "1"}), rpc.Code_CODE_UNIMPLEMENTED},
-		"delete without a type": {reva, del(&ocmincomingpb.DeleteOCMIncomingShareRequest{}), rpc.Code_CODE_INVALID_ARGUMENT},
-		"other update":          {reva, upd(&ocmincomingpb.UpdateOCMIncomingShareRequest{SharedResourceType: file, Permissions: none}), rpc.Code_CODE_UNIMPLEMENTED},
-		"no permissions":        {reva, upd(&ocmincomingpb.UpdateOCMIncomingShareRequest{SharedResourceType: file, NotificationType: change}), rpc.Code_CODE_INVALID_ARGUMENT},
-	} {
-		st, err := tc.call(tc.ctx)
+	check := func(name string, want rpc.Code, status *rpc.Status, err error) {
+		t.Helper()
 		require.NoError(t, err, name)
-		require.Equal(t, tc.want, st.GetCode(), name)
+		require.Equalf(t, want, status.GetCode(), "%s: %s", name, status.GetMessage())
 		require.Equal(t, before, e.rights(t), name)
 	}
+	const file = ocm.SharedResourceType_SHARE_RESOURCE_TYPE_FILE
+	checkDelete := func(name string, ctx context.Context, resource ocm.SharedResourceType, collection string, want rpc.Code) {
+		t.Helper()
+		res, err := gw.DeleteOCMIncomingShare(ctx, &incoming.DeleteOCMIncomingShareRequest{
+			SenderDomain: e.a.host, ProviderId: providerID, SharedResourceType: resource, CollectionId: collection,
+		})
+		check(name, want, res.GetStatus(), err)
+	}
+	checkDelete("user deletes", user, file, "", rpc.Code_CODE_PERMISSION_DENIED)
+	checkDelete("collection", reva, file, "1", rpc.Code_CODE_UNIMPLEMENTED)
+	checkDelete("delete without a type", reva, ocm.SharedResourceType_SHARE_RESOURCE_TYPE_INVALID, "", rpc.Code_CODE_INVALID_ARGUMENT)
+
+	checkUpdate := func(name string, ctx context.Context, typ incoming.NotificationType, permissions *provider.ResourcePermissions, want rpc.Code) {
+		t.Helper()
+		res, err := gw.UpdateOCMIncomingShare(ctx, &incoming.UpdateOCMIncomingShareRequest{
+			SenderDomain: e.a.host, ProviderId: providerID, SharedResourceType: file,
+			NotificationType: typ, Permissions: permissions,
+		})
+		check(name, want, res.GetStatus(), err)
+	}
+	const change = incoming.NotificationType_NOTIFICATION_TYPE_SHARE_CHANGE_PERMISSION
+	none := &provider.ResourcePermissions{}
+	checkUpdate("user updates", user, change, none, rpc.Code_CODE_PERMISSION_DENIED)
+	checkUpdate("other update", reva, incoming.NotificationType_NOTIFICATION_TYPE_INVALID, none, rpc.Code_CODE_UNIMPLEMENTED)
+	checkUpdate("no permissions", reva, change, nil, rpc.Code_CODE_INVALID_ARGUMENT)
 }
 
 func TestSignedContactRemovalIsContactOnly(t *testing.T) {

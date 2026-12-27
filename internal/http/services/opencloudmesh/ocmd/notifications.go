@@ -87,7 +87,7 @@ func (h *notifHandler) Notifications(w http.ResponseWriter, r *http.Request) {
 	outcome, err := h.registry.Dispatch(ctx, n)
 	switch {
 	case err != nil:
-		notificationLog(log.Warn(), n).Err(err).Str("type", n.Type).Interface("file", n.File).Interface("user", n.User).Str("outcome", "failed").Msg("OCM notification handler failed")
+		notificationLog(log.Warn(), n).Str("type", n.Type).Str("outcome", "failed").Msg("OCM notification handler failed")
 		switch err.(type) {
 		case errtypes.IsNotSupported:
 			reqres.WriteError(w, r, reqres.APIErrorUnimplemented, "change not supported", nil)
@@ -103,8 +103,6 @@ func (h *notifHandler) Notifications(w http.ResponseWriter, r *http.Request) {
 		return
 	case outcome == DispatchIgnored:
 		notificationLog(log.Info(), n).Str("outcome", string(outcome)).Msg("OCM notification ignored")
-	default:
-		notificationLog(log.Info(), n).Str("type", n.Type).Interface("file", n.File).Interface("user", n.User).Str("outcome", string(outcome)).Msg("OCM notification handled")
 	}
 	w.WriteHeader(http.StatusCreated)
 }
