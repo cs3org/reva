@@ -22,6 +22,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"net/url"
 	"path"
@@ -38,6 +39,7 @@ import (
 	"github.com/cs3org/reva/v3/internal/http/services/datagateway"
 	"github.com/cs3org/reva/v3/internal/http/services/owncloud/ocgraph"
 	"github.com/cs3org/reva/v3/pkg/appctx"
+	"github.com/cs3org/reva/v3/pkg/rhttp/datatx/utils/download"
 	"github.com/cs3org/reva/v3/pkg/service"
 	"github.com/cs3org/reva/v3/pkg/spaces"
 	"github.com/cs3org/reva/v3/pkg/utils"
@@ -125,6 +127,14 @@ func (s *svc) handleGet(ctx context.Context, w http.ResponseWriter, r *http.Requ
 	defer httpRes.Body.Close()
 
 	if httpRes.StatusCode != http.StatusOK && httpRes.StatusCode != http.StatusPartialContent {
+		values := httpRes.Header.Values(HeaderContentRange)
+		if httpRes.StatusCode == http.StatusRequestedRangeNotSatisfiable && len(values) > 0 {
+			if len(values) != 1 || !validUnsatisfiedRange(r.Header.Get(HeaderRange), values[0]) {
+				w.WriteHeader(http.StatusBadGateway)
+				return
+			}
+			w.Header().Set(HeaderContentRange, values[0])
+		}
 		w.WriteHeader(httpRes.StatusCode)
 		return
 	}
@@ -148,7 +158,12 @@ func (s *svc) handleGet(ctx context.Context, w http.ResponseWriter, r *http.Requ
 	w.Header().Set(HeaderLastModified, lastModifiedString)
 
 	if httpRes.StatusCode == http.StatusPartialContent {
-		w.Header().Set(HeaderContentRange, httpRes.Header.Get(HeaderContentRange))
+		contentType := httpRes.Header.Get(HeaderContentType)
+		if mediaType, _, err := mime.ParseMediaType(contentType); err == nil && mediaType == "multipart/byteranges" {
+			w.Header().Set(HeaderContentType, contentType)
+		} else {
+			w.Header().Set(HeaderContentRange, httpRes.Header.Get(HeaderContentRange))
+		}
 		w.Header().Set(HeaderContentLength, httpRes.Header.Get(HeaderContentLength))
 		w.WriteHeader(http.StatusPartialContent)
 	} else {
@@ -176,4 +191,17 @@ func (s *svc) handleGet(ctx context.Context, w http.ResponseWriter, r *http.Requ
 		}
 	}
 	// TODO we need to send the If-Match etag in the GET to the datagateway to prevent race conditions between stating and reading the file
+}
+
+func validUnsatisfiedRange(header, contentRange string) bool {
+	unit, length, ok := strings.Cut(contentRange, " */")
+	if !ok || !strings.EqualFold(unit, "bytes") {
+		return false
+	}
+	size, err := strconv.ParseUint(length, 10, 63)
+	if err != nil {
+		return false
+	}
+	_, err = download.ParseRange(header, int64(size))
+	return err == download.ErrNoOverlap
 }
