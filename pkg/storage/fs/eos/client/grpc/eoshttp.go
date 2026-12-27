@@ -253,6 +253,36 @@ func (c *EOSHTTPClient) buildFullURL(urlpath string, auth eosclient.Authorizatio
 	return final, nil
 }
 
+const errMultipleRanges = errtypes.NotSupported("EOS does not support multiple byte ranges")
+
+type rangeRefused struct{}
+
+func (rangeRefused) Error() string          { return "EOS rejected byte range" }
+func (rangeRefused) IsRangeNotSatisfiable() {}
+
+type unsatisfiedRangeSize int64
+
+func (s unsatisfiedRangeSize) Error() string {
+	return fmt.Sprintf("EOS rejected byte range for file of size %d", s)
+}
+
+func (s unsatisfiedRangeSize) UnsatisfiedRangeSize() int64 { return int64(s) }
+
+func rangeRefusal(header http.Header, start int64) error {
+	values := header.Values(ocdav.HeaderContentRange)
+	if len(values) == 0 {
+		return rangeRefused{}
+	}
+	if len(values) == 1 {
+		bounds, size, _ := strings.Cut(values[0], "/")
+		total, err := strconv.ParseUint(size, 10, 63)
+		if strings.EqualFold(bounds, "bytes *") && err == nil && int64(total) <= start {
+			return unsatisfiedRangeSize(total)
+		}
+	}
+	return errtypes.InternalError("invalid unsatisfied byte range response from EOS")
+}
+
 // Without Content-Length, net/http cannot verify the range length.
 type rangeBody struct {
 	io.LimitedReader
@@ -300,17 +330,17 @@ func (c *EOSHTTPClient) GETFile(ctx context.Context, remoteuser string, auth eos
 	}
 	// similar to eosbinary.go::Read()
 	req.Header.Set(eosclient.EosAppHeader, fmt.Sprintf("%s_read", eosclient.EosAppPrefix))
-	var rangeHeader string
-	parts := make([]string, 0, len(ranges))
-	if len(ranges) > 0 {
-		for _, r := range ranges {
-			if r.Start < 0 || r.Length <= 0 || r.Start > math.MaxInt64-(r.Length-1) {
-				return nil, errtypes.BadRequest("invalid byte range")
-			}
-			end := r.Start + (r.Length - 1)
-			parts = append(parts, fmt.Sprintf("%d-%d", r.Start, end))
+	if len(ranges) > 1 {
+		return nil, errMultipleRanges
+	}
+	var rangeHeader, interval string
+	if len(ranges) == 1 {
+		r := ranges[0]
+		if r.Start < 0 || r.Length <= 0 || r.Start > math.MaxInt64-(r.Length-1) {
+			return nil, errtypes.BadRequest("invalid byte range")
 		}
-		rangeHeader = "bytes=" + strings.Join(parts, ",")
+		interval = fmt.Sprintf("%d-%d", r.Start, r.Start+(r.Length-1))
+		rangeHeader = "bytes=" + interval
 		req.Header.Set(ocdav.HeaderRange, rangeHeader)
 		log.Info().Str("header", rangeHeader).Msg("Setting range header in request to EOS")
 	}
@@ -375,6 +405,11 @@ func (c *EOSHTTPClient) GETFile(ctx context.Context, remoteuser string, auth eos
 			continue
 		}
 
+		if len(ranges) == 1 && resp != nil && resp.StatusCode == http.StatusRequestedRangeNotSatisfiable {
+			resp.Body.Close()
+			return nil, rangeRefusal(resp.Header, ranges[0].Start)
+		}
+
 		// And get an error code (if error) that is worth propagating
 		e := c.getRespError(resp, err)
 		if e != nil {
@@ -383,6 +418,9 @@ func (c *EOSHTTPClient) GETFile(ctx context.Context, remoteuser string, auth eos
 			}
 
 			if os.IsTimeout(e) {
+				if err := ctx.Err(); err != nil {
+					return nil, err
+				}
 				ntries++
 				log.Warn().Str("func", "GETFile").Str("url", finalurl).Str("err", e.Error()).Int("try", ntries).Msg("recoverable network timeout")
 				continue
@@ -402,11 +440,11 @@ func (c *EOSHTTPClient) GETFile(ctx context.Context, remoteuser string, auth eos
 				return strings.HasPrefix(strings.ToLower(strings.TrimSpace(value)), "multipart/")
 			})
 			bounds, size, _ := strings.Cut(resp.Header.Get(ocdav.HeaderContentRange), "/")
-			total, parseErr := strconv.ParseUint(size, 10, 64)
+			total, parseErr := strconv.ParseUint(size, 10, 63)
 			validSize := size == "*" || (parseErr == nil && total >= uint64(r.Start)+uint64(r.Length))
 			validLength := resp.ContentLength < 0 || resp.ContentLength == r.Length
 			if resp.StatusCode != http.StatusPartialContent || multipart || len(resp.Header.Values(ocdav.HeaderContentRange)) != 1 ||
-				!strings.EqualFold(bounds, "bytes "+parts[0]) || !validSize || !validLength {
+				!strings.EqualFold(bounds, "bytes "+interval) || !validSize || !validLength {
 				resp.Body.Close()
 				return nil, errtypes.InternalError("invalid byte range response from EOS")
 			}
