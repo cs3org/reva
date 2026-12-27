@@ -29,6 +29,7 @@ import (
 	"net/url"
 	"slices"
 
+	userpb "github.com/cs3org/go-cs3apis/cs3/identity/user/v1beta1"
 	"github.com/cs3org/reva/v3/pkg/appctx"
 	"github.com/cs3org/reva/v3/pkg/ocm/httpsig"
 	"github.com/cs3org/reva/v3/pkg/ocm/providerdomain"
@@ -45,14 +46,15 @@ type OutgoingNotification struct {
 	ResourceType string                   `json:"resourceType,omitempty"`
 	ShareType    string                   `json:"shareType,omitempty"`
 	Notification OutgoingNotificationBody `json:"notification"`
-	// StillCurrent, if set, is asked right before the POST: the share can
-	// change again while the peer is discovered. If false, nothing is sent.
+	// StillCurrent, if set, is asked right before the POST: the share or
+	// contact can change again while the peer is discovered. If false, nothing is sent.
 	StillCurrent func(context.Context) bool `json:"-"`
 }
 
 // OutgoingNotificationBody is the nested notification object.
 type OutgoingNotificationBody struct {
 	File *NotificationFile `json:"file,omitempty"`
+	User *NotificationUser `json:"user,omitempty"`
 }
 
 // ShareStateNotification is a notice about one share with a user.
@@ -86,6 +88,32 @@ func (s ShareStateNotification) Build() (*OutgoingNotification, error) {
 	}, nil
 }
 
+// BuildContactRemoved returns the notification that the local user removed the
+// contact with remote.
+func BuildContactRemoved(localID string, remote *userpb.UserId, localHost string) (*OutgoingNotification, error) {
+	sender, err := providerdomain.CanonicalOCMHost(localHost)
+	if err != nil {
+		return nil, fmt.Errorf("invalid senderDomain: %w", err)
+	}
+	peer, err := providerdomain.CanonicalOCMHost(remote.GetIdp())
+	if err != nil {
+		return nil, fmt.Errorf("invalid provider of the contact: %w", err)
+	}
+	return &OutgoingNotification{
+		Type:         NotificationContactRemoved,
+		SenderDomain: sender,
+		ShareType:    "user",
+		Notification: OutgoingNotificationBody{
+			User: &NotificationUser{
+				// The peer stored the ID as we sent it in the invite, so it stays complete
+				// even if it ends in our own host.
+				UserID:       localID + "@" + sender,
+				TargetUserID: FormatOCMUser(&userpb.UserId{OpaqueId: remote.OpaqueId, Idp: peer}),
+			},
+		},
+	}, nil
+}
+
 // NewNotification sends n, signed with key, to the OCM server at domain. A
 // failed notification is not sent again. A peer that does not support
 // notifications, or not this one, is not an error.
@@ -102,7 +130,7 @@ func (c *OCMClient) NewNotification(ctx context.Context, domain string, n *Outgo
 		return nil
 	}
 	if err == nil && n.StillCurrent != nil && !n.StillCurrent(ctx) {
-		log.Info().Msg("OCM notification skipped, the share changed again")
+		log.Info().Msg("OCM notification skipped, the change was undone")
 		return nil
 	}
 	var response []byte

@@ -24,6 +24,7 @@ import (
 	"time"
 
 	userpb "github.com/cs3org/go-cs3apis/cs3/identity/user/v1beta1"
+	ocmincoming "github.com/cs3org/go-cs3apis/cs3/ocm/incoming/v1beta1"
 	invitepb "github.com/cs3org/go-cs3apis/cs3/ocm/invite/v1beta1"
 	ocmprovider "github.com/cs3org/go-cs3apis/cs3/ocm/provider/v1beta1"
 	rpcv1beta1 "github.com/cs3org/go-cs3apis/cs3/rpc/v1beta1"
@@ -32,10 +33,13 @@ import (
 
 	"github.com/cs3org/reva/v3/internal/http/services/opencloudmesh/ocmd"
 	"github.com/cs3org/reva/v3/pkg/appctx"
+	"github.com/cs3org/reva/v3/pkg/auth/scope"
 	"github.com/cs3org/reva/v3/pkg/errtypes"
+	"github.com/cs3org/reva/v3/pkg/ocm/client"
 	"github.com/cs3org/reva/v3/pkg/ocm/httpsig"
 	"github.com/cs3org/reva/v3/pkg/ocm/invite"
 	"github.com/cs3org/reva/v3/pkg/ocm/invite/repository/registry"
+	"github.com/cs3org/reva/v3/pkg/ocm/providerdomain"
 	"github.com/cs3org/reva/v3/pkg/plugin"
 	"github.com/cs3org/reva/v3/pkg/rgrpc"
 	"github.com/cs3org/reva/v3/pkg/rgrpc/status"
@@ -63,6 +67,13 @@ type config struct {
 	GatewaySVC        string                    `mapstructure:"gatewaysvc"                                    validate:"required"`
 	ProviderDomain    string                    `docs:"The same domain registered in the provider authorizer" mapstructure:"provider_domain" validate:"required"`
 	SigningKey        string                    `docs:";Path to the PEM file of the Ed25519 private key that signs the accepted invites that this server sends. Use the key of the wellknown ocmprovider." mapstructure:"signing_key" validate:"required"`
+	// OCMClientUseEnvProxy lets the notifications to other servers honor
+	// HTTP_PROXY, HTTPS_PROXY, and NO_PROXY. Off by default.
+	OCMClientUseEnvProxy bool `mapstructure:"ocm_client_use_env_proxy"`
+	// AllowedFederationCIDRs is an explicit private-network exception list for
+	// the notifications to other servers. Empty by default; any invalid entry
+	// aborts initialization.
+	AllowedFederationCIDRs []string `mapstructure:"allowed_federation_cidrs"`
 
 	tokenExpiration time.Duration
 }
@@ -72,6 +83,7 @@ type service struct {
 	repo       invite.Repository
 	ocmClient  *ocmd.OCMClient
 	signingKey *httpsig.Key
+	notifier   ocmd.Notifier
 }
 
 func (c *config) ApplyDefaults() {
@@ -109,6 +121,11 @@ func New(ctx context.Context, m map[string]any) (rgrpc.Service, error) {
 	}
 	c.tokenExpiration = p
 
+	allowedCIDRs, err := client.ParseFederationCIDRs(c.AllowedFederationCIDRs)
+	if err != nil {
+		return nil, errors.Wrap(err, "ocminvitemanager: invalid allowed_federation_cidrs")
+	}
+
 	repo, err := getInviteRepository(ctx, &c)
 	if err != nil {
 		return nil, err
@@ -119,17 +136,19 @@ func New(ctx context.Context, m map[string]any) (rgrpc.Service, error) {
 		return nil, err
 	}
 
+	timeout := time.Duration(c.OCMClientTimeout) * time.Second
 	service := &service{
 		conf:       &c,
 		repo:       repo,
-		ocmClient:  ocmd.NewClient(time.Duration(c.OCMClientTimeout)*time.Second, c.OCMClientInsecure),
+		ocmClient:  ocmd.NewClient(timeout, c.OCMClientInsecure),
 		signingKey: key,
+		notifier:   ocmd.NewAsyncNotifier(client.TransportConfig{Timeout: timeout, AllowedFederationCIDRs: allowedCIDRs, UseEnvProxy: c.OCMClientUseEnvProxy}, key),
 	}
 	return service, nil
 }
 
 func (s *service) Close() error {
-	return nil
+	return s.notifier.Close()
 }
 
 func (s *service) UnprotectedEndpoints() []string {
@@ -503,24 +522,62 @@ func (s *service) DeleteAcceptedUser(ctx context.Context, req *invitepb.DeleteAc
 			Status: status.NewInvalidArg(ctx, "missing request"),
 		}, nil
 	}
+	if req.NotificationType != ocmincoming.NotificationType_NOTIFICATION_TYPE_INVALID || req.LocalUserId != nil {
+		return &invitepb.DeleteAcceptedUserResponse{Status: s.deleteNotifiedContact(ctx, req)}, nil
+	}
 	user, err := contextUser(ctx)
 	if err != nil {
 		return &invitepb.DeleteAcceptedUserResponse{
 			Status: status.NewUnauthenticated(ctx, err, "user not found in context"),
 		}, nil
 	}
-	if err := invite.ValidateUserID(req.GetRemoteUserId(), "remote user id"); err != nil {
+	remote := req.GetRemoteUserId()
+	if err := invite.ValidateUserID(remote, "remote user id"); err != nil {
 		return &invitepb.DeleteAcceptedUserResponse{
 			Status: status.NewInvalidArg(ctx, "invalid remote user id"),
 		}, nil
 	}
-	if err := s.repo.DeleteRemoteUser(ctx, user.GetId(), req.GetRemoteUserId()); err != nil {
+	changed, err := s.repo.DeleteRemoteUser(ctx, user.GetId(), remote)
+	if err != nil {
 		return &invitepb.DeleteAcceptedUserResponse{
 			Status: status.NewStatusFromErrType(ctx, "error deleting remote users", err),
 		}, nil
+	}
+	if changed {
+		// The contact is gone here, whether or not the other server is told.
+		n, err := ocmd.BuildContactRemoved(user.GetId().OpaqueId, remote, s.conf.ProviderDomain)
+		if err == nil {
+			// The user can accept the contact again while the peer is discovered.
+			n.StillCurrent = func(ctx context.Context) bool {
+				_, err := s.repo.GetRemoteUser(ctx, user.GetId(), remote)
+				return err != nil
+			}
+			err = s.notifier.NewNotification(ctx, remote.Idp, n)
+		}
+		if err != nil {
+			appctx.GetLogger(ctx).Warn().Err(err).Msg("contact removal notification not sent")
+		}
 	}
 
 	return &invitepb.DeleteAcceptedUserResponse{
 		Status: status.NewOK(ctx),
 	}, nil
+}
+
+// deleteNotifiedContact removes a contact because the other user did so. It
+// sends no notification back.
+func (s *service) deleteNotifiedContact(ctx context.Context, req *invitepb.DeleteAcceptedUserRequest) *rpcv1beta1.Status {
+	if !scope.HasMachineScope(ctx) {
+		return status.NewPermissionDenied(ctx, nil, "only for reva services")
+	}
+	if req.NotificationType != ocmincoming.NotificationType_NOTIFICATION_TYPE_CONTACT_REMOVED {
+		return status.NewUnimplemented(ctx, nil, "contact notification not supported")
+	}
+	// The host is ours, contacts are stored by the ID alone.
+	host, err := providerdomain.CanonicalOCMHost(s.conf.ProviderDomain)
+	if err != nil || req.GetLocalUserId().GetIdp() != host || req.GetRemoteUserId().GetIdp() == "" {
+		return status.NewInvalidArg(ctx, "invalid contact")
+	}
+	_, err = s.repo.DeleteRemoteUser(ctx, req.LocalUserId, req.RemoteUserId)
+	return status.NewStatusFromErrType(ctx, "error deleting remote users", err)
 }

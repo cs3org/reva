@@ -56,6 +56,7 @@ func (h *notifHandler) init(c *config) error {
 	return errors.Join(
 		h.registry.SetHandler(NotificationShareUnshared, TypeHandlerFunc(handleGrantNotification)),
 		h.registry.SetHandler(NotificationShareChangePermission, TypeHandlerFunc(handleGrantNotification)),
+		h.registry.SetHandler(NotificationContactRemoved, TypeHandlerFunc(handleContactRemoved)),
 	)
 }
 
@@ -164,8 +165,8 @@ func (h *notifHandler) authenticate(ctx context.Context, w http.ResponseWriter, 
 		reqres.WriteError(w, r, reqres.APIErrorServerError, "error discovering the sending OCM server", nil)
 		return err
 	}
-	// A share is only changed by a signed notification.
-	strict := h.strictHTTPSig || n.Type == NotificationShareUnshared || n.Type == NotificationShareChangePermission
+	// Shares and contacts are only changed by a signed notification.
+	strict := h.strictHTTPSig || n.Type == NotificationShareUnshared || n.Type == NotificationShareChangePermission || n.Type == NotificationContactRemoved
 	if err := verifySignature(ctx, h.ocmClient, r, body, h.endpoint, strict, disco); err != nil {
 		notificationLog(log.Info(), n).Err(err).Str("outcome", "rejected").Msg("notification signature verification failed")
 		reqres.WriteError(w, r, reqres.APIErrorUnauthenticated, "invalid HTTP signature", nil)

@@ -143,8 +143,10 @@ func TestInvalidInputSkipsDatabase(t *testing.T) {
 		t.Fatalf("expected a nil user list, got %v", users)
 	}
 
-	assertBadRequest(t, repo.DeleteRemoteUser(ctx, initiator, nil))
-	assertBadRequest(t, repo.DeleteRemoteUser(ctx, nil, remoteID))
+	_, err := repo.DeleteRemoteUser(ctx, initiator, nil)
+	assertBadRequest(t, err)
+	_, err = repo.DeleteRemoteUser(ctx, nil, remoteID)
+	assertBadRequest(t, err)
 }
 
 // TestAddTokenWithoutExpirationNotSupported keeps the documented rejection of
@@ -206,13 +208,13 @@ func TestExactIdpMatching(t *testing.T) {
 	}
 
 	// an empty query idp only deletes the empty-idp row
-	if err := repo.DeleteRemoteUser(ctx, initiator, &userpb.UserId{OpaqueId: "alice", Idp: ""}); err != nil {
+	if _, err := repo.DeleteRemoteUser(ctx, initiator, &userpb.UserId{OpaqueId: "alice", Idp: ""}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := repo.GetRemoteUser(ctx, initiator, one.Id); err != nil {
 		t.Fatalf("empty idp delete must not remove a stored idp row: %v", err)
 	}
-	if err := repo.DeleteRemoteUser(ctx, initiator, empty.Id); err != nil {
+	if _, err := repo.DeleteRemoteUser(ctx, initiator, empty.Id); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := repo.GetRemoteUser(ctx, initiator, empty.Id); err == nil {
@@ -236,7 +238,7 @@ func TestSoftDeleteRevival(t *testing.T) {
 	if err := repo.AddRemoteUser(ctx, initiator, newRemoteUser("alice", "one.example.com")); err != invite.ErrUserAlreadyAccepted {
 		t.Fatalf("expected ErrUserAlreadyAccepted, got %v", err)
 	}
-	if err := repo.DeleteRemoteUser(ctx, initiator, alice.Id); err != nil {
+	if _, err := repo.DeleteRemoteUser(ctx, initiator, alice.Id); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := repo.GetRemoteUser(ctx, initiator, alice.Id); err == nil {

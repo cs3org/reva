@@ -41,12 +41,15 @@ import (
 	"github.com/cs3org/reva/v3/internal/grpc/interceptors/token"
 	"github.com/cs3org/reva/v3/internal/grpc/services/gateway"
 	"github.com/cs3org/reva/v3/internal/grpc/services/ocmincoming"
+	"github.com/cs3org/reva/v3/internal/grpc/services/ocminvitemanager"
 	"github.com/cs3org/reva/v3/internal/grpc/services/ocmproviderauthorizer"
 	"github.com/cs3org/reva/v3/internal/grpc/services/userprovider"
 	"github.com/cs3org/reva/v3/internal/http/services/opencloudmesh/ocmd"
 	"github.com/cs3org/reva/v3/pkg/appctx"
 	"github.com/cs3org/reva/v3/pkg/auth/scope"
 	"github.com/cs3org/reva/v3/pkg/ocm/httpsig"
+	"github.com/cs3org/reva/v3/pkg/ocm/invite"
+	invitesql "github.com/cs3org/reva/v3/pkg/ocm/invite/repository/sql"
 	_ "github.com/cs3org/reva/v3/pkg/ocm/provider/authorizer/json"
 	"github.com/cs3org/reva/v3/pkg/ocm/share"
 	jsonrepo "github.com/cs3org/reva/v3/pkg/ocm/share/repository/json"
@@ -79,22 +82,26 @@ var alice = &userpb.User{Id: &userpb.UserId{OpaqueId: "alice", Idp: "local.examp
 
 // signer is another OCM server. It does not advertise that it signs.
 type signer struct {
-	host string
-	key  *httpsig.Key
+	host    string
+	key     *httpsig.Key
+	keyFile string
 }
 
 func newSigner(t *testing.T) signer {
 	t.Helper()
-	key := ocmd.NewSigningKey(t)
+	name := ocmd.NewSigningKeyFile(t)
+	key, err := httpsig.LoadKey(name)
+	require.NoError(t, err)
 	server := ocmd.SigningServerWithCapabilities(t, key, "/dav")
 	t.Cleanup(server.Close)
-	return signer{server.Listener.Addr().String(), key}
+	return signer{server.Listener.Addr().String(), key, name}
 }
 
 type grantEnv struct {
-	handler http.Handler
-	repo    share.Repository
-	a, b    signer
+	handler  http.Handler
+	repo     share.Repository
+	contacts invite.Repository
+	a, b     signer
 }
 
 func newGrantEnv(t *testing.T, driver string) *grantEnv {
@@ -147,6 +154,12 @@ func newGrantEnv(t *testing.T, driver string) *grantEnv {
 		"providers": file("providers.json", providers), "verify_request_hostname": true,
 	}))
 	serve(service.NameOCMIncoming, ocmincoming.New, driverConfig(driver, conf))
+	contacts := map[string]any{"db_engine": "sqlite", "db_name": filepath.Join(t.TempDir(), "contacts")}
+	inviteConfig := driverConfig("sql", contacts)
+	inviteConfig["gatewaysvc"] = "localhost:0"
+	inviteConfig["signing_key"] = e.b.keyFile
+	inviteConfig["provider_domain"] = "receiver.example.org"
+	serve(service.NameOCMInvite, ocminvitemanager.New, inviteConfig)
 	serve(service.NameUserProvider, userprovider.New, driverConfig("json", map[string]any{
 		"users": file("users.json", []*userpb.User{alice}),
 	}))
@@ -161,6 +174,8 @@ func newGrantEnv(t *testing.T, driver string) *grantEnv {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = svc.Close() })
 	e.repo, err = open(ctx, conf)
+	require.NoError(t, err)
+	e.contacts, err = invitesql.New(ctx, contacts)
 	require.NoError(t, err)
 	r := router.New()
 	svc.Routes(r.Service("ocmd"))
@@ -329,4 +344,45 @@ func TestIncomingShareAPIRefusesOtherCalls(t *testing.T) {
 	checkUpdate("user updates", user, change, none, rpc.Code_CODE_PERMISSION_DENIED)
 	checkUpdate("other update", reva, incoming.NotificationType_NOTIFICATION_TYPE_INVALID, none, rpc.Code_CODE_UNIMPLEMENTED)
 	checkUpdate("no permissions", reva, change, nil, rpc.Code_CODE_INVALID_ARGUMENT)
+}
+
+func TestSignedContactRemovalIsContactOnly(t *testing.T) {
+	e := newGrantEnv(t, "sql")
+	e.receive(t)
+	shares := e.rights(t)
+	carol := &userpb.UserId{OpaqueId: "carol"}
+	bob := func(s signer) *userpb.UserId {
+		return &userpb.UserId{OpaqueId: "bob", Idp: s.host, Type: userpb.UserType_USER_TYPE_FEDERATED}
+	}
+	for _, c := range [][2]*userpb.UserId{{alice.Id, bob(e.a)}, {alice.Id, bob(e.b)}, {carol, bob(e.a)}} {
+		require.NoError(t, e.contacts.AddRemoteUser(t.Context(), c[0], &userpb.User{Id: c[1]}))
+	}
+	contacts := func() (n int) {
+		for _, u := range []*userpb.UserId{alice.Id, carol} {
+			found, err := e.contacts.FindRemoteUsers(t.Context(), u, "")
+			require.NoError(t, err)
+			n += len(found)
+		}
+		return n
+	}
+	for _, tc := range []struct {
+		name, user, target string
+		key                *httpsig.Key
+		status, left       int
+	}{
+		{"unsigned", "bob@" + e.a.host, "alice@receiver.example.org", nil, 401, 3},
+		{"signed by another server", "bob@" + e.a.host, "alice@receiver.example.org", e.b.key, 401, 3},
+		{"user of another server", "bob@" + e.b.host, "alice@receiver.example.org", e.a.key, 400, 3},
+		{"not our user", "bob@" + e.a.host, "alice@other.example.org", e.a.key, 400, 3},
+		{"no such contact", "dave@" + e.a.host, "alice@receiver.example.org", e.a.key, 201, 3},
+		{"contact with a doubled host", "bob@" + e.a.host + "@" + e.a.host, "alice@Receiver.example.org", e.a.key, 201, 2},
+		{"again", "bob@" + e.a.host, "alice@receiver.example.org", e.a.key, 201, 2},
+	} {
+		body := fmt.Sprintf(`{"notificationType":"CONTACT_REMOVED","senderDomain":%q,"shareType":"user","notification":{"user":{"userId":%q,"targetUserId":%q}}}`, e.a.host, tc.user, tc.target)
+		require.Equal(t, tc.status, e.post(t, "notifications", "127.0.0.1", body, tc.key), tc.name)
+		require.Equal(t, tc.left, contacts(), tc.name)
+	}
+	_, err := e.contacts.GetRemoteUser(t.Context(), alice.Id, bob(e.a))
+	require.Error(t, err)
+	require.Equal(t, shares, e.rights(t))
 }
