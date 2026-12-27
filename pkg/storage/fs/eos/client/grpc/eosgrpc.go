@@ -274,6 +274,10 @@ func (c *Client) Read(ctx context.Context, auth eosclient.Authorization, path st
 	log := appctx.GetLogger(ctx)
 	log.Info().Str("func", "Read").Any("Ranges", ranges).Str("uid,gid", auth.Role.UID+","+auth.Role.GID).Str("path", path).Msg("")
 
+	if len(ranges) > 1 {
+		return nil, errMultipleRanges
+	}
+
 	var dst io.WriteCloser
 	var temp tempReadFile
 	if c.opt.ReadUsesLocalTemp {
@@ -296,7 +300,7 @@ func (c *Client) Read(ctx context.Context, auth eosclient.Authorization, path st
 			err = errors.Join(err, temp.Close())
 		}
 		log.Error().Str("func", "Read").Str("path", path).Str("uid,gid", auth.Role.UID+","+auth.Role.GID).Str("err", err.Error()).Msg("")
-		return nil, errtypes.InternalError("can't read file from EOS")
+		return nil, err
 	}
 	return body, nil
 }
