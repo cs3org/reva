@@ -29,6 +29,7 @@ import (
 	ocm "github.com/cs3org/go-cs3apis/cs3/sharing/ocm/v1beta1"
 	providerpb "github.com/cs3org/go-cs3apis/cs3/storage/provider/v1beta1"
 	typesv1beta1 "github.com/cs3org/go-cs3apis/cs3/types/v1beta1"
+	"github.com/cs3org/reva/v3/pkg/auth/scope"
 	"github.com/cs3org/reva/v3/pkg/errtypes"
 	"github.com/cs3org/reva/v3/pkg/ocm/share"
 	"github.com/cs3org/reva/v3/pkg/ocm/share/repository/registry"
@@ -38,6 +39,7 @@ import (
 	"github.com/cs3org/reva/v3/pkg/utils"
 	"github.com/cs3org/reva/v3/pkg/utils/cfg"
 	"google.golang.org/grpc"
+	"google.golang.org/protobuf/proto"
 )
 
 func init() {
@@ -147,10 +149,51 @@ func (s *service) CreateOCMIncomingShare(ctx context.Context, req *ocmincoming.C
 	}, nil
 }
 
+// UpdateOCMIncomingShare changes the WebDAV rights of the shares that a provider sent.
 func (s *service) UpdateOCMIncomingShare(ctx context.Context, req *ocmincoming.UpdateOCMIncomingShareRequest) (*ocmincoming.UpdateOCMIncomingShareResponse, error) {
-	return nil, errtypes.NotSupported("not implemented")
+	if !scope.HasMachineScope(ctx) {
+		return &ocmincoming.UpdateOCMIncomingShareResponse{Status: status.NewPermissionDenied(ctx, nil, "only for reva services")}, nil
+	}
+	receiver, ok := s.repo.(share.GrantReceiver)
+	if !ok || req.NotificationType != ocmincoming.NotificationType_NOTIFICATION_TYPE_SHARE_CHANGE_PERMISSION {
+		return &ocmincoming.UpdateOCMIncomingShareResponse{Status: status.NewUnimplemented(ctx, nil, "share update not supported")}, nil
+	}
+	if req.Permissions == nil || req.SharedResourceType == ocm.SharedResourceType_SHARE_RESOURCE_TYPE_INVALID {
+		return &ocmincoming.UpdateOCMIncomingShareResponse{Status: status.NewInvalidArg(ctx, "missing permissions or resource type")}, nil
+	}
+	permissions := proto.CloneOf(req.Permissions)
+	permissions.AddGrant = false
+	err := receiver.ChangeReceivedWebDAVPermissions(ctx, &share.Grant{
+		Origin:        req.SenderDomain,
+		RemoteShareID: req.ProviderId,
+		ResourceType:  req.SharedResourceType,
+		RecipientType: req.RecipientType,
+	}, &ocm.SharePermissions{Permissions: permissions, Reshare: req.Permissions.AddGrant})
+	return &ocmincoming.UpdateOCMIncomingShareResponse{
+		Status: status.NewStatusFromErrType(ctx, "error updating incoming share", err),
+	}, nil
 }
 
+// DeleteOCMIncomingShare removes the shares that a provider took back.
 func (s *service) DeleteOCMIncomingShare(ctx context.Context, req *ocmincoming.DeleteOCMIncomingShareRequest) (*ocmincoming.DeleteOCMIncomingShareResponse, error) {
-	return nil, errtypes.NotSupported("not implemented")
+	if !scope.HasMachineScope(ctx) {
+		return &ocmincoming.DeleteOCMIncomingShareResponse{Status: status.NewPermissionDenied(ctx, nil, "only for reva services")}, nil
+	}
+	receiver, ok := s.repo.(share.GrantReceiver)
+	// The other fields are for collections.
+	if !ok || req.NotificationType != ocmincoming.NotificationType_NOTIFICATION_TYPE_INVALID || req.CollectionId != "" || req.CollectionShareWith != nil {
+		return &ocmincoming.DeleteOCMIncomingShareResponse{Status: status.NewUnimplemented(ctx, nil, "share deletion not supported")}, nil
+	}
+	if req.SharedResourceType == ocm.SharedResourceType_SHARE_RESOURCE_TYPE_INVALID {
+		return &ocmincoming.DeleteOCMIncomingShareResponse{Status: status.NewInvalidArg(ctx, "missing resource type")}, nil
+	}
+	err := receiver.WithdrawReceivedGrant(ctx, &share.Grant{
+		Origin:        req.SenderDomain,
+		RemoteShareID: req.ProviderId,
+		ResourceType:  req.SharedResourceType,
+		RecipientType: req.RecipientType,
+	})
+	return &ocmincoming.DeleteOCMIncomingShareResponse{
+		Status: status.NewStatusFromErrType(ctx, "error deleting incoming share", err),
+	}, nil
 }

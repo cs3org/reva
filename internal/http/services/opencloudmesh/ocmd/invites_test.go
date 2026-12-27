@@ -154,6 +154,11 @@ func newSigningKey(t *testing.T) *httpsig.Key {
 // signingServer is a remote OCM server that advertises http-sig and publishes the public part of key.
 func signingServer(t *testing.T, key *httpsig.Key) *httptest.Server {
 	t.Helper()
+	return SigningServerWithCapabilities(t, key, "/remote.php/dav/ocm", "http-sig")
+}
+
+func SigningServerWithCapabilities(t *testing.T, key *httpsig.Key, davPath string, capabilities ...string) *httptest.Server {
+	t.Helper()
 	jwks, err := key.JWKS()
 	if err != nil {
 		t.Fatal(err)
@@ -164,9 +169,9 @@ func signingServer(t *testing.T, key *httpsig.Key) *httptest.Server {
 			Endpoint: "http://" + r.Host,
 			ResourceTypes: []wellknown.ResourceTypes{{
 				Name:      "file",
-				Protocols: map[string]any{"webdav": "/remote.php/dav/ocm"},
+				Protocols: map[string]any{"webdav": davPath},
 			}},
-			Capabilities: []string{"http-sig"},
+			Capabilities: capabilities,
 			JwksURI:      "http://" + r.Host + "/jwks",
 		})
 	})
