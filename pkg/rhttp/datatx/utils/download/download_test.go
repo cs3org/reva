@@ -113,6 +113,11 @@ func TestRevisionIgnoresRange(t *testing.T) {
 	require.Equal(t, fs.revision, w.Body.String())
 }
 
+type unsizedRefusal struct{}
+
+func (unsizedRefusal) Error() string          { return "range not satisfiable" }
+func (unsizedRefusal) IsRangeNotSatisfiable() {}
+
 func TestDownloadErrors(t *testing.T) {
 	for _, tt := range []struct {
 		err          error
@@ -123,6 +128,7 @@ func TestDownloadErrors(t *testing.T) {
 		{fmt.Errorf("open: %w", errtypes.PermissionDenied("denied")), 403, 403},
 		{errtypes.InternalError("failed"), 500, 500},
 		{errtypes.NotSupported("ranges"), 500, 416},
+		{fmt.Errorf("open: %w", unsizedRefusal{}), 500, 416},
 	} {
 		for header, want := range map[string]int{"": tt.full, "bytes=1-2": tt.ranged, "bytes=1-2,7-8": tt.ranged} {
 			t.Run(tt.err.Error()+"/"+header, func(t *testing.T) {
@@ -156,6 +162,8 @@ func TestDownloadUnsatisfiedRange(t *testing.T) {
 		{"multiple ranges", "bytes=5-6,8-9", unsatisfiedRange(3), 416, "bytes */3"},
 		{"empty", "bytes=5-6", unsatisfiedRange(0), 416, "bytes */0"},
 		{"negative size", "bytes=5-6", unsatisfiedRange(-1), 500, ""},
+		{"overlap", "bytes=8-9,5-6", unsatisfiedRange(6), 500, ""},
+		{"suffix after shrink", "bytes=-2", unsatisfiedRange(3), 500, ""},
 		{"no range", "", unsatisfiedRange(3), 500, ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

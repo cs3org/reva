@@ -37,6 +37,16 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+type duplicateContentRange struct{}
+
+func (duplicateContentRange) RoundTrip(*http.Request) (*http.Response, error) {
+	return &http.Response{
+		StatusCode: http.StatusRequestedRangeNotSatisfiable,
+		Header:     http.Header{HeaderContentRange: {"bytes */10", "bytes */10"}},
+		Body:       http.NoBody,
+	}, nil
+}
+
 func TestGetRanges(t *testing.T) {
 	gw := mockgateway.NewMockGatewayAPIClient(t)
 	gw.On("Stat", mock.Anything, mock.Anything).Return(&provider.StatResponse{
@@ -49,25 +59,39 @@ func TestGetRanges(t *testing.T) {
 	}, nil)
 	stampGateway(gw)
 	rt := http.NewFileTransportFS(fstest.MapFS{"doc.txt": {Data: []byte("0123456789")}})
-	s := svc{client: httpclient.New(httpclient.RoundTripper(rt))}
-	r := httptest.NewRequest(http.MethodGet, "/doc.txt", nil)
-	ref := &provider.Reference{Path: r.URL.Path}
-	r.Header.Set(HeaderRange, "bytes=1-2")
-	w := httptest.NewRecorder()
-	s.handleGet(r.Context(), w, r, ref, "simple", zerolog.Nop())
-	require.Equal(t, http.StatusPartialContent, w.Code)
-	require.Equal(t, "bytes 1-2/10", w.Result().Header.Get(HeaderContentRange))
-	require.Equal(t, "12", w.Body.String())
 
-	r.Header.Set(HeaderRange, "bytes=1-2,7-8")
-	w = httptest.NewRecorder()
-	s.handleGet(r.Context(), w, r, ref, "simple", zerolog.Nop())
-	require.Equal(t, http.StatusPartialContent, w.Code)
-	h := w.Result().Header
-	require.NotContains(t, h, HeaderContentRange)
-	typ, params, err := mime.ParseMediaType(h.Get(HeaderContentType))
-	require.NoError(t, err)
-	require.Equal(t, "multipart/byteranges", typ)
-	require.NotEmpty(t, params["boundary"])
-	require.True(t, strings.HasPrefix(w.Body.String(), "--"+params["boundary"]+"\r\n"))
+	for _, tt := range []struct {
+		name, header string
+		transport    http.RoundTripper
+		status       int
+		contentRange []string
+		body         string
+		multipart    bool
+	}{
+		{"single", "bytes=1-2", rt, 206, []string{"bytes 1-2/10"}, "12", false},
+		{"multipart", "bytes=1-2,7-8", rt, 206, nil, "", true},
+		{"sized", "bytes=10-", rt, 416, []string{"bytes */10"}, "", false},
+		{"unsized", "invalid", rt, 416, nil, "", false},
+		{"duplicate", "bytes=10-", duplicateContentRange{}, 502, nil, "", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s := svc{client: httpclient.New(httpclient.RoundTripper(tt.transport))}
+			r := httptest.NewRequest(http.MethodGet, "/doc.txt", nil)
+			r.Header.Set(HeaderRange, tt.header)
+			w := httptest.NewRecorder()
+			s.handleGet(r.Context(), w, r, &provider.Reference{Path: r.URL.Path}, "simple", zerolog.Nop())
+			h := w.Result().Header
+			require.Equal(t, tt.status, w.Code)
+			require.Equal(t, tt.contentRange, h.Values(HeaderContentRange))
+			if !tt.multipart {
+				require.Equal(t, tt.body, w.Body.String())
+				return
+			}
+			typ, params, err := mime.ParseMediaType(h.Get(HeaderContentType))
+			require.NoError(t, err)
+			require.Equal(t, "multipart/byteranges", typ)
+			require.NotEmpty(t, params["boundary"])
+			require.True(t, strings.HasPrefix(w.Body.String(), "--"+params["boundary"]+"\r\n"))
+		})
+	}
 }
