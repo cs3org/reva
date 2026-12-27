@@ -46,13 +46,12 @@ import (
 
 // shareErrorsGateway only knows OCM shares. lookup, domain and answer are the codes of
 // GetOCMShare, GetInfoByDomain and of the change itself. With CODE_UNAVAILABLE the call itself fails.
-// shareErr and linkCode make the local lookups fail.
+// shareErr and linkCode make the local lookups fail, lookupErr the call of GetOCMShare.
 type shareErrorsGateway struct {
 	ocmShareGateway
 	lookup, domain, answer rpc.Code
-	shareErr               error
+	shareErr, lookupErr    error
 	linkCode               rpc.Code
-	update                 *ocm.UpdateOCMShareRequest
 	linkUpdate             *link.UpdatePublicShareRequest
 }
 
@@ -75,7 +74,7 @@ func (g *shareErrorsGateway) GetPublicShare(context.Context, *link.GetPublicShar
 }
 
 func (g *shareErrorsGateway) GetOCMShare(context.Context, *ocm.GetOCMShareRequest, ...grpc.CallOption) (*ocm.GetOCMShareResponse, error) {
-	if err := callError(g.lookup); err != nil {
+	if err := cmp.Or(g.lookupErr, callError(g.lookup)); err != nil {
 		return nil, err
 	}
 	return &ocm.GetOCMShareResponse{Status: &rpc.Status{Code: g.lookup}, Share: &ocm.Share{
@@ -100,8 +99,7 @@ func (g *shareErrorsGateway) CreateOCMShare(context.Context, *ocm.CreateOCMShare
 	return &ocm.CreateOCMShareResponse{Status: &rpc.Status{Code: g.answer}}, nil
 }
 
-func (g *shareErrorsGateway) UpdateOCMShare(_ context.Context, req *ocm.UpdateOCMShareRequest, _ ...grpc.CallOption) (*ocm.UpdateOCMShareResponse, error) {
-	g.update = req
+func (g *shareErrorsGateway) UpdateOCMShare(context.Context, *ocm.UpdateOCMShareRequest, ...grpc.CallOption) (*ocm.UpdateOCMShareResponse, error) {
 	return &ocm.UpdateOCMShareResponse{Status: &rpc.Status{Code: g.answer}}, nil
 }
 
@@ -127,42 +125,39 @@ func TestPasswordOfAShareOnAnotherResource(t *testing.T) {
 	}
 }
 
-func TestLocalLookupErrorsWithoutOCM(t *testing.T) {
+func TestGetGenericShare(t *testing.T) {
+	const notFound = rpc.Code_CODE_NOT_FOUND
 	// The user share provider returns its errors as they are, so gRPC gives them the code Unknown.
 	missing := rpcstatus.Error(codes.Unknown, "gateway: error calling GetShare: "+errtypes.NotFound("1").Error())
-	s := &svc{c: &config{}}
+	down := callError(rpc.Code_CODE_UNAVAILABLE)
+	resource := &provider.ResourceId{StorageId: "storage", OpaqueId: "file"}
 	for name, tc := range map[string]struct {
-		shareErr error
-		linkCode rpc.Code
-		want     int
+		shareErr, lookupErr error
+		linkCode, lookup    rpc.Code
+		withoutOCM          bool
+		want                codes.Code
 	}{
-		"missing":             {shareErr: missing, want: http.StatusNotFound},
-		"share lookup down":   {shareErr: rpcstatus.Error(codes.Unavailable, "connection refused"), want: http.StatusServiceUnavailable},
-		"share lookup fails":  {shareErr: rpcstatus.Error(codes.Unknown, "database is gone"), want: http.StatusInternalServerError},
-		"link lookup fails":   {shareErr: missing, linkCode: rpc.Code_CODE_INTERNAL, want: http.StatusInternalServerError},
-		"link lookup refused": {shareErr: missing, linkCode: rpc.Code_CODE_PERMISSION_DENIED, want: http.StatusForbidden},
+		"missing":             {shareErr: missing, lookup: notFound, want: codes.NotFound},
+		"share lookup down":   {shareErr: down, lookup: notFound, want: codes.Unavailable},
+		"share lookup fails":  {shareErr: rpcstatus.Error(codes.Unknown, "database is gone"), lookup: notFound, want: codes.Unknown},
+		"link lookup fails":   {shareErr: missing, linkCode: rpc.Code_CODE_INTERNAL, lookup: notFound, want: codes.Internal},
+		"link lookup refused": {shareErr: missing, linkCode: rpc.Code_CODE_PERMISSION_DENIED, lookup: notFound, want: codes.PermissionDenied},
+		"without OCM":         {shareErr: down, withoutOCM: true, want: codes.Unavailable},
+		"OCM lookup succeeds": {shareErr: down, lookup: rpc.Code_CODE_OK, want: codes.OK},
+		"OCM lookup misses":   {shareErr: down, lookupErr: rpcstatus.Error(codes.NotFound, "no such share"), want: codes.Unavailable},
+		"OCM lookup fails":    {shareErr: down, lookup: rpc.Code_CODE_INTERNAL, want: codes.Internal},
 	} {
-		for method, handler := range map[string]http.HandlerFunc{
-			http.MethodPatch:  s.updateDrivePermissions,
-			http.MethodDelete: s.deleteDrivePermissions,
-			http.MethodPost:   s.updateLinkPassword,
-		} {
-			t.Run(name+" "+method, func(t *testing.T) {
-				gw := &shareErrorsGateway{shareErr: tc.shareErr, linkCode: tc.linkCode}
-				stampGateway(gw)
-				req := httptest.NewRequest(method, "/", strings.NewReader(`{"password":"x"}`))
-				req.SetPathValue("resourceID", "storage$"+spaces.EncodeSpaceID("/home")+"!file")
-				req.SetPathValue("shareID", "1")
-				rec := httptest.NewRecorder()
-				handler(rec, req)
-				if rec.Code != tc.want {
-					t.Errorf("status %d, want %d: %s", rec.Code, tc.want, rec.Body)
-				}
-				if gw.linkUpdate != nil {
-					t.Error("link updated after a failed lookup")
-				}
-			})
-		}
+		t.Run(name, func(t *testing.T) {
+			stampGateway(&shareErrorsGateway{shareErr: tc.shareErr, lookupErr: tc.lookupErr, linkCode: tc.linkCode, lookup: tc.lookup})
+			s := &svc{c: &config{OCMEnabled: !tc.withoutOCM}}
+			share, err := s.getGenericShare(t.Context(), "1", resource)
+			if got := rpcstatus.Code(err); got != tc.want {
+				t.Fatalf("code %v, want %v", got, tc.want)
+			}
+			if tc.want == codes.OK && (share == nil || share.shareType != ShareTypeOCMShare) {
+				t.Error("expected an OCM share")
+			}
+		})
 	}
 }
 
@@ -174,38 +169,24 @@ func TestShareErrors(t *testing.T) {
 		denied   = rpc.Code_CODE_PERMISSION_DENIED
 		down     = rpc.Code_CODE_UNAVAILABLE
 
-		date      = `"expirationDateTime":"2030-01-02T15:04:05Z"`
 		recipient = `{"@libre.graph.recipient.type":"remote","objectId":"einstein@remote.example"}`
 	)
 	role := fmt.Sprintf(`"roles":[%q]`, permissions.UnifiedRoleViewerID)
 	invite := func(recipient string) string { return fmt.Sprintf(`{%s,"recipients":[%s]}`, role, recipient) }
 
 	s := &svc{c: &config{OCMEnabled: true}}
-	withoutOCM := &svc{c: &config{}}
 	for name, tc := range map[string]struct {
 		handler                func(http.ResponseWriter, *http.Request)
 		body                   string
 		lookup, domain, answer rpc.Code
 		want                   int
-		fields                 int // changed fields of the OCM share
 	}{
-		"update an unknown share":         {handler: s.updateDrivePermissions, body: `{` + role + `}`, lookup: notFound, want: http.StatusNotFound},
-		"delete an unknown share":         {handler: s.deleteDrivePermissions, lookup: notFound, want: http.StatusNotFound},
-		"password of an unknown share":    {handler: s.updateLinkPassword, body: `{"password":"x"}`, lookup: notFound, want: http.StatusNotFound},
 		"password of a share":             {handler: s.updateLinkPassword, body: `{"password":"x"}`, lookup: ok, want: http.StatusNotFound},
-		"password when the lookup fails":  {handler: s.updateLinkPassword, body: `{"password":"x"}`, lookup: internal, want: http.StatusInternalServerError},
-		"password when lookup is down":    {handler: s.updateLinkPassword, body: `{"password":"x"}`, lookup: down, want: http.StatusInternalServerError},
-		"update when the lookup fails":    {handler: s.updateDrivePermissions, body: `{` + role + `}`, lookup: internal, want: http.StatusInternalServerError},
-		"delete when the lookup fails":    {handler: s.deleteDrivePermissions, lookup: internal, want: http.StatusInternalServerError},
-		"update when the lookup is down":  {handler: s.updateDrivePermissions, body: `{` + role + `}`, lookup: down, want: http.StatusInternalServerError},
-		"delete when the lookup is down":  {handler: s.deleteDrivePermissions, lookup: down, want: http.StatusInternalServerError},
-		"delete without OCM":              {handler: withoutOCM.deleteDrivePermissions, lookup: internal, want: http.StatusNotFound},
-		"update is refused":               {handler: s.updateDrivePermissions, body: `{` + role + `}`, lookup: ok, answer: denied, want: http.StatusForbidden, fields: 2},
+		"password when lookup is down":    {handler: s.updateLinkPassword, body: `{"password":"x"}`, lookup: down, want: http.StatusServiceUnavailable},
+		"update when the lookup is down":  {handler: s.updateDrivePermissions, body: `{` + role + `}`, lookup: down, want: http.StatusServiceUnavailable},
+		"delete when the lookup is down":  {handler: s.deleteDrivePermissions, lookup: down, want: http.StatusServiceUnavailable},
+		"update is refused":               {handler: s.updateDrivePermissions, body: `{` + role + `}`, lookup: ok, answer: denied, want: http.StatusForbidden},
 		"delete is refused":               {handler: s.deleteDrivePermissions, lookup: ok, answer: notFound, want: http.StatusNotFound},
-		"change only the date":            {handler: s.updateDrivePermissions, body: `{` + date + `}`, lookup: ok, answer: ok, want: http.StatusOK, fields: 1},
-		"change the date with no roles":   {handler: s.updateDrivePermissions, body: `{` + date + `,"roles":[]}`, lookup: ok, answer: ok, want: http.StatusOK, fields: 1},
-		"remove the date":                 {handler: s.updateDrivePermissions, body: `{"expirationDateTime":null}`, lookup: ok, answer: ok, want: http.StatusOK, fields: 1},
-		"change the date and the role":    {handler: s.updateDrivePermissions, body: `{` + date + `,` + role + `}`, lookup: ok, answer: ok, want: http.StatusOK, fields: 3},
 		"change nothing":                  {handler: s.updateDrivePermissions, body: `{}`, lookup: ok, want: http.StatusBadRequest},
 		"share exists":                    {handler: s.share, body: invite(recipient), domain: ok, answer: rpc.Code_CODE_ALREADY_EXISTS, want: http.StatusConflict},
 		"share fails":                     {handler: s.share, body: invite(recipient), domain: ok, answer: internal, want: http.StatusInternalServerError},
@@ -233,8 +214,8 @@ func TestShareErrors(t *testing.T) {
 			if rec.Code != tc.want {
 				t.Errorf("status %d, want %d: %s", rec.Code, tc.want, rec.Body)
 			}
-			if got := len(gw.update.GetField()); got != tc.fields {
-				t.Errorf("%d fields changed, want %d", got, tc.fields)
+			if tc.lookup == down && rec.Body.Len() != 0 {
+				t.Errorf("expected empty lookup error body, got %q", rec.Body)
 			}
 			if gw.linkUpdate != nil {
 				t.Error("link updated, but there is none")

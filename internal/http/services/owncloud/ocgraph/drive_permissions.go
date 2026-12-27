@@ -128,54 +128,55 @@ func (s *svc) getGenericShare(ctx context.Context, shareID string, resourceId *p
 		}, nil
 	}
 
-	// Without OCM there may be no provider to ask.
-	if !s.c.OCMEnabled {
-		for _, lookup := range []struct {
-			err    error
-			status *rpcv1beta1.Status
-		}{{shareErr, share.GetStatus()}, {linkErr, link.GetStatus()}} {
-			code, msg := rpcCodeToGRPCCode(lookup.status.GetCode()), lookup.status.GetMessage()
-			if lookup.err != nil {
-				code, msg = rpcstatus.Code(lookup.err), lookup.err.Error()
-				// The user share provider returns a missing share as an error without a gRPC code, only its text tells.
-				if code == codes.Unknown && strings.Contains(msg, errtypes.NotFound("").Error()) {
-					code = codes.NotFound
-				}
-			}
-			if code != codes.NotFound {
-				return nil, rpcstatus.Error(code, "failed to look up share: "+msg)
-			}
-		}
-		return nil, rpcstatus.Error(codes.NotFound, "share not found")
-	}
-
-	ocm_share, err := gw.GetOCMShare(ctx, &ocm.GetOCMShareRequest{
-		Ref: &ocm.ShareReference{
-			Spec: &ocm.ShareReference_Id{
-				Id: &ocm.ShareId{
-					OpaqueId: shareID,
+	if s.c.OCMEnabled {
+		ocmShare, err := gw.GetOCMShare(ctx, &ocm.GetOCMShareRequest{
+			Ref: &ocm.ShareReference{
+				Spec: &ocm.ShareReference_Id{
+					Id: &ocm.ShareId{
+						OpaqueId: shareID,
+					},
 				},
 			},
-		},
-	})
-	if err == nil && ocm_share != nil && ocm_share.Status.Code == rpcv1beta1.Code_CODE_OK {
-		if ocm_share.Share.ResourceId.StorageId != resourceId.StorageId || ocm_share.Share.ResourceId.OpaqueId != resourceId.OpaqueId {
-			log.Error().Str("share-id", shareID).Str("resource-id", resourceId.String()).Msg("ocm share does not match resource id")
-			return nil, errtypes.BadRequest("share id does not match resource id")
-
+		})
+		if err != nil {
+			if rpcstatus.Code(err) != codes.NotFound {
+				log.Error().Err(err).Msg("failed to look up OCM share")
+				return nil, err
+			}
+		} else if status := ocmShare.GetStatus(); status.GetCode() == rpcv1beta1.Code_CODE_OK {
+			if ocmShare.Share.ResourceId.StorageId != resourceId.StorageId || ocmShare.Share.ResourceId.OpaqueId != resourceId.OpaqueId {
+				log.Error().Str("share-id", shareID).Str("resource-id", resourceId.String()).Msg("ocm share does not match resource id")
+				return nil, errtypes.BadRequest("share id does not match resource id")
+			}
+			return &GenericShare{
+				shareType: ShareTypeOCMShare,
+				ID:        shareID,
+				ocmshare:  ocmShare.Share,
+			}, nil
+		} else if status.GetCode() != rpcv1beta1.Code_CODE_NOT_FOUND {
+			log.Error().Str("code", status.GetCode().String()).Str("detail", status.GetMessage()).Msg("failed to look up OCM share")
+			return nil, rpcstatus.Error(rpcCodeToGRPCCode(status.GetCode()), "failed to look up share")
 		}
-		return &GenericShare{
-			shareType: ShareTypeOCMShare,
-			ID:        shareID,
-			ocmshare:  ocm_share.Share,
-		}, nil
 	}
 
-	if err != nil {
-		return nil, rpcstatus.Error(codes.Internal, "failed to look up share: "+err.Error())
+	for _, lookup := range []struct {
+		err    error
+		status *rpcv1beta1.Status
+	}{{shareErr, share.GetStatus()}, {linkErr, link.GetStatus()}} {
+		code, msg := rpcCodeToGRPCCode(lookup.status.GetCode()), lookup.status.GetMessage()
+		if lookup.err != nil {
+			code, msg = rpcstatus.Code(lookup.err), lookup.err.Error()
+			// The user share provider returns a missing share as an error without a gRPC code, only its text tells.
+			if code == codes.Unknown && strings.Contains(msg, errtypes.NotFound("").Error()) {
+				code = codes.NotFound
+			}
+		}
+		if code != codes.NotFound {
+			log.Error().Str("code", code.String()).Str("detail", msg).Msg("failed to look up share")
+			return nil, rpcstatus.Error(code, "failed to look up share")
+		}
 	}
-	// Keep the status of the last lookup, so that a failed one is not answered as not found.
-	return nil, rpcstatus.Error(rpcCodeToGRPCCode(ocm_share.GetStatus().GetCode()), "failed to look up share: "+ocm_share.GetStatus().GetMessage())
+	return nil, rpcstatus.Error(codes.NotFound, "share not found")
 }
 
 func (s *svc) updateDrivePermissions(w http.ResponseWriter, r *http.Request) {
@@ -197,7 +198,7 @@ func (s *svc) updateDrivePermissions(w http.ResponseWriter, r *http.Request) {
 
 	genericShare, err := s.getGenericShare(ctx, shareID, resourceID)
 	if err != nil {
-		handleError(ctx, err, w)
+		w.WriteHeader(GrpcCodeToHTTPStatus(rpcstatus.Code(err)))
 		return
 	}
 
@@ -256,7 +257,7 @@ func (s *svc) deleteDrivePermissions(w http.ResponseWriter, r *http.Request) {
 
 	genericShare, err := s.getGenericShare(ctx, shareID, resourceID)
 	if err != nil {
-		handleError(ctx, err, w)
+		w.WriteHeader(GrpcCodeToHTTPStatus(rpcstatus.Code(err)))
 		return
 	}
 
@@ -474,7 +475,7 @@ func (s *svc) updateLinkPassword(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
-		handleError(ctx, err, w)
+		w.WriteHeader(GrpcCodeToHTTPStatus(rpcstatus.Code(err)))
 		return
 	}
 	if shareOrLink.shareType != ShareTypeLink {
@@ -1009,6 +1010,20 @@ func (s *svc) getShareUpdate(ctx context.Context, permission *libregraph.Permiss
 
 func (s *svc) getOCMShareUpdateRequest(ctx context.Context, permission *libregraph.Permission, resourceType provider.ResourceType, id string) (*ocm.UpdateOCMShareRequest, error) {
 
+	perms, err := s.lgPermToCS3Perm(ctx, permission, resourceType)
+	if err != nil || perms == nil {
+		return nil, errors.New("Failed to extract permissions")
+	}
+
+	unifiedRole := CS3ResourcePermissionsToUnifiedRole(ctx, perms)
+	if unifiedRole == nil {
+		return nil, errors.New("Failed to map permissions to role")
+	}
+
+	permissions := UnifiedRoleToOCMPermissions(*unifiedRole.Id)
+	if permissions == nil {
+		return nil, errors.New("Failed to map role to ocm permissions")
+	}
 	shareRequest := &ocm.UpdateOCMShareRequest{
 		Ref: &ocm.ShareReference{
 			Spec: &ocm.ShareReference_Id{
@@ -1024,25 +1039,6 @@ func (s *svc) getOCMShareUpdateRequest(ctx context.Context, permission *libregra
 				Expiration: nullableTimeToCs3Timestamp(permission.ExpirationDateTime),
 			},
 		})
-		// Like for user shares, the date can change on its own.
-		if len(permission.Roles) == 0 {
-			return shareRequest, nil
-		}
-	}
-
-	perms, err := s.lgPermToCS3Perm(ctx, permission, resourceType)
-	if err != nil || perms == nil {
-		return nil, errors.New("Failed to extract permissions")
-	}
-
-	unifiedRole := CS3ResourcePermissionsToUnifiedRole(ctx, perms)
-	if unifiedRole == nil {
-		return nil, errors.New("Failed to map permissions to role")
-	}
-
-	permissions := UnifiedRoleToOCMPermissions(*unifiedRole.Id)
-	if permissions == nil {
-		return nil, errors.New("Failed to map role to ocm permissions")
 	}
 
 	shareRequest.Field = append(shareRequest.Field, &ocm.UpdateOCMShareRequest_UpdateField{
