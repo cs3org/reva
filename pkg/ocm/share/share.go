@@ -101,6 +101,33 @@ func WebDAVPermissions(methods []*ocm.AccessMethod) *provider.ResourcePermission
 	return nil
 }
 
+// ParseWebDAVPermissions returns the rights with these OCM names. The right to
+// share is AddGrant.
+func ParseWebDAVPermissions(names []string) (*provider.ResourcePermissions, error) {
+	p := &provider.ResourcePermissions{}
+	for _, name := range names {
+		switch name {
+		case "read":
+			p.InitiateFileDownload, p.ListContainer = true, true
+		case "create":
+			p.CreateContainer = true
+		case "update":
+			p.InitiateFileUpload = true
+		case "delete":
+			p.Delete, p.DeleteContainer = true, true
+		case "write":
+			p.CreateContainer, p.InitiateFileUpload, p.Delete, p.DeleteContainer = true, true, true, true
+		case "share":
+			p.AddGrant = true
+			continue
+		default:
+			return nil, errtypes.NotSupported("WebDAV permission not supported")
+		}
+		p.Stat, p.GetPath = true, true
+	}
+	return p, nil
+}
+
 // ResourceIDFilter is an abstraction for creating filter by resource id.
 func ResourceIDFilter(id *provider.ResourceId) *ocm.ListOCMSharesRequest_Filter {
 	return &ocm.ListOCMSharesRequest_Filter{

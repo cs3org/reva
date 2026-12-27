@@ -123,10 +123,10 @@ func TestNotificationsIngressOrder(t *testing.T) {
 				sv.Conf.TrustForwardedFor = true
 				sv.notifications.init(sv.Conf)
 			}
-			if err := sv.notifications.registry.SetHandler(NotificationShareUnshared, TypeHandlerFunc(func(context.Context, *Notification) error { record("dispatch"); return nil })); err != nil {
+			if err := sv.notifications.registry.SetHandler(NotificationShareAccepted, TypeHandlerFunc(func(context.Context, *Notification) error { record("dispatch"); return nil })); err != nil {
 				t.Fatal(err)
 			}
-			body := `{"notificationType":"SHARE_UNSHARED","senderDomain":"` + sender + `","resourceType":"file","notification":{"file":{"providerId":"42"}}}`
+			body := `{"notificationType":"SHARE_ACCEPTED","senderDomain":"` + sender + `","resourceType":"file","notification":{"file":{"providerId":"42"}}}`
 			if tc.kind == "malformed" {
 				body = "{"
 			}
@@ -208,10 +208,10 @@ func TestNotificationsSignatureRejectsTampering(t *testing.T) {
 			t.Cleanup(peer.Close)
 			sv := newNotificationTestService(t, "strict", &notificationsMockGW{})
 			handled := &recordingHandler{}
-			if err := sv.notifications.registry.SetHandler(NotificationShareUnshared, handled); err != nil {
+			if err := sv.notifications.registry.SetHandler(NotificationShareAccepted, handled); err != nil {
 				t.Fatal(err)
 			}
-			body := `{"notificationType":"SHARE_UNSHARED","senderDomain":"` + peer.Listener.Addr().String() + `","resourceType":"file","notification":{"file":{"providerId":"42"}}}`
+			body := `{"notificationType":"SHARE_ACCEPTED","senderDomain":"` + peer.Listener.Addr().String() + `","resourceType":"file","notification":{"file":{"providerId":"42"}}}`
 			signEndpoint := notificationTestEndpoint
 			method := http.MethodPost
 			if tc.kind == "method" {
@@ -315,7 +315,7 @@ func TestNotificationDiscoveryLogsPeerResponse(t *testing.T) {
 	}))
 	t.Cleanup(peer.Close)
 	sv := newNotificationTestService(t, "strict", &notificationsMockGW{})
-	body := `{"notificationType":"SHARE_UNSHARED","senderDomain":"` + peer.Listener.Addr().String() + `","resourceType":"file","notification":{"file":{"providerId":"42"}}}`
+	body := `{"notificationType":"SHARE_ACCEPTED","senderDomain":"` + peer.Listener.Addr().String() + `","resourceType":"file","notification":{"file":{"providerId":"42"}}}`
 	req := newNotificationTestRequest(http.MethodPost, notificationTestEndpoint, body)
 	req.Header.Set("Content-Type", "application/json")
 	var logs bytes.Buffer
@@ -336,7 +336,7 @@ func TestNotificationDiscoveryUsesNetworkPolicy(t *testing.T) {
 	peer := signingServer(t, key)
 	t.Cleanup(peer.Close)
 	sv := newNotificationTestService(t, "strict", &notificationsMockGW{})
-	body := `{"notificationType":"SHARE_UNSHARED","senderDomain":"` + peer.Listener.Addr().String() + `","resourceType":"file","notification":{"file":{"providerId":"42"}}}`
+	body := `{"notificationType":"SHARE_ACCEPTED","senderDomain":"` + peer.Listener.Addr().String() + `","resourceType":"file","notification":{"file":{"providerId":"42"}}}`
 	for _, allow := range []bool{false, true} {
 		t.Run(fmt.Sprintf("allowLoopback=%t", allow), func(t *testing.T) {
 			sv.notifications.ocmClient = NewPublicOnlyClientWithConfig(client.TransportConfig{AllowLoopback: allow})
@@ -383,7 +383,7 @@ func TestNotificationDiscoveryUsesExactSenderHost(t *testing.T) {
 			sv := newNotificationTestService(t, "strict", &notificationsMockGW{})
 			rec := &discoveryURLRecorder{}
 			sv.notifications.ocmClient = &OCMClient{client: &http.Client{Transport: rec}}
-			body := `{"notificationType":"SHARE_UNSHARED","senderDomain":"` + tc.sender + `","resourceType":"file","notification":{"file":{"providerId":"42"}}}`
+			body := `{"notificationType":"SHARE_ACCEPTED","senderDomain":"` + tc.sender + `","resourceType":"file","notification":{"file":{"providerId":"42"}}}`
 			rr, _ := postNotification(t, handlerFor(sv), "application/json", body)
 			checkResponse(t, rr, http.StatusInternalServerError, reqres.APIErrorServerError)
 			rec.mu.Lock()
