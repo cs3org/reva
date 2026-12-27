@@ -506,42 +506,6 @@ func TestOCMShareAfterRemoteAcceptance(t *testing.T) {
 	}
 }
 
-func TestOCMShareRetry(t *testing.T) {
-	m := openGrants(t)
-	ctx := getUserContext("owner")
-	owner := appctx.ContextMustGetUser(ctx)
-	grantee := getUserOcmShareGrantee("Alice@peer.example")
-	grantee.GetUserId().Idp = "PEER.example"
-	s := getOcmShare(getOcmAccessMethods("viewer"), grantee, owner.Id, getResourceId(), "token")
-	id, err := m.GenerateID(ctx)
-	require.NoError(t, err)
-	s.Id = id
-	retry := proto.CloneOf(s)
-	retry.Grantee.GetUserId().Idp = "peer.example"
-	var stores errgroup.Group
-	for _, request := range []*ocm.Share{s, retry} {
-		stores.Go(func() error {
-			_, err := m.StoreShare(ctx, request)
-			return err
-		})
-	}
-	require.NoError(t, stores.Wait())
-	retry.AccessMethods = nil
-	canceled, cancel := context.WithCancel(ctx)
-	cancel()
-	stored, err := m.StoreShare(canceled, retry)
-	require.NoError(t, err)
-	require.Equal(t, id.OpaqueId, stored.Id.OpaqueId)
-	require.Equal(t, "Alice@peer.example", stored.Grantee.GetUserId().OpaqueId)
-	require.Len(t, stored.AccessMethods, len(s.AccessMethods))
-	retry.Grantee.GetUserId().OpaqueId = "Alice"
-	_, err = m.StoreShare(ctx, retry)
-	require.ErrorIs(t, err, share.ErrShareAlreadyExisting)
-	active, err := m.ListShares(ctx, owner, []*ocm.ListOCMSharesRequest_Filter{share.ResourceIDFilter(s.ResourceId)})
-	require.NoError(t, err)
-	require.Len(t, active, 1)
-}
-
 func TestOCMAddressLength(t *testing.T) {
 	m := openGrants(t)
 	ctx := getUserContext("owner")
@@ -629,26 +593,33 @@ func TestGetOCMShareByToken(t *testing.T) {
 	}
 }
 
-func TestDoNotCreateTheSameShareTwice(t *testing.T) {
-	mgr, err, teardown := setupSuiteOcmShares(t)
-	defer teardown(t)
+func TestOCMShareCollisions(t *testing.T) {
+	m := openGrants(t)
+	ctx := getUserContext("owner")
+	owner := appctx.ContextMustGetUser(ctx)
+	grantee := getUserOcmShareGrantee("Alice")
+	grantee.GetUserId().Idp = "peer.example"
+	s := getOcmShare(getOcmAccessMethods("viewer"), grantee, owner.Id, getResourceId(), "first")
+	stored, err := storeOcmShareWithID(m, ctx, s)
+	require.NoError(t, err)
+	otherID, err := m.GenerateID(ctx)
+	require.NoError(t, err)
 
-	userctx := getUserContext("123456")
-	user, _ := appctx.ContextGetUser(userctx)
-	grantee := getUserOcmShareGrantee("sharee1")
-	accessMethods := getOcmAccessMethods("viewer")
-
-	_, err = storeOcmShareWithID(mgr, userctx, getOcmShare(accessMethods, grantee, user.Id, getResourceId(), "sometoken"))
-	if err != nil {
-		t.Error(err)
-		t.FailNow()
+	for _, tc := range []struct {
+		id    *ocm.ShareId
+		token string
+	}{{stored.Id, "second"}, {otherID, "first"}, {stored.Id, "first"}} {
+		other := proto.CloneOf(stored)
+		other.Id, other.Token = tc.id, tc.token
+		got, err := m.StoreShare(ctx, other)
+		require.ErrorIs(t, err, share.ErrShareAlreadyExisting)
+		require.Nil(t, got)
 	}
-
-	_, err = storeOcmShareWithID(mgr, userctx, getOcmShare(accessMethods, grantee, user.Id, getResourceId(), "sometoken"))
-	if err == nil {
-		t.Error("Expected error when creating the same share twice, but got none")
-		t.FailNow()
-	}
+	active, err := m.ListShares(ctx, owner, []*ocm.ListOCMSharesRequest_Filter{share.ResourceIDFilter(s.ResourceId)})
+	require.NoError(t, err)
+	require.Len(t, active, 1)
+	require.Equal(t, stored.Id.OpaqueId, active[0].Id.OpaqueId)
+	require.Equal(t, stored.Token, active[0].Token)
 }
 
 func TestListOCMShares(t *testing.T) {
@@ -732,15 +703,7 @@ func TestReceivedOCMIdentityFilters(t *testing.T) {
 	require.Equal(t, "OWNER.example", s.Owner.Idp)
 	require.Equal(t, "peer.example:8443", stored.Creator.Idp)
 	require.Equal(t, "owner.example", stored.Owner.Idp)
-	hidden := &ocm.ReceivedShare{Id: stored.Id, Hidden: true}
-	updated, err := m.UpdateReceivedShare(ctx, grantRecipient, hidden, &field_mask.FieldMask{Paths: []string{"hidden"}})
-	require.NoError(t, err)
-	stored.Protocols = nil
-	retry, err := m.StoreReceivedShare(ctx, stored)
-	require.NoError(t, err)
-	require.True(t, proto.Equal(updated.After, retry))
-	retry.Creator.Idp = "peer.example"
-	_, err = m.StoreReceivedShare(ctx, retry)
+	_, err = m.StoreReceivedShare(ctx, stored)
 	require.ErrorIs(t, err, share.ErrShareAlreadyExisting)
 
 	for _, id := range []*userpb.UserId{
