@@ -825,8 +825,7 @@
    "resourceType": "federation",
    "notification": {
     "federation": {
-     "federationId": "mesh",
-     "url": "https://b.example.org:8443",
+     "federationId": "mesh-1",
      "name": "",
      "mlsGroupId": "",
      "extension": {
@@ -843,28 +842,10 @@
   "reason": "notification type not implemented"
  },
  {
-  "id": "server-removed-valid",
-  "purpose": "Federation removal is valid but unsupported",
+  "id": "server-left-valid",
+  "purpose": "Leaving a federation is valid but unsupported",
   "body": {
-   "notificationType": "OCM_SERVER_REMOVED",
-   "senderDomain": "a.example.org",
-   "resourceType": "federation",
-   "notification": {
-    "federation": {
-     "federationId": "mesh",
-     "url": "http://[2001:db8::1]:8443"
-    }
-   }
-  },
-  "handlerCalls": 0,
-  "class": "unsupported",
-  "reason": "notification type not implemented"
- },
- {
-  "id": "server-missing-url",
-  "purpose": "Federation membership requires url",
-  "body": {
-   "notificationType": "OCM_SERVER_ADDED",
+   "notificationType": "OCM_SERVER_LEFT",
    "senderDomain": "a.example.org",
    "resourceType": "federation",
    "notification": {
@@ -874,8 +855,8 @@
    }
   },
   "handlerCalls": 0,
-  "class": "malformed",
-  "reason": "missing notification.federation.url"
+  "class": "unsupported",
+  "reason": "notification type not implemented"
  },
  {
   "id": "server-numeric-federationId",
@@ -886,8 +867,7 @@
    "resourceType": "federation",
    "notification": {
     "federation": {
-     "federationId": 7,
-     "url": "https://b.example.org"
+     "federationId": 7
     }
    }
   },
@@ -919,8 +899,7 @@
    "resourceType": "federation",
    "notification": {
     "federation": {
-     "federationId": "mesh",
-     "url": "https://b.example.org"
+     "federationId": "mesh"
     }
    },
    "shareType": "user"
@@ -938,8 +917,7 @@
    "resourceType": "file",
    "notification": {
     "federation": {
-     "federationId": "mesh",
-     "url": "https://b.example.org"
+     "federationId": "mesh"
     }
    }
   },
