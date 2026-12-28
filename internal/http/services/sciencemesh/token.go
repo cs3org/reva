@@ -294,14 +294,17 @@ func (h *tokenHandler) DeleteAccepted(w http.ResponseWriter, r *http.Request) {
 		},
 	})
 	if err != nil {
-		reqres.WriteError(w, r, reqres.APIErrorServerError, "error sending a grpc get invite by domain info request", err)
+		reqres.WriteError(w, r, reqres.APIErrorServerError, "error deleting accepted user", err)
 		return
 	}
-	if res.Status.Code != rpc.Code_CODE_OK {
-		reqres.WriteError(w, r, reqres.APIErrorServerError, "grpc forward invite request failed", errors.New(res.Status.Message))
-		return
+	switch res.Status.Code {
+	case rpc.Code_CODE_OK:
+		w.WriteHeader(http.StatusOK)
+	case rpc.Code_CODE_INVALID_ARGUMENT:
+		reqres.WriteError(w, r, reqres.APIErrorInvalidParameter, "invalid user id or missing provider", errors.New(res.Status.Message))
+	default:
+		reqres.WriteError(w, r, reqres.APIErrorServerError, "error deleting accepted user", errors.New(res.Status.Message))
 	}
-	w.WriteHeader(http.StatusOK)
 }
 
 type deleteAcceptedRequest struct {
