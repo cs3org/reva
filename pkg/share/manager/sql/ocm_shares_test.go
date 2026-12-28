@@ -2,6 +2,7 @@ package sql
 
 import (
 	"context"
+	"errors"
 	"log"
 	"os"
 	"slices"
@@ -527,6 +528,7 @@ func TestListOCMSharesReceived(t *testing.T) {
 
 	receivedShare1 := getOCMReceivedShare(user, grantee, "file", "viewer", "someremoteshareid")
 	receivedShare2 := getOCMReceivedShare(user, grantee, "file", "editor", "someotherremoteshareid")
+	receivedShare2.SharedResourceType = ocm.SharedResourceType_SHARE_RESOURCE_TYPE_CONTAINER
 
 	_, err = mgr.StoreReceivedShare(userctx, receivedShare1)
 	if err != nil {
@@ -548,6 +550,13 @@ func TestListOCMSharesReceived(t *testing.T) {
 
 	if len(shares) != 2 {
 		t.Errorf("Expected 2 received shares, got %d", len(shares))
+	}
+
+	folders, err := mgr.ListReceivedShares(userctx, user, []*ocm.ListReceivedOCMSharesRequest_Filter{{
+		Term: &ocm.ListReceivedOCMSharesRequest_Filter_SharedResourceType{SharedResourceType: ocm.SharedResourceType_SHARE_RESOURCE_TYPE_CONTAINER},
+	}})
+	if err != nil || len(folders) != 1 || folders[0].RemoteShareId != "someotherremoteshareid" {
+		t.Errorf("Expected the shared folder, got %v, error %v", folders, err)
 	}
 }
 
@@ -572,7 +581,7 @@ func TestDeleteOCMShare(t *testing.T) {
 		},
 	}
 
-	err = mgr.DeleteShare(userctx, user, &ref)
+	_, err = mgr.DeleteShare(userctx, user, &ref)
 	if err != nil {
 		t.Error(err)
 		t.FailNow()
@@ -582,6 +591,43 @@ func TestDeleteOCMShare(t *testing.T) {
 	if err == nil {
 		t.Error("Expected error when getting a deleted share, but got none")
 		t.FailNow()
+	}
+}
+
+func TestDeleteOCMShareReturnsTheShare(t *testing.T) {
+	mgr, err, teardown := setupSuiteOcmShares(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer teardown(t)
+
+	userctx := getUserContext("123456")
+	user := appctx.ContextMustGetUser(userctx)
+	grantee := getUserOcmShareGrantee("sharee1")
+	grantee.GetUserId().Idp = "peer.example.org"
+	for token, byKey := range map[string]bool{"token1": false, "token2": true} {
+		s, err := storeOcmShareWithID(mgr, userctx, getOcmShare(getOcmAccessMethods("viewer"), grantee, user.Id, getResourceId(), token))
+		if err != nil {
+			t.Fatal(err)
+		}
+		ref := &ocm.ShareReference{Spec: &ocm.ShareReference_Id{Id: s.Id}}
+		if byKey {
+			ref = &ocm.ShareReference{Spec: &ocm.ShareReference_Key{Key: &ocm.ShareKey{Owner: s.Owner, ResourceId: s.ResourceId, Grantee: s.Grantee}}}
+		}
+		// The recipient may read the share, but not delete it.
+		if _, err := mgr.DeleteShare(userctx, &userpb.User{Id: grantee.GetUserId()}, ref); !errors.Is(err, share.ErrShareNotFound) {
+			t.Fatalf("recipient: %v", err)
+		}
+		removed, err := mgr.DeleteShare(userctx, user, ref)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if removed.Id.OpaqueId != s.Id.OpaqueId || removed.Grantee.GetUserId().GetIdp() != "peer.example.org" {
+			t.Fatalf("removed %v", removed)
+		}
+		if _, err := mgr.DeleteShare(userctx, user, ref); !errors.Is(err, share.ErrShareNotFound) {
+			t.Fatalf("second removal: %v", err)
+		}
 	}
 }
 
@@ -618,7 +664,7 @@ func TestUpdateOCMShare(t *testing.T) {
 		t.FailNow()
 	}
 
-	if updatedShare.Expiration.Seconds <= share.Expiration.Seconds {
+	if updatedShare.After.Expiration.Seconds <= share.Expiration.Seconds {
 		t.Error("Expected expiration to be updated to a later time")
 		t.FailNow()
 	}
@@ -1049,7 +1095,7 @@ func TestUpdateWebappPermissionsRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := findWebappAccessMethod(updated.AccessMethods)
+	got := findWebappAccessMethod(updated.After.AccessMethods)
 	if got == nil {
 		t.Fatal("expected webapp access method")
 	}
@@ -1241,7 +1287,7 @@ func TestWebappAppNamesSurviveStorageAndUpdate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := findWebappAccessMethod(updated.AccessMethods).GetAppNames(); !slices.Equal(got, want) {
+	if got := findWebappAccessMethod(updated.After.AccessMethods).GetAppNames(); !slices.Equal(got, want) {
 		t.Fatalf("app names after permission update = %v, want %v", got, want)
 	}
 }

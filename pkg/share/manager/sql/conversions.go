@@ -111,8 +111,9 @@ func convertToCS3OCMShare(s *model.OcmShare, am []*ocm.AccessMethod) *ocm.Share 
 		Mtime: &types.Timestamp{
 			Seconds: uint64(s.Mtime),
 		},
-		ShareType:     convertToCS3OCMShareType(s.RecipientType),
-		AccessMethods: am,
+		ShareType:          convertToCS3OCMShareType(s.RecipientType),
+		SharedResourceType: convertToCS3SharedResourceType(s.ItemType),
+		AccessMethods:      am,
 	}
 	if s.Expiration.Valid {
 		share.Expiration = &types.Timestamp{

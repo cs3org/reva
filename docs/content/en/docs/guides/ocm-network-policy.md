@@ -127,6 +127,19 @@ public-only clients with the configured exception. Loopback stays off.
 | `ocm_client_use_env_proxy` | false | Environment-proxy opt-in |
 | `allowed_federation_cidrs` | [] | Explicit private-network exception |
 
+### [grpc.services.ocmshareprovider]
+
+Notifications to other servers about changed shares. Public-only and
+always with TLS verification. `ocm_client_use_env_proxy` is the explicit proxy
+opt-in. New shares are sent with a trusted client, which always honors the
+proxy environment variables and doesn't use this list.
+
+| Key | Default | Use |
+|---|---|---|
+| `client_timeout` | 10 | Request timeout, integer seconds |
+| `ocm_client_use_env_proxy` | false | Environment-proxy opt-in |
+| `allowed_federation_cidrs` | [] | Explicit private-network exception |
+
 ### [grpc.services.ocmproviderauthorizer.drivers.open]
 
 Open provider authorizer. Public-only first-hop discovery; no local
