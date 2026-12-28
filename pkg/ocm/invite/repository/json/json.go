@@ -38,7 +38,6 @@ import (
 	"github.com/cs3org/reva/v3/pkg/ocm/invite/repository/registry"
 	"github.com/cs3org/reva/v3/pkg/utils"
 	"github.com/cs3org/reva/v3/pkg/utils/cfg"
-	"github.com/cs3org/reva/v3/pkg/utils/list"
 	"github.com/pkg/errors"
 	"google.golang.org/protobuf/proto"
 )
@@ -373,29 +372,16 @@ func (m *manager) DeleteRemoteUser(ctx context.Context, initiator *userpb.UserId
 	m.Lock()
 	defer m.Unlock()
 
-	acceptedUsers, ok := m.model.AcceptedUsers[initiator.GetOpaqueId()]
-	if !ok {
-		return false, nil
+	key := initiator.GetOpaqueId()
+	acceptedUsers := m.model.AcceptedUsers[key]
+	i, err := invite.ContactRemovalIndex(ctx, acceptedUsers, remoteUser)
+	if err != nil || i < 0 {
+		return false, err
 	}
-
-	log := appctx.GetLogger(ctx)
-	var warnedMalformedUser bool
-	for i, user := range acceptedUsers {
-		if invite.ValidateRemoteUser(user) != nil {
-			if !warnedMalformedUser {
-				log.Warn().Msg("skipping malformed stored remote user")
-				warnedMalformedUser = true
-			}
-			continue
-		}
-		if user.Id.OpaqueId == remoteUser.OpaqueId && strings.EqualFold(user.Id.Idp, remoteUser.Idp) {
-			candidate := m.model.clone()
-			candidate.AcceptedUsers[initiator.GetOpaqueId()] = list.Remove(slices.Clone(acceptedUsers), i)
-			if err := m.commitModel(candidate); err != nil {
-				return false, err
-			}
-			return true, nil
-		}
+	candidate := m.model.clone()
+	candidate.AcceptedUsers[key] = invite.RemoveContact(slices.Clone(acceptedUsers), i)
+	if err := m.commitModel(candidate); err != nil {
+		return false, err
 	}
-	return false, nil
+	return true, nil
 }

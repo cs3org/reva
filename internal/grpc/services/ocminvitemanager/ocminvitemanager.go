@@ -552,15 +552,18 @@ func (s *service) DeleteAcceptedUser(ctx context.Context, req *invitepb.DeleteAc
 		}, nil
 	}
 	remote := proto.CloneOf(req.GetRemoteUserId())
-	if err := ocmd.CanonicalizeRemoteUserID(remote); err != nil {
+	if invite.ValidateUserID(remote, "remote user id") != nil || (remote.Idp != "" && ocmd.CanonicalizeRemoteUserID(remote) != nil) {
 		return &invitepb.DeleteAcceptedUserResponse{
 			Status: status.NewInvalidArg(ctx, "invalid remote user id"),
 		}, nil
 	}
 	local := proto.CloneOf(user.Id)
-	n, err := ocmd.BuildContactRemoved(local.OpaqueId, remote, s.conf.ProviderDomain)
-	if err != nil {
-		return &invitepb.DeleteAcceptedUserResponse{Status: status.NewInvalidArg(ctx, "invalid contact")}, nil
+	var n *ocmd.OutgoingNotification
+	if remote.Idp != "" {
+		n, err = ocmd.BuildContactRemoved(local.OpaqueId, remote, s.conf.ProviderDomain)
+		if err != nil {
+			return &invitepb.DeleteAcceptedUserResponse{Status: status.NewInvalidArg(ctx, "invalid contact")}, nil
+		}
 	}
 	changed, err := s.repo.DeleteRemoteUser(ctx, local, remote)
 	if err != nil {
@@ -568,12 +571,19 @@ func (s *service) DeleteAcceptedUser(ctx context.Context, req *invitepb.DeleteAc
 			Status: status.NewStatusFromErrType(ctx, "error deleting remote users", err),
 		}, nil
 	}
-	if changed {
+	if changed && n != nil {
 		// The user can accept the contact again while the peer is discovered.
 		n.StillCurrent = func(ctx context.Context) bool {
-			_, err := s.repo.GetRemoteUser(ctx, local, remote)
-			var missing errtypes.NotFound
-			return errors.As(err, &missing)
+			if ctx.Err() != nil {
+				return false
+			}
+			contacts, err := s.repo.FindRemoteUsers(ctx, local, "")
+			if err != nil {
+				appctx.GetLogger(ctx).Warn().Err(err).Msg("could not confirm contact removal")
+				return false
+			}
+			i, err := invite.ContactRemovalIndex(ctx, contacts, remote)
+			return err == nil && i < 0 && ctx.Err() == nil
 		}
 		if err := s.notifier.NewNotification(ctx, remote.Idp, n); err != nil {
 			appctx.GetLogger(ctx).Warn().Err(err).Msg("contact removal notification not sent")

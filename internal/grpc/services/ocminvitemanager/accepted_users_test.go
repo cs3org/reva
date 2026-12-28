@@ -61,6 +61,7 @@ type fakeRepo struct {
 	findRes          []*userpb.User
 	findErr          error
 	addRemoteUserErr error
+	deleteChanged    bool
 	deleteErr        error
 
 	// counters and last-seen arguments
@@ -140,7 +141,7 @@ func (f *fakeRepo) DeleteRemoteUser(_ context.Context, initiator *userpb.UserId,
 	defer f.mu.Unlock()
 	f.deleteRemoteUserCalls++
 	f.lastDeleteInitiator = initiator
-	return false, f.deleteErr
+	return f.deleteChanged, f.deleteErr
 }
 
 func (f *fakeRepo) totalCalls() int {

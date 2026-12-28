@@ -42,6 +42,7 @@ import (
 	"gorm.io/driver/mysql"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 	"gorm.io/gorm/logger"
 )
 
@@ -101,7 +102,8 @@ type OcmRemoteUser struct {
 // needs a binary NO PAD collation on the key columns.
 const (
 	byInitiator = "initiator = @initiator AND HEX(initiator) = HEX(@initiator)"
-	byRemoteID  = "opaque_user_id = @opaque AND idp = @idp AND HEX(opaque_user_id) = HEX(@opaque) AND HEX(idp) = HEX(@idp)"
+	byOpaqueID  = "opaque_user_id = @opaque AND HEX(opaque_user_id) = HEX(@opaque)"
+	byRemoteID  = byOpaqueID + " AND idp = @idp AND HEX(idp) = HEX(@idp)"
 )
 
 // New creates a sql repository for ocm tokens and users.
@@ -324,12 +326,13 @@ func (m *mgr) FindRemoteUsers(ctx context.Context, initiator *userpb.UserId, att
 	// TODO: (gdelmont) this query can get really slow in case the number of rows is too high.
 	// For the time being this is not expected, but if in future this happens, consider to add
 	// a fulltext index.
-	s := "%" + attr + "%"
+	query := m.db.WithContext(ctx).Where(byInitiator, sql.Named("initiator", initiator.OpaqueId))
+	if attr != "" {
+		s := "%" + attr + "%"
+		query = query.Where("opaque_user_id LIKE ? OR idp LIKE ? OR email LIKE ? OR display_name LIKE ?", s, s, s, s)
+	}
 	var us []OcmRemoteUser
-	res := m.db.WithContext(ctx).
-		Where(byInitiator, sql.Named("initiator", initiator.OpaqueId)).
-		Where("opaque_user_id LIKE ? OR idp LIKE ? OR email LIKE ? OR display_name LIKE ?", s, s, s, s).
-		Find(&us)
+	res := query.Find(&us)
 	if res.Error != nil {
 		return nil, res.Error
 	}
@@ -360,9 +363,27 @@ func (m *mgr) DeleteRemoteUser(ctx context.Context, initiator *userpb.UserId, re
 		return false, err
 	}
 
-	res := m.db.WithContext(ctx).
-		Where(byInitiator, sql.Named("initiator", initiator.OpaqueId)).
-		Where(byRemoteID, sql.Named("opaque", remoteUser.OpaqueId), sql.Named("idp", strings.ToLower(remoteUser.Idp))).
-		Delete(&OcmRemoteUser{})
-	return res.RowsAffected > 0, res.Error
+	query := m.db.WithContext(ctx).Where(byInitiator, sql.Named("initiator", initiator.OpaqueId))
+	opaque := sql.Named("opaque", remoteUser.OpaqueId)
+	if remoteUser.Idp != "" {
+		res := query.Where(byRemoteID, opaque, sql.Named("idp", strings.ToLower(remoteUser.Idp))).Delete(&OcmRemoteUser{})
+		return res.RowsAffected > 0, res.Error
+	}
+
+	var changed bool
+	err := query.Where(byOpaqueID, opaque).Transaction(func(tx *gorm.DB) error {
+		var ids []uint
+		err := tx.Model(&OcmRemoteUser{}).Clauses(clause.Locking{Strength: "UPDATE"}).
+			Limit(2).Pluck("id", &ids).Error
+		if err != nil || len(ids) == 0 {
+			return err
+		}
+		if len(ids) > 1 {
+			return invite.ErrAmbiguousContact
+		}
+		res := tx.Delete(&OcmRemoteUser{}, ids[0])
+		changed = res.RowsAffected > 0
+		return res.Error
+	})
+	return changed && err == nil, err
 }

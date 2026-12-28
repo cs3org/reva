@@ -170,6 +170,59 @@ func TestAddTokenWithoutExpirationNotSupported(t *testing.T) {
 	}
 }
 
+// TestExactIdpMatching keeps the driver's exact-Idp lookup semantics, including a
+// genuine empty-Idp stored row: an empty query idp matches only empty rows.
+func TestExactIdpMatching(t *testing.T) {
+	repo := newSQLiteRepository(t)
+	ctx := context.Background()
+	initiator := newInitiatorID()
+	one := newRemoteUser("alice", "one.example.com")
+	empty := newRemoteUser("bob", "")
+
+	if err := repo.AddRemoteUser(ctx, initiator, one); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.AddRemoteUser(ctx, initiator, empty); err != nil {
+		t.Fatalf("a user with an empty idp must be storable: %v", err)
+	}
+
+	if _, err := repo.GetRemoteUser(ctx, initiator, &userpb.UserId{OpaqueId: "alice", Idp: "two.example.com"}); err == nil {
+		t.Fatal("expected errtypes.NotFound for a non-matching idp, got nil")
+	} else if _, ok := err.(errtypes.NotFound); !ok {
+		t.Fatalf("expected errtypes.NotFound for a non-matching idp, got %T %v", err, err)
+	}
+	if _, err := repo.GetRemoteUser(ctx, initiator, &userpb.UserId{OpaqueId: "alice", Idp: ""}); err == nil {
+		t.Fatal("empty idp must not wildcard-match a stored idp, got nil")
+	} else if _, ok := err.(errtypes.NotFound); !ok {
+		t.Fatalf("empty idp must not wildcard-match a stored idp, got %T %v", err, err)
+	}
+	if got, err := repo.GetRemoteUser(ctx, initiator, one.Id); err != nil {
+		t.Fatalf("exact idp lookup failed: %v", err)
+	} else if got.Id.GetIdp() != "one.example.com" {
+		t.Fatalf("unexpected user: %+v", got)
+	}
+	if got, err := repo.GetRemoteUser(ctx, initiator, empty.Id); err != nil {
+		t.Fatalf("empty stored idp must be exactly retrievable: %v", err)
+	} else if got.Id.GetIdp() != "" {
+		t.Fatalf("unexpected user: %+v", got)
+	}
+
+	if _, err := repo.DeleteRemoteUser(ctx, initiator, &userpb.UserId{OpaqueId: "Alice"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.GetRemoteUser(ctx, initiator, one.Id); err != nil {
+		t.Fatalf("different opaque id must not remove a stored row: %v", err)
+	}
+	if _, err := repo.DeleteRemoteUser(ctx, initiator, empty.Id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.GetRemoteUser(ctx, initiator, empty.Id); err == nil {
+		t.Fatal("expected the empty-idp row to be deleted, got nil")
+	} else if _, ok := err.(errtypes.NotFound); !ok {
+		t.Fatalf("expected the empty-idp row to be deleted, got %T %v", err, err)
+	}
+}
+
 // TestSoftDeleteRevival keeps the unique-key and revival semantics of the
 // driver on top of the shared contract suite.
 func TestSoftDeleteRevival(t *testing.T) {

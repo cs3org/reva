@@ -32,6 +32,7 @@ import (
 	"github.com/cs3org/reva/v3/internal/http/services/opencloudmesh/ocmd"
 	"github.com/cs3org/reva/v3/internal/http/services/reqres"
 	"github.com/cs3org/reva/v3/pkg/appctx"
+	"github.com/cs3org/reva/v3/pkg/ocm/invite"
 	"github.com/cs3org/reva/v3/pkg/ocm/providerdomain"
 
 	"github.com/cs3org/reva/v3/pkg/service"
@@ -289,7 +290,12 @@ func (h *tokenHandler) DeleteAccepted(w http.ResponseWriter, r *http.Request) {
 	}
 
 	remote := &userpb.UserId{Idp: req.Idp, OpaqueId: req.UserID, Type: userpb.UserType_USER_TYPE_FEDERATED}
-	if err := ocmd.CanonicalizeRemoteUserID(remote); err != nil {
+	if remote.Idp == "" {
+		err = invite.ValidateUserID(remote, "remote user id")
+	} else {
+		err = ocmd.CanonicalizeRemoteUserID(remote)
+	}
+	if err != nil {
 		reqres.WriteError(w, r, reqres.APIErrorInvalidParameter, "invalid remote user", err)
 		return
 	}
@@ -302,14 +308,17 @@ func (h *tokenHandler) DeleteAccepted(w http.ResponseWriter, r *http.Request) {
 
 	res, err := gatewayClient.DeleteAcceptedUser(ctx, &invitepb.DeleteAcceptedUserRequest{RemoteUserId: remote})
 	if err != nil {
-		reqres.WriteError(w, r, reqres.APIErrorServerError, "error sending a grpc get invite by domain info request", err)
+		reqres.WriteError(w, r, reqres.APIErrorServerError, "error deleting accepted user", err)
 		return
 	}
-	if res.Status.Code != rpc.Code_CODE_OK {
-		reqres.WriteError(w, r, reqres.APIErrorServerError, "grpc forward invite request failed", errors.New(res.Status.Message))
-		return
+	switch res.Status.Code {
+	case rpc.Code_CODE_OK:
+		w.WriteHeader(http.StatusOK)
+	case rpc.Code_CODE_INVALID_ARGUMENT:
+		reqres.WriteError(w, r, reqres.APIErrorInvalidParameter, "invalid user id or missing provider", errors.New(res.Status.Message))
+	default:
+		reqres.WriteError(w, r, reqres.APIErrorServerError, "error deleting accepted user", errors.New(res.Status.Message))
 	}
-	w.WriteHeader(http.StatusOK)
 }
 
 type deleteAcceptedRequest struct {

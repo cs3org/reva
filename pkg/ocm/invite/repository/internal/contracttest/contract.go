@@ -262,10 +262,19 @@ func Run(t *testing.T, newRepository func(*testing.T) invite.Repository) {
 	t.Run("DeleteRemoteUserReportsTheChange", func(t *testing.T) {
 		repo := newRepository(t)
 		initiator := newInitiator()
-		for _, u := range []*userpb.User{newRemoteUser("alice", "One.example.com"), newRemoteUser("alice", "one.example.com:8443")} {
-			if err := repo.AddRemoteUser(ctx, initiator, u); err != nil {
+		for _, host := range []string{"One.example.com", "one.example.com:8443"} {
+			if err := repo.AddRemoteUser(ctx, initiator, newRemoteUser("alice", host)); err != nil {
 				t.Fatal(err)
 			}
+		}
+		if err := repo.AddRemoteUser(ctx, initiator, newRemoteUser("alice", "one.example.com")); !errors.Is(err, invite.ErrUserAlreadyAccepted) {
+			t.Fatalf("duplicate provider spelling: %v", err)
+		}
+		withoutProvider := &userpb.UserId{OpaqueId: "alice"}
+		changed, err := repo.DeleteRemoteUser(ctx, initiator, withoutProvider)
+		assertBadRequest(t, err)
+		if left, err := repo.FindRemoteUsers(ctx, initiator, ""); changed || err != nil || len(left) != 2 {
+			t.Fatalf("ambiguous deletion: changed %v, left %v, %v", changed, left, err)
 		}
 		for i, tc := range []struct {
 			id   string
@@ -277,6 +286,11 @@ func Run(t *testing.T, newRepository func(*testing.T) invite.Repository) {
 		}
 		if left, err := repo.FindRemoteUsers(ctx, initiator, ""); err != nil || len(left) != 1 {
 			t.Fatalf("left %v, %v", left, err)
+		}
+		for _, want := range []bool{true, false} {
+			if changed, err := repo.DeleteRemoteUser(ctx, initiator, withoutProvider); err != nil || changed != want {
+				t.Fatalf("deletion without provider: changed %v, want %v, %v", changed, want, err)
+			}
 		}
 		if err := repo.AddRemoteUser(ctx, initiator, newRemoteUser("alice", "one.example.com")); err != nil {
 			t.Fatalf("accept again: %v", err)
@@ -477,8 +491,12 @@ func Run(t *testing.T, newRepository func(*testing.T) invite.Repository) {
 		for _, id := range []*userpb.UserId{empty.Id, newRemoteUser("alice", "two.example.com").Id} {
 			_, err := repo.GetRemoteUser(ctx, initiator, id)
 			assertNotFound(t, err)
-			if changed, err := repo.DeleteRemoteUser(ctx, initiator, id); err != nil || changed {
-				t.Fatalf("delete missing %v: changed=%v, err=%v", id, changed, err)
+			var wantErr error
+			if id.Idp == "" {
+				wantErr = invite.ErrAmbiguousContact
+			}
+			if changed, err := repo.DeleteRemoteUser(ctx, initiator, id); err != wantErr || changed {
+				t.Fatalf("delete missing %v: changed=%v, err=%v, want %v", id, changed, err, wantErr)
 			}
 		}
 
@@ -490,18 +508,24 @@ func Run(t *testing.T, newRepository func(*testing.T) invite.Repository) {
 			t.Fatal(err)
 		}
 		assertUsersEqual(t, got, empty)
-		if changed, err := repo.DeleteRemoteUser(ctx, initiator, empty.Id); err != nil || !changed {
-			t.Fatalf("delete empty provider: changed=%v, err=%v", changed, err)
+		if changed, err := repo.DeleteRemoteUser(ctx, initiator, empty.Id); err != invite.ErrAmbiguousContact || changed {
+			t.Fatalf("ambiguous empty provider: changed=%v, err=%v", changed, err)
 		}
-		_, err = repo.GetRemoteUser(ctx, initiator, empty.Id)
-		assertNotFound(t, err)
 		for _, sibling := range siblings {
 			got, err := repo.GetRemoteUser(ctx, initiator, sibling.Id)
 			if err != nil {
 				t.Fatal(err)
 			}
 			assertUsersEqual(t, got, sibling)
+			if changed, err := repo.DeleteRemoteUser(ctx, initiator, sibling.Id); err != nil || !changed {
+				t.Fatalf("delete sibling: changed=%v, err=%v", changed, err)
+			}
 		}
+		if changed, err := repo.DeleteRemoteUser(ctx, initiator, empty.Id); err != nil || !changed {
+			t.Fatalf("delete empty provider: changed=%v, err=%v", changed, err)
+		}
+		_, err = repo.GetRemoteUser(ctx, initiator, empty.Id)
+		assertNotFound(t, err)
 	})
 
 	t.Run("ExactIdentityAndPartialSearch", func(t *testing.T) {

@@ -38,6 +38,7 @@ import (
 	"github.com/cs3org/reva/v3/internal/http/services/opencloudmesh/ocmd"
 	"github.com/cs3org/reva/v3/pkg/appctx"
 	"github.com/cs3org/reva/v3/pkg/auth/scope"
+	"github.com/cs3org/reva/v3/pkg/errtypes"
 	"github.com/cs3org/reva/v3/pkg/ocm/invite/repository/memory"
 	"github.com/rs/zerolog"
 )
@@ -80,7 +81,7 @@ func TestContactRemovalSendsOnlyAcknowledgedLocalChange(t *testing.T) {
 		{name: "removed", ctx: user, req: &invitepb.DeleteAcceptedUserRequest{RemoteUserId: &userpb.UserId{OpaqueId: "marie@peer.example", Idp: "Peer.example"}}, code: rpc.Code_CODE_OK, sent: []string{notification}},
 		{name: "not sent", ctx: user, req: &invitepb.DeleteAcceptedUserRequest{RemoteUserId: &userpb.UserId{OpaqueId: "marie@peer.example", Idp: "Peer.example"}}, fail: true, code: rpc.Code_CODE_OK, sent: []string{notification}},
 		{name: "no contact", ctx: user, req: &invitepb.DeleteAcceptedUserRequest{RemoteUserId: &userpb.UserId{OpaqueId: "pierre", Idp: "peer.example"}}, code: rpc.Code_CODE_OK, left: true},
-		{name: "no host", ctx: user, req: &invitepb.DeleteAcceptedUserRequest{RemoteUserId: &userpb.UserId{OpaqueId: "marie@peer.example"}}, code: rpc.Code_CODE_INVALID_ARGUMENT, left: true},
+		{name: "no host", ctx: user, req: &invitepb.DeleteAcceptedUserRequest{RemoteUserId: &userpb.UserId{OpaqueId: "marie@peer.example"}}, code: rpc.Code_CODE_OK},
 		{name: "notified", ctx: reva, req: &invitepb.DeleteAcceptedUserRequest{RemoteUserId: marie, LocalUserId: local, NotificationType: removed}, code: rpc.Code_CODE_OK},
 		{name: "notified without host", ctx: reva, req: &invitepb.DeleteAcceptedUserRequest{RemoteUserId: &userpb.UserId{OpaqueId: "marie@peer.example"}, LocalUserId: local, NotificationType: removed}, code: rpc.Code_CODE_INVALID_ARGUMENT, left: true},
 		{name: "notified for another host", ctx: reva, req: &invitepb.DeleteAcceptedUserRequest{RemoteUserId: marie, LocalUserId: &userpb.UserId{OpaqueId: einstein.OpaqueId, Idp: "other.example"}, NotificationType: removed}, code: rpc.Code_CODE_INVALID_ARGUMENT, left: true},
@@ -122,6 +123,41 @@ func TestContactRemovalSendsOnlyAcknowledgedLocalChange(t *testing.T) {
 				t.Fatal("a removal must only be sent while the contact is gone")
 			}
 		})
+	}
+}
+
+func TestContactRemovalRequiresConfirmedAbsence(t *testing.T) {
+	repo := &fakeRepo{deleteChanged: true, getRemoteUserErr: errtypes.NotFound("marie")}
+	sent := &recordingNotifier{}
+	svc := &service{conf: &config{ProviderDomain: "local.example"}, repo: repo, notifier: sent}
+	remote := &userpb.UserId{OpaqueId: "marie@work", Idp: "Peer.example:8443"}
+	res, err := svc.DeleteAcceptedUser(ctxWithUser(testCtxUser), &invitepb.DeleteAcceptedUserRequest{RemoteUserId: remote})
+	if err != nil || res.GetStatus().GetCode() != rpc.Code_CODE_OK || sent.last == nil {
+		t.Fatalf("delete: %v, %v", res, err)
+	}
+	current := sent.last.StillCurrent
+	repo.findRes = []*userpb.User{
+		{Id: &userpb.UserId{OpaqueId: "Marie@work", Idp: remote.Idp}},
+		{Id: &userpb.UserId{OpaqueId: remote.OpaqueId, Idp: "peer.example:443"}},
+	}
+	for _, readErr := range []error{errors.New("read failed"), errtypes.Blocked("blocked")} {
+		repo.findErr = readErr
+		if current(t.Context()) {
+			t.Errorf("allowed delivery after %v", readErr)
+		}
+	}
+	repo.findErr = nil
+	if !current(t.Context()) {
+		t.Error("different opaque ID or port prevented delivery")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if current(ctx) {
+		t.Error("allowed delivery after cancellation")
+	}
+	repo.findRes = append(repo.findRes, &userpb.User{Id: &userpb.UserId{OpaqueId: remote.OpaqueId, Idp: "peer.example:8443"}})
+	if current(t.Context()) {
+		t.Error("allowed delivery after reacceptance with different host case")
 	}
 }
 

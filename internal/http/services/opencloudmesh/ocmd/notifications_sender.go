@@ -129,7 +129,7 @@ func (c *OCMClient) NewNotification(ctx context.Context, domain string, n *Outgo
 		return nil
 	}
 	if err == nil && n.StillCurrent != nil && !n.StillCurrent(ctx) {
-		log.Info().Msg("OCM notification skipped, the change was undone")
+		log.Info().Msg("OCM notification skipped after checking current state")
 		return nil
 	}
 	var response []byte

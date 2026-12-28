@@ -21,9 +21,13 @@ package invite
 import (
 	"context"
 	"errors"
+	"slices"
+	"strings"
 
 	userpb "github.com/cs3org/go-cs3apis/cs3/identity/user/v1beta1"
 	invitepb "github.com/cs3org/go-cs3apis/cs3/ocm/invite/v1beta1"
+	"github.com/cs3org/reva/v3/pkg/appctx"
+	"github.com/cs3org/reva/v3/pkg/errtypes"
 )
 
 // Repository is the interfaces used to store the tokens and the invited users.
@@ -34,7 +38,7 @@ import (
 // untrusted too: malformed rows are skipped or surfaced as internal errors
 // instead of crashing lookups. Initiator keys are the unmodified opaque ids
 // as provided. GetRemoteUser and DeleteRemoteUser match the opaque id exactly
-// and the Idp case-insensitively; an empty Idp is not a wildcard.
+// and a supplied Idp case-insensitively. GetRemoteUser treats an empty Idp literally.
 type Repository interface {
 	// AddToken stores the token in the repository.
 	AddToken(ctx context.Context, token *invitepb.InviteToken) error
@@ -53,12 +57,56 @@ type Repository interface {
 	// GetRemoteUser retrieves details about a remote user who has accepted an invite to share.
 	GetRemoteUser(ctx context.Context, initiator *userpb.UserId, remoteUserID *userpb.UserId) (*userpb.User, error)
 
-	// FindRemoteUsers finds remote users who have accepted invites based on their attributes.
+	// FindRemoteUsers returns all contacts of the initiator when query is empty.
 	FindRemoteUsers(ctx context.Context, initiator *userpb.UserId, query string) ([]*userpb.User, error)
 
 	// DeleteRemoteUser removes the remote user from the initiator's list and
-	// reports whether it was there.
+	// reports whether it was there. Without an Idp, remove only a unique match
+	// and return ErrAmbiguousContact without changes for multiple matches.
 	DeleteRemoteUser(ctx context.Context, initiator *userpb.UserId, remoteUser *userpb.UserId) (bool, error)
+}
+
+// ErrAmbiguousContact indicates that the caller must specify the provider.
+const ErrAmbiguousContact = errtypes.BadRequest("multiple contacts match this user id, specify the provider")
+
+// ContactRemovalIndex locates the first matching contact, or returns -1 if absent.
+// The check before notifying the peer must use the same matching rules.
+func ContactRemovalIndex(ctx context.Context, users []*userpb.User, remote *userpb.UserId) (int, error) {
+	match := -1
+	var warned bool
+	for i, user := range users {
+		if ValidateRemoteUser(user) != nil {
+			if !warned {
+				appctx.GetLogger(ctx).Warn().Msg("skipping malformed stored remote user")
+				warned = true
+			}
+			continue
+		}
+		if user.Id.OpaqueId != remote.OpaqueId {
+			continue
+		}
+		if remote.Idp != "" {
+			if strings.EqualFold(user.Id.Idp, remote.Idp) {
+				return i, nil
+			}
+			continue
+		}
+		if match >= 0 {
+			return -1, ErrAmbiguousContact
+		}
+		match = i
+	}
+	return match, nil
+}
+
+// RemoveContact removes the contact at the index returned by ContactRemovalIndex
+// and any other entries that differ only in provider case.
+func RemoveContact(users []*userpb.User, i int) []*userpb.User {
+	id := users[i].Id
+	tail := slices.DeleteFunc(users[i:], func(u *userpb.User) bool {
+		return u.GetId().GetOpaqueId() == id.OpaqueId && strings.EqualFold(u.GetId().GetIdp(), id.Idp)
+	})
+	return users[:i+len(tail)]
 }
 
 // ErrTokenNotFound is the error returned when the token does not exist.
