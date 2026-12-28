@@ -370,7 +370,7 @@ func GetPublicShareManager(ctx context.Context, manager string, m map[string]map
 // timestamp is assumed to be UTC ... just human readable ...
 // FIXME and ambiguous / error prone because there is no time zone ...
 func timestampToExpiration(t *types.Timestamp) string {
-	return time.Unix(int64(t.Seconds), int64(t.Nanos)).UTC().Format("2006-01-02 15:05:05")
+	return time.Unix(int64(t.Seconds), int64(t.Nanos)).UTC().Format(time.DateTime)
 }
 
 // ParseTimestamp tries to parses the ocs expiry into a CS3 Timestamp.
