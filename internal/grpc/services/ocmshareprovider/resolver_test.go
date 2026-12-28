@@ -54,6 +54,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 )
 
 const (
@@ -179,7 +180,7 @@ func (r *capturingRepo) StoreShare(_ context.Context, s *ocm.Share) (*ocm.Share,
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.storeN++
-	r.stored = s
+	r.stored = proto.Clone(s).(*ocm.Share)
 	return s, nil
 }
 
