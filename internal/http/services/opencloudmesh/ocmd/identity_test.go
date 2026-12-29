@@ -38,130 +38,54 @@ func TestTrimOCMScheme(t *testing.T) {
 	}
 }
 
-func TestNormalizeRemoteUserID(t *testing.T) {
-	tests := []struct {
-		name     string
-		userID   string
-		provider string
-		want     string
-	}{
-		{
-			name:     "bare id is left untouched (spec-conformant)",
-			userID:   "f7fbf8c8-1234",
-			provider: "ocis2.docker",
-			want:     "f7fbf8c8-1234",
-		},
-		{
-			name:     "id qualified with matching host is stripped (oCIS)",
-			userID:   "f7fbf8c8-1234@ocis2.docker",
-			provider: "ocis2.docker",
-			want:     "f7fbf8c8-1234",
-		},
-		{
-			name:     "id qualified with scheme+host is stripped (OpenCloud)",
-			userID:   "60708dda-5678@https://opencloud2.docker",
-			provider: "opencloud2.docker",
-			want:     "60708dda-5678",
-		},
-		{
-			name:     "scheme in provider domain is tolerated",
-			userID:   "60708dda-5678@opencloud2.docker",
-			provider: "https://opencloud2.docker",
-			want:     "60708dda-5678",
-		},
-		{
-			name:     "double-qualified id collapses fully",
-			userID:   "f7fbf8c8-1234@ocis2.docker@ocis2.docker",
-			provider: "ocis2.docker",
-			want:     "f7fbf8c8-1234",
-		},
-		{
-			name:     "trailing suffix from a different host is preserved",
-			userID:   "user@other.docker",
-			provider: "ocis2.docker",
-			want:     "user@other.docker",
-		},
-		{
-			name:     "empty provider returns userID unchanged",
-			userID:   "user@ocis2.docker",
-			provider: "",
-			want:     "user@ocis2.docker",
-		},
+func TestOCMUser(t *testing.T) {
+	for _, tc := range []struct{ address, opaque, host string }{
+		{"marie@cernbox2.docker", "marie", "cernbox2.docker"},
+		{"alex@peer@peer", "alex@peer", "peer"},
+		{"alex@peer@peer@peer", "alex@peer@peer", "peer"},
+		{"Alex@Else@PEER:8443", "Alex@Else", "peer:8443"},
+		{"alex@https://peer@peer", "alex@https://peer", "peer"},
+		{"alex@https://Issuer@https://PEER:8443", "alex@https://Issuer", "peer:8443"},
+		{"id@http://host.docker", "id", "host.docker"},
+	} {
+		id, err := GetUserIdFromOCMAddress(tc.address)
+		if err != nil || id.GetOpaqueId() != tc.opaque || id.GetIdp() != tc.host {
+			t.Errorf("parse %q = %v, %v", tc.address, id, err)
+		} else if got := FormatOCMUser(id); got != tc.opaque+"@"+tc.host {
+			t.Errorf("format %q = %q", tc.address, got)
+		}
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := NormalizeRemoteUserID(tt.userID, tt.provider); got != tt.want {
-				t.Errorf("NormalizeRemoteUserID(%q, %q) = %q, want %q", tt.userID, tt.provider, got, tt.want)
-			}
-		})
-	}
-}
-
-func TestGetUserIdFromOCMAddress(t *testing.T) {
-	uid, err := GetUserIdFromOCMAddress("id@http://host.docker")
-	if err != nil {
-		t.Fatalf("GetUserIdFromOCMAddress returned error: %v", err)
-	}
-	if uid.Idp != "host.docker" {
-		t.Errorf("Idp = %q, want %q", uid.Idp, "host.docker")
-	}
-	if uid.OpaqueId != "id" {
-		t.Errorf("OpaqueId = %q, want %q", uid.OpaqueId, "id")
+	for _, addr := range []string{"no-at-sign", "@peer", "a@", "a@peer/path", "a@https://", "a@https://http://peer"} {
+		if _, err := GetUserIdFromOCMAddress(addr); err == nil {
+			t.Errorf("accepted %q", addr)
+		}
 	}
 }
 
 func TestCanonicalizeRemoteUserID(t *testing.T) {
-	t.Run("nil input does not panic", func(t *testing.T) {
-		CanonicalizeRemoteUserID(nil)
-	})
-
-	t.Run("strips scheme from Idp and matching qualified opaque id", func(t *testing.T) {
-		id := &userpb.UserId{
-			OpaqueId: "id@host.docker",
-			Idp:      "https://host.docker",
-		}
-		CanonicalizeRemoteUserID(id)
-		if id.Idp != "host.docker" {
-			t.Errorf("Idp = %q, want %q", id.Idp, "host.docker")
-		}
-		if id.OpaqueId != "id" {
-			t.Errorf("OpaqueId = %q, want %q", id.OpaqueId, "id")
-		}
-	})
+	id := &userpb.UserId{OpaqueId: "Alex@https://Peer:8443", Idp: "https://PEER:8443"}
+	if got := FormatOCMUser(id); got != "Alex@https://Peer:8443@peer:8443" {
+		t.Errorf("formatted user = %q", got)
+	}
+	if err := CanonicalizeRemoteUserID(id); err != nil {
+		t.Fatal(err)
+	}
+	if id.OpaqueId != "Alex@https://Peer:8443" || id.Idp != "peer:8443" {
+		t.Errorf("canonicalized user = %v", id)
+	}
 }
 
-func TestFormatOCMUser(t *testing.T) {
-	tests := []struct {
-		name string
-		user *userpb.UserId
-		want string
-	}{
-		{
-			name: "bare opaque id and clean host",
-			user: &userpb.UserId{OpaqueId: "f7fbf8c8-1234", Idp: "cernbox2.docker"},
-			want: "f7fbf8c8-1234@cernbox2.docker",
-		},
-		{
-			name: "opaque id already qualified with matching host does not double up",
-			user: &userpb.UserId{OpaqueId: "f7fbf8c8-1234@ocis2.docker", Idp: "ocis2.docker"},
-			want: "f7fbf8c8-1234@ocis2.docker",
-		},
-		{
-			name: "scheme in host is stripped",
-			user: &userpb.UserId{OpaqueId: "60708dda-5678", Idp: "https://opencloud2.docker"},
-			want: "60708dda-5678@opencloud2.docker",
-		},
-		{
-			name: "scheme-qualified opaque id collapses to single host",
-			user: &userpb.UserId{OpaqueId: "60708dda-5678@https://opencloud2.docker", Idp: "opencloud2.docker"},
-			want: "60708dda-5678@opencloud2.docker",
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := FormatOCMUser(tt.user); got != tt.want {
-				t.Errorf("FormatOCMUser(%+v) = %q, want %q", tt.user, got, tt.want)
-			}
-		})
+func TestInvalidOCMUser(t *testing.T) {
+	for _, id := range []*userpb.UserId{
+		nil,
+		{OpaqueId: "alex"},
+		{Idp: "peer"},
+		{OpaqueId: "alex", Idp: "other@peer"},
+		{OpaqueId: " @https://PEER@peer", Idp: "peer"},
+		{OpaqueId: "\xff", Idp: "peer"},
+	} {
+		if CanonicalizeRemoteUserID(id) == nil || FormatOCMUser(id) != "" {
+			t.Errorf("accepted invalid user %v", id)
+		}
 	}
 }

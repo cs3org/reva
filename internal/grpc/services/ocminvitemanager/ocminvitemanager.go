@@ -29,6 +29,7 @@ import (
 	rpcv1beta1 "github.com/cs3org/go-cs3apis/cs3/rpc/v1beta1"
 	"github.com/pkg/errors"
 	"google.golang.org/grpc"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/cs3org/reva/v3/internal/http/services/opencloudmesh/ocmd"
 	"github.com/cs3org/reva/v3/pkg/appctx"
@@ -212,7 +213,18 @@ func (s *service) ListInviteTokens(ctx context.Context, req *invitepb.ListInvite
 }
 
 func (s *service) ForwardInvite(ctx context.Context, req *invitepb.ForwardInviteRequest) (*invitepb.ForwardInviteResponse, error) {
-	user := appctx.ContextMustGetUser(ctx)
+	user, err := contextUser(ctx)
+	if err != nil {
+		return &invitepb.ForwardInviteResponse{
+			Status: status.NewUnauthenticated(ctx, err, "user not found in context"),
+		}, nil
+	}
+	recipient := &userpb.UserId{OpaqueId: user.Id.OpaqueId, Idp: s.conf.ProviderDomain}
+	if err := ocmd.CanonicalizeRemoteUserID(recipient); err != nil {
+		return &invitepb.ForwardInviteResponse{
+			Status: status.NewInvalidArg(ctx, "invalid invitation recipient"),
+		}, nil
+	}
 
 	ocmEndpoint, err := GetOCMEndpoint(req.GetOriginSystemProvider())
 	if err != nil {
@@ -220,9 +232,9 @@ func (s *service) ForwardInvite(ctx context.Context, req *invitepb.ForwardInvite
 	}
 
 	remoteUser, err := s.ocmClient.InviteAccepted(ctx, ocmEndpoint, &ocmd.InviteAcceptedRequest{
-		Token:             req.InviteToken.GetToken(),
-		RecipientProvider: s.conf.ProviderDomain,
-		UserID:            user.GetId().GetOpaqueId(),
+		Token:             req.GetInviteToken().GetToken(),
+		RecipientProvider: recipient.Idp,
+		UserID:            recipient.OpaqueId,
 		Email:             user.GetMail(),
 		Name:              user.GetDisplayName(),
 	}, s.signingKey)
@@ -251,27 +263,24 @@ func (s *service) ForwardInvite(ctx context.Context, req *invitepb.ForwardInvite
 	// and the remote one (the initiator), so at the end of the invitation workflow they
 	// know each other
 
-	// Normalize the remote user id against the origin provider domain: some
-	// peers return a fully-qualified userID ("id@host" or "id@https://host")
-	// which would otherwise be re-qualified into "id@host@host" downstream.
-	providerDomain := req.GetOriginSystemProvider().Domain
 	remoteUserID := &userpb.UserId{
 		Type:     userpb.UserType_USER_TYPE_FEDERATED,
-		Idp:      ocmd.TrimOCMScheme(providerDomain),
-		OpaqueId: ocmd.NormalizeRemoteUserID(remoteUser.UserID, providerDomain),
+		Idp:      req.GetOriginSystemProvider().Domain,
+		OpaqueId: remoteUser.UserID,
 	}
 
-	if err := s.repo.AddRemoteUser(ctx, user.Id, &userpb.User{
-		Id:          remoteUserID,
-		Mail:        remoteUser.Email,
-		DisplayName: remoteUser.Name,
-	}); err != nil {
-		if !errors.Is(err, invite.ErrUserAlreadyAccepted) {
-			// skip error if user was already accepted
-			return &invitepb.ForwardInviteResponse{
-				Status: status.NewStatusFromErrType(ctx, "error adding remote user", err),
-			}, nil
-		}
+	err = ocmd.CanonicalizeRemoteUserID(remoteUserID)
+	if err == nil {
+		err = s.repo.AddRemoteUser(ctx, user.Id, &userpb.User{
+			Id:          remoteUserID,
+			Mail:        remoteUser.Email,
+			DisplayName: remoteUser.Name,
+		})
+	}
+	if err != nil && !errors.Is(err, invite.ErrUserAlreadyAccepted) {
+		return &invitepb.ForwardInviteResponse{
+			Status: status.NewStatusFromErrType(ctx, "error adding remote user", err),
+		}, nil
 	}
 
 	return &invitepb.ForwardInviteResponse{
@@ -283,8 +292,8 @@ func (s *service) ForwardInvite(ctx context.Context, req *invitepb.ForwardInvite
 }
 
 func GetOCMEndpoint(originProvider *ocmprovider.ProviderInfo) (string, error) {
-	for _, s := range originProvider.Services {
-		if s.Endpoint.Type.Name == "OCM" {
+	for _, s := range originProvider.GetServices() {
+		if s.GetEndpoint().GetType().GetName() == "OCM" {
 			return s.Endpoint.Path, nil
 		}
 	}
@@ -337,9 +346,8 @@ func (s *service) AcceptInvite(ctx context.Context, req *invitepb.AcceptInviteRe
 		}, nil
 	}
 
-	remoteUser := req.GetRemoteUser()
-	ocmd.CanonicalizeRemoteUserID(remoteUser.GetId())
-	if err := invite.ValidateUserID(remoteUser.GetId(), "remote user id"); err != nil {
+	remoteUser := proto.CloneOf(req.GetRemoteUser())
+	if err := ocmd.CanonicalizeRemoteUserID(remoteUser.Id); err != nil {
 		return &invitepb.AcceptInviteResponse{
 			Status: status.NewInvalidArg(ctx, "invalid remote user"),
 		}, nil
@@ -395,6 +403,15 @@ func isTokenValid(token *invitepb.InviteToken) bool {
 	return time.Now().Unix() < int64(token.Expiration.Seconds)
 }
 
+func acceptedUserID(id *userpb.UserId) (*userpb.UserId, error) {
+	// An omitted provider keeps the repository's existing lookup semantics.
+	if id.GetIdp() == "" {
+		return id, invite.ValidateUserID(id, "remote user id")
+	}
+	remote := proto.CloneOf(id)
+	return remote, ocmd.CanonicalizeRemoteUserID(remote)
+}
+
 func (s *service) GetAcceptedUser(ctx context.Context, req *invitepb.GetAcceptedUserRequest) (*invitepb.GetAcceptedUserResponse, error) {
 	log := appctx.GetLogger(ctx)
 	// TODO(lopresti): here we extract an opaque field to get the initiator of the invite, whereas we should implement
@@ -404,7 +421,8 @@ func (s *service) GetAcceptedUser(ctx context.Context, req *invitepb.GetAccepted
 			Status: status.NewInvalidArg(ctx, "missing request"),
 		}, nil
 	}
-	if err := invite.ValidateUserID(req.GetRemoteUserId(), "remote user id"); err != nil {
+	remoteID, err := acceptedUserID(req.GetRemoteUserId())
+	if err != nil {
 		return &invitepb.GetAcceptedUserResponse{
 			Status: status.NewInvalidArg(ctx, "invalid remote user id"),
 		}, nil
@@ -416,7 +434,7 @@ func (s *service) GetAcceptedUser(ctx context.Context, req *invitepb.GetAccepted
 		}, nil
 	}
 
-	remoteUser, err := s.repo.GetRemoteUser(ctx, user.GetId(), req.GetRemoteUserId())
+	remoteUser, err := s.repo.GetRemoteUser(ctx, user.GetId(), remoteID)
 	if err != nil {
 		log.Error().Err(err).Str("initiator", user.Id.OpaqueId).Any("remoteUser", req.GetRemoteUserId()).Msg("failed to look for OCM user")
 		return &invitepb.GetAcceptedUserResponse{
@@ -509,12 +527,13 @@ func (s *service) DeleteAcceptedUser(ctx context.Context, req *invitepb.DeleteAc
 			Status: status.NewUnauthenticated(ctx, err, "user not found in context"),
 		}, nil
 	}
-	if err := invite.ValidateUserID(req.GetRemoteUserId(), "remote user id"); err != nil {
+	remoteID, err := acceptedUserID(req.GetRemoteUserId())
+	if err != nil {
 		return &invitepb.DeleteAcceptedUserResponse{
 			Status: status.NewInvalidArg(ctx, "invalid remote user id"),
 		}, nil
 	}
-	if err := s.repo.DeleteRemoteUser(ctx, user.GetId(), req.GetRemoteUserId()); err != nil {
+	if err := s.repo.DeleteRemoteUser(ctx, user.GetId(), remoteID); err != nil {
 		return &invitepb.DeleteAcceptedUserResponse{
 			Status: status.NewStatusFromErrType(ctx, "error deleting remote users", err),
 		}, nil

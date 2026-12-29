@@ -31,8 +31,10 @@ import (
 	invitepb "github.com/cs3org/go-cs3apis/cs3/ocm/invite/v1beta1"
 	rpcv1beta1 "github.com/cs3org/go-cs3apis/cs3/rpc/v1beta1"
 	typespb "github.com/cs3org/go-cs3apis/cs3/types/v1beta1"
+	"github.com/cs3org/reva/v3/internal/http/services/opencloudmesh/ocmd"
 	"github.com/cs3org/reva/v3/pkg/ocm/invite"
 	revaservice "github.com/cs3org/reva/v3/pkg/service"
+	"github.com/cs3org/reva/v3/pkg/utils"
 	"google.golang.org/grpc"
 )
 
@@ -272,8 +274,10 @@ func TestAcceptInviteValidToken(t *testing.T) {
 	repo := &fakeRepo{getTokenStubbed: true, getTokenStub: validStoredToken()}
 	stampUserGateway(okGetUserResponse(), nil)
 	svc := newTestService(repo)
+	req := acceptInviteReq()
+	req.RemoteUser.Id.OpaqueId = "marie"
 
-	resp, err := svc.AcceptInvite(context.Background(), acceptInviteReq())
+	resp, err := svc.AcceptInvite(context.Background(), req)
 	status := mustStatus(t, err, resp.GetStatus())
 	if status.Code != rpcv1beta1.Code_CODE_OK {
 		t.Fatalf("expected CODE_OK, got %v: %q", status.Code, status.Message)
@@ -300,6 +304,27 @@ func TestAcceptInviteValidToken(t *testing.T) {
 	}
 	if resp.GetEmail() != initiatorUser.Mail || resp.GetDisplayName() != initiatorUser.DisplayName {
 		t.Fatalf("expected the initiator identity in the response, got %q %q", resp.GetEmail(), resp.GetDisplayName())
+	}
+}
+
+func TestAcceptInvitePreservesIssuerInOpaqueID(t *testing.T) {
+	repo := &fakeRepo{getTokenStubbed: true, getTokenStub: validStoredToken()}
+	stampUserGateway(okGetUserResponse(), nil)
+
+	req := acceptInviteReq()
+	req.RemoteUser.Id.OpaqueId = "alex@peer.example"
+	req.RemoteUser.Id.Idp = "https://PEER.example"
+	sender := ocmd.FormatOCMUser(req.RemoteUser.Id)
+	resp, err := newTestService(repo).AcceptInvite(context.Background(), req)
+	if status := mustStatus(t, err, resp.GetStatus()); status.Code != rpcv1beta1.Code_CODE_OK {
+		t.Fatalf("expected CODE_OK, got %v: %q", status.Code, status.Message)
+	}
+	parsed, err := ocmd.GetUserIdFromOCMAddress(sender)
+	if err != nil || sender != "alex@peer.example@peer.example" || !utils.UserEqual(parsed, repo.lastAddRemoteUser.GetId()) {
+		t.Fatalf("sender %q parsed as %v (%v), stored %v", sender, parsed, err, repo.lastAddRemoteUser.GetId())
+	}
+	if req.RemoteUser.Id.Idp != "https://PEER.example" {
+		t.Fatalf("accept changed request ID to %v", req.RemoteUser.Id)
 	}
 }
 
