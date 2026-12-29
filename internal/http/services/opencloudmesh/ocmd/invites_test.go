@@ -48,6 +48,7 @@ import (
 type invitesMockGW struct {
 	gateway.GatewayAPIClient
 	acceptResp *invitepb.AcceptInviteResponse
+	remoteID   *userpb.UserId
 }
 
 func (m *invitesMockGW) IsProviderAllowed(context.Context, *ocmprovider.IsProviderAllowedRequest, ...grpc.CallOption) (*ocmprovider.IsProviderAllowedResponse, error) {
@@ -56,18 +57,19 @@ func (m *invitesMockGW) IsProviderAllowed(context.Context, *ocmprovider.IsProvid
 	}, nil
 }
 
-func (m *invitesMockGW) AcceptInvite(context.Context, *invitepb.AcceptInviteRequest, ...grpc.CallOption) (*invitepb.AcceptInviteResponse, error) {
+func (m *invitesMockGW) AcceptInvite(_ context.Context, req *invitepb.AcceptInviteRequest, _ ...grpc.CallOption) (*invitepb.AcceptInviteResponse, error) {
+	m.remoteID = req.GetRemoteUser().GetId()
 	return m.acceptResp, nil
 }
 
-func newInviteRequest(recipientProvider string) *http.Request {
+func newInviteRequest(userID, recipientProvider string) *http.Request {
 	body := []byte(fmt.Sprintf(`{
-		"userID":"remote-user",
+		"userID":%q,
 		"email":"marie@example.org",
 		"name":"Marie Curie",
 		"recipientProvider":%q,
 		"token":"invite-token"
-	}`, recipientProvider))
+	}`, userID, recipientProvider))
 	req := httptest.NewRequest(http.MethodPost, "/ocm/invite-accepted", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	req.RemoteAddr = "192.0.2.20:12345"
@@ -75,34 +77,50 @@ func newInviteRequest(recipientProvider string) *http.Request {
 }
 
 func TestAcceptInviteSuccessSetsJSONHeaders(t *testing.T) {
-	stampGateway(&invitesMockGW{
+	gw := &invitesMockGW{
 		acceptResp: &invitepb.AcceptInviteResponse{
 			Status:      &rpc.Status{Code: rpc.Code_CODE_OK},
 			UserId:      &userpb.UserId{OpaqueId: "local-user"},
 			Email:       "marie@example.org",
 			DisplayName: "Marie Curie",
 		},
-	})
+	}
+	stampGateway(gw)
 	disco := ocmDiscoveryServer(t, "webdav", "file")
 	defer disco.Close()
 	h := &invitesHandler{ocmClient: NewPublicOnlyClientWithConfig(client.TransportConfig{AllowLoopback: true})}
 
-	rr := httptest.NewRecorder()
-	h.AcceptInvite(rr, newInviteRequest(disco.Listener.Addr().String()))
+	provider := disco.Listener.Addr().String()
+	for _, tc := range []struct {
+		name   string
+		userID string
+	}{
+		{"bare ID", "remote-user"},
+		{"ID with issuer", "remote-user@https://" + provider},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gw.remoteID = nil
+			rr := httptest.NewRecorder()
+			h.AcceptInvite(rr, newInviteRequest(tc.userID, provider))
 
-	if rr.Code != http.StatusOK {
-		t.Fatalf("AcceptInvite() status = %d, want %d", rr.Code, http.StatusOK)
-	}
-	if got := rr.Header().Get("Content-Type"); got != "application/json" {
-		t.Fatalf("AcceptInvite() Content-Type = %q, want application/json", got)
-	}
+			if rr.Code != http.StatusOK {
+				t.Fatalf("AcceptInvite() status = %d, want %d", rr.Code, http.StatusOK)
+			}
+			if got := rr.Header().Get("Content-Type"); got != "application/json" {
+				t.Fatalf("AcceptInvite() Content-Type = %q, want application/json", got)
+			}
 
-	var resp RemoteUser
-	if err := json.NewDecoder(rr.Body).Decode(&resp); err != nil {
-		t.Fatalf("AcceptInvite() response body is not valid JSON: %v", err)
-	}
-	if resp.UserID != "local-user" {
-		t.Fatalf("AcceptInvite() userID = %q, want local-user", resp.UserID)
+			var resp RemoteUser
+			if err := json.NewDecoder(rr.Body).Decode(&resp); err != nil {
+				t.Fatalf("AcceptInvite() response body is not valid JSON: %v", err)
+			}
+			if resp.UserID != "local-user" {
+				t.Fatalf("AcceptInvite() userID = %q, want local-user", resp.UserID)
+			}
+			if gw.remoteID.GetOpaqueId() != tc.userID || gw.remoteID.GetIdp() != provider {
+				t.Fatalf("remote user = %v, want %q at %q", gw.remoteID, tc.userID, provider)
+			}
+		})
 	}
 }
 
@@ -120,7 +138,7 @@ func TestAcceptInviteInvalidArgumentUsesBackendMessage(t *testing.T) {
 	h := &invitesHandler{ocmClient: NewPublicOnlyClientWithConfig(client.TransportConfig{AllowLoopback: true})}
 
 	rr := httptest.NewRecorder()
-	h.AcceptInvite(rr, newInviteRequest(disco.Listener.Addr().String()))
+	h.AcceptInvite(rr, newInviteRequest("remote-user", disco.Listener.Addr().String()))
 
 	if rr.Code != http.StatusBadRequest {
 		t.Fatalf("AcceptInvite() status = %d, want %d", rr.Code, http.StatusBadRequest)
@@ -189,7 +207,7 @@ func TestAcceptInviteFromSigningServer(t *testing.T) {
 	h := &invitesHandler{ocmClient: NewPublicOnlyClientWithConfig(client.TransportConfig{AllowLoopback: true})}
 
 	t.Run("signed", func(t *testing.T) {
-		req := newInviteRequest(remote.Listener.Addr().String())
+		req := newInviteRequest("remote-user", remote.Listener.Addr().String())
 		body, _ := io.ReadAll(req.Body)
 		req.Body = io.NopCloser(bytes.NewReader(body))
 		if err := key.Sign(req, body); err != nil {
@@ -204,7 +222,7 @@ func TestAcceptInviteFromSigningServer(t *testing.T) {
 
 	t.Run("unsigned", func(t *testing.T) {
 		rr := httptest.NewRecorder()
-		h.AcceptInvite(rr, newInviteRequest(remote.Listener.Addr().String()))
+		h.AcceptInvite(rr, newInviteRequest("remote-user", remote.Listener.Addr().String()))
 		if rr.Code != http.StatusForbidden {
 			t.Fatalf("AcceptInvite() status = %d, want %d", rr.Code, http.StatusForbidden)
 		}
@@ -227,7 +245,7 @@ func TestAcceptInviteStrictRejectsUnsigned(t *testing.T) {
 	h.ocmClient = NewPublicOnlyClientWithConfig(client.TransportConfig{AllowLoopback: true})
 
 	rr := httptest.NewRecorder()
-	h.AcceptInvite(rr, newInviteRequest(disco.Listener.Addr().String()))
+	h.AcceptInvite(rr, newInviteRequest("remote-user", disco.Listener.Addr().String()))
 	if rr.Code != http.StatusForbidden {
 		t.Fatalf("AcceptInvite() status = %d, want %d", rr.Code, http.StatusForbidden)
 	}

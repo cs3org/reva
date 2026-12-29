@@ -272,8 +272,10 @@ func TestAcceptInviteValidToken(t *testing.T) {
 	repo := &fakeRepo{getTokenStubbed: true, getTokenStub: validStoredToken()}
 	stampUserGateway(okGetUserResponse(), nil)
 	svc := newTestService(repo)
+	req := acceptInviteReq()
+	req.RemoteUser.Id.OpaqueId = "marie"
 
-	resp, err := svc.AcceptInvite(context.Background(), acceptInviteReq())
+	resp, err := svc.AcceptInvite(context.Background(), req)
 	status := mustStatus(t, err, resp.GetStatus())
 	if status.Code != rpcv1beta1.Code_CODE_OK {
 		t.Fatalf("expected CODE_OK, got %v: %q", status.Code, status.Message)
@@ -300,6 +302,19 @@ func TestAcceptInviteValidToken(t *testing.T) {
 	}
 	if resp.GetEmail() != initiatorUser.Mail || resp.GetDisplayName() != initiatorUser.DisplayName {
 		t.Fatalf("expected the initiator identity in the response, got %q %q", resp.GetEmail(), resp.GetDisplayName())
+	}
+}
+
+func TestAcceptInvitePreservesIssuerInOpaqueID(t *testing.T) {
+	repo := &fakeRepo{getTokenStubbed: true, getTokenStub: validStoredToken()}
+	stampUserGateway(okGetUserResponse(), nil)
+
+	resp, err := newTestService(repo).AcceptInvite(context.Background(), acceptInviteReq())
+	if status := mustStatus(t, err, resp.GetStatus()); status.Code != rpcv1beta1.Code_CODE_OK {
+		t.Fatalf("expected CODE_OK, got %v: %q", status.Code, status.Message)
+	}
+	if got := repo.lastAddRemoteUser.GetId(); got.GetOpaqueId() != "marie@remote.example.org" || got.GetIdp() != "remote.example.org" {
+		t.Fatalf("stored remote user = %v, want marie@remote.example.org at remote.example.org", got)
 	}
 }
 

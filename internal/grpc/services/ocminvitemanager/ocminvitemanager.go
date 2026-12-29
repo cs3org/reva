@@ -251,27 +251,24 @@ func (s *service) ForwardInvite(ctx context.Context, req *invitepb.ForwardInvite
 	// and the remote one (the initiator), so at the end of the invitation workflow they
 	// know each other
 
-	// Normalize the remote user id against the origin provider domain: some
-	// peers return a fully-qualified userID ("id@host" or "id@https://host")
-	// which would otherwise be re-qualified into "id@host@host" downstream.
-	providerDomain := req.GetOriginSystemProvider().Domain
 	remoteUserID := &userpb.UserId{
 		Type:     userpb.UserType_USER_TYPE_FEDERATED,
-		Idp:      ocmd.TrimOCMScheme(providerDomain),
-		OpaqueId: ocmd.NormalizeRemoteUserID(remoteUser.UserID, providerDomain),
+		Idp:      req.GetOriginSystemProvider().Domain,
+		OpaqueId: remoteUser.UserID,
 	}
 
-	if err := s.repo.AddRemoteUser(ctx, user.Id, &userpb.User{
-		Id:          remoteUserID,
-		Mail:        remoteUser.Email,
-		DisplayName: remoteUser.Name,
-	}); err != nil {
-		if !errors.Is(err, invite.ErrUserAlreadyAccepted) {
-			// skip error if user was already accepted
-			return &invitepb.ForwardInviteResponse{
-				Status: status.NewStatusFromErrType(ctx, "error adding remote user", err),
-			}, nil
-		}
+	err = prepareRemoteUserID(remoteUserID)
+	if err == nil {
+		err = s.repo.AddRemoteUser(ctx, user.Id, &userpb.User{
+			Id:          remoteUserID,
+			Mail:        remoteUser.Email,
+			DisplayName: remoteUser.Name,
+		})
+	}
+	if err != nil && !errors.Is(err, invite.ErrUserAlreadyAccepted) {
+		return &invitepb.ForwardInviteResponse{
+			Status: status.NewStatusFromErrType(ctx, "error adding remote user", err),
+		}, nil
 	}
 
 	return &invitepb.ForwardInviteResponse{
@@ -338,8 +335,7 @@ func (s *service) AcceptInvite(ctx context.Context, req *invitepb.AcceptInviteRe
 	}
 
 	remoteUser := req.GetRemoteUser()
-	ocmd.CanonicalizeRemoteUserID(remoteUser.GetId())
-	if err := invite.ValidateUserID(remoteUser.GetId(), "remote user id"); err != nil {
+	if err := prepareRemoteUserID(remoteUser.Id); err != nil {
 		return &invitepb.AcceptInviteResponse{
 			Status: status.NewInvalidArg(ctx, "invalid remote user"),
 		}, nil
@@ -362,6 +358,17 @@ func (s *service) AcceptInvite(ctx context.Context, req *invitepb.AcceptInviteRe
 		Email:       initiator.Mail,
 		DisplayName: initiator.DisplayName,
 	}, nil
+}
+
+// Reject blank local parts as before, but keep the issuer for contact lookups.
+func prepareRemoteUserID(id *userpb.UserId) error {
+	validationID := &userpb.UserId{OpaqueId: id.OpaqueId, Idp: id.Idp}
+	ocmd.CanonicalizeRemoteUserID(validationID)
+	if err := invite.ValidateUserID(validationID, "remote user id"); err != nil {
+		return err
+	}
+	id.Idp = validationID.Idp
+	return nil
 }
 
 func (s *service) getUserInfo(ctx context.Context, id *userpb.UserId) (*userpb.User, error) {

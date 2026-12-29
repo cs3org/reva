@@ -510,20 +510,8 @@ func TrimOCMScheme(host string) string {
 	return host
 }
 
-// NormalizeRemoteUserID returns the bare OCM identifier for a remote user.
-//
-// Per the OCM spec the invite `userID` MUST be the bare identifier of the user
-// at their OCM Server, and the host travels separately in `recipientProvider`.
-// Some non-conformant servers append the host to `userID` anyway (oCIS sends
-// "id@host", OpenCloud sends "id@https://host"). If stored verbatim, CERNBox
-// keeps that qualified string as the OpaqueId and later re-appends the provider
-// domain when building `shareWith`, producing "id@host@host" (or with a scheme),
-// which the receiver cannot resolve to a local user.
-//
-// We strip a trailing "@<provider>" suffix ONLY when it matches the already-known
-// provider domain, repeating to collapse accidental double-qualification. A
-// spec-conformant identifier that legitimately contains '@' (e.g. an email local
-// part such as "a@b.org" belonging to a different provider) is left untouched.
+// NormalizeRemoteUserID collapses matching provider suffixes for legacy address handling.
+// An invitation's opaque userID can legitimately contain those suffixes.
 func NormalizeRemoteUserID(userID, providerDomain string) string {
 	host := TrimOCMScheme(providerDomain)
 	if host == "" {
