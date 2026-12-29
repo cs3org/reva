@@ -48,6 +48,7 @@ import (
 	"github.com/cs3org/reva/v3/pkg/ocm/client"
 	"github.com/studio-b12/gowebdav"
 	"google.golang.org/grpc"
+	"google.golang.org/protobuf/proto"
 )
 
 // ocmDiscoveryServer starts a local httptest.Server that responds to
@@ -85,6 +86,7 @@ type sharesMockGW struct {
 	gateway.GatewayAPIClient
 	createResp     *ocmincoming.CreateOCMIncomingShareResponse
 	rejectAccepted bool
+	acceptedUser   *userpb.UserId
 	recipientID    string
 	createCalls    int
 	created        *ocmincoming.CreateOCMIncomingShareRequest
@@ -113,7 +115,7 @@ func (m *sharesMockGW) CreateOCMIncomingShare(_ context.Context, req *ocmincomin
 
 func (m *sharesMockGW) GetAcceptedUser(_ context.Context, req *invitepb.GetAcceptedUserRequest, _ ...grpc.CallOption) (*invitepb.GetAcceptedUserResponse, error) {
 	code := rpc.Code_CODE_OK
-	if m.rejectAccepted {
+	if m.rejectAccepted || (m.acceptedUser != nil && !proto.Equal(req.RemoteUserId, m.acceptedUser)) {
 		code = rpc.Code_CODE_NOT_FOUND
 	}
 	return &invitepb.GetAcceptedUserResponse{
@@ -136,6 +138,42 @@ func initSharesHandler(t *testing.T, c *config) *sharesHandler {
 }
 
 // --- tests ---
+
+func TestCreateShareFromAcceptedSender(t *testing.T) {
+	disco := ocmDiscoveryServer(t, "webdav", "file")
+	defer disco.Close()
+	provider := disco.Listener.Addr().String()
+	h := initSharesHandler(t, &config{AllowLoopbackFederation: true})
+	ordinary := &userpb.UserId{OpaqueId: "einstein", Idp: provider, Type: userpb.UserType_USER_TYPE_FEDERATED}
+	issuer := &userpb.UserId{OpaqueId: "einstein@https://" + provider, Idp: provider, Type: userpb.UserType_USER_TYPE_FEDERATED}
+	other := &userpb.UserId{OpaqueId: "curie@https://" + provider, Idp: provider, Type: userpb.UserType_USER_TYPE_FEDERATED}
+	for _, tc := range []struct{ sender, owner *userpb.UserId }{
+		{ordinary, ordinary},
+		{issuer, issuer},
+		{issuer, other},
+	} {
+		gw := &sharesMockGW{
+			acceptedUser: tc.sender,
+			createResp:   &ocmincoming.CreateOCMIncomingShareResponse{Status: &rpc.Status{Code: rpc.Code_CODE_OK}},
+		}
+		stampGateway(gw)
+		body := shareBody(provider, "file", map[string]any{
+			"webdav": map[string]any{"uri": disco.URL + "/dav", "sharedSecret": "secret", "permissions": []string{"read"}},
+		})
+		body["sender"] = tc.sender.OpaqueId + "@" + tc.sender.Idp
+		body["owner"] = tc.owner.OpaqueId + "@" + tc.owner.Idp
+		rr := postShare(t, h, body)
+		if rr.Code != http.StatusCreated {
+			t.Fatalf("sender %v: status %d, body %s", tc.sender, rr.Code, rr.Body)
+		}
+		if got := gw.created.GetSender(); !proto.Equal(got, tc.sender) {
+			t.Errorf("created sender = %v, want %v", got, tc.sender)
+		}
+		if got := gw.created.GetOwner(); !proto.Equal(got, tc.owner) {
+			t.Errorf("created owner = %v, want %v", got, tc.owner)
+		}
+	}
+}
 
 func TestCreateShareReturnsServerErrorForNonOKCreateStatus(t *testing.T) {
 	// Start a local OCM discovery server so the discovery succeeds.
