@@ -38,6 +38,7 @@ import (
 	"github.com/cs3org/reva/v3/pkg/errtypes"
 	"github.com/cs3org/reva/v3/pkg/ocm/invite"
 	jsoninvite "github.com/cs3org/reva/v3/pkg/ocm/invite/repository/json"
+	"github.com/cs3org/reva/v3/pkg/ocm/invite/repository/memory"
 	"github.com/cs3org/reva/v3/pkg/utils"
 	"github.com/rs/zerolog"
 )
@@ -358,6 +359,42 @@ func TestGetAcceptedUserOpaqueFilterWithoutContext(t *testing.T) {
 	}
 	if got := repo.lastGetRemoteUserInitiator; got.GetOpaqueId() != testInitiatorID.GetOpaqueId() || got.GetIdp() != testInitiatorID.GetIdp() {
 		t.Fatalf("expected the decoded opaque identity, got %v", got)
+	}
+}
+
+func TestAcceptedUserProvider(t *testing.T) {
+	ctx := ctxWithUser(testCtxUser)
+	repo, err := memory.New(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := newTestService(repo)
+	sent := &recordingNotifier{}
+	svc.notifier = sent
+	saved := &userpb.UserId{OpaqueId: "A@Else", Idp: "peer.example:8443"}
+	if err := repo.AddRemoteUser(ctx, testInitiatorID, &userpb.User{Id: saved}); err != nil {
+		t.Fatal(err)
+	}
+	const provider = "PEER.example:8443"
+	id := &userpb.UserId{OpaqueId: saved.OpaqueId, Idp: provider}
+	got, err := svc.GetAcceptedUser(ctx, &invitepb.GetAcceptedUserRequest{RemoteUserId: id})
+	status := mustStatus(t, err, got.GetStatus())
+	if status.Code != rpcv1beta1.Code_CODE_OK || !utils.UserEqual(got.GetRemoteUser().GetId(), saved) {
+		t.Fatalf("get: got %v, want %v", got, saved)
+	}
+	if id.Idp != provider || id.OpaqueId != saved.OpaqueId {
+		t.Fatalf("get changed request ID to %v", id)
+	}
+	del, err := svc.DeleteAcceptedUser(ctx, &invitepb.DeleteAcceptedUserRequest{RemoteUserId: id})
+	status = mustStatus(t, err, del.GetStatus())
+	if status.Code != rpcv1beta1.Code_CODE_OK || id.Idp != provider || id.OpaqueId != saved.OpaqueId {
+		t.Fatalf("delete: got %v, request ID %v", del, id)
+	}
+	if _, err := repo.GetRemoteUser(ctx, testInitiatorID, saved); err != errtypes.NotFound(saved.OpaqueId) {
+		t.Fatalf("lookup after delete: got %v, want not found", err)
+	}
+	if len(sent.sent) != 1 || !strings.HasPrefix(sent.sent[0], saved.Idp+" ") {
+		t.Fatalf("expected one notification to %q, got %v", saved.Idp, sent.sent)
 	}
 }
 

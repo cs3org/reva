@@ -63,13 +63,17 @@ func (m *invitesMockGW) AcceptInvite(_ context.Context, req *invitepb.AcceptInvi
 }
 
 func newInviteRequest(recipientProvider string) *http.Request {
+	return newInviteRequestForUser("remote-user@https://"+recipientProvider, recipientProvider)
+}
+
+func newInviteRequestForUser(userID, recipientProvider string) *http.Request {
 	body := []byte(fmt.Sprintf(`{
-		"userID":"remote-user@https://%s",
+		"userID":%q,
 		"email":"marie@example.org",
 		"name":"Marie Curie",
 		"recipientProvider":%q,
 		"token":"invite-token"
-	}`, recipientProvider, recipientProvider))
+	}`, userID, recipientProvider))
 	req := httptest.NewRequest(http.MethodPost, "/ocm/invite-accepted", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	req.RemoteAddr = "192.0.2.20:12345"
@@ -90,26 +94,29 @@ func TestAcceptInviteSuccessSetsJSONHeaders(t *testing.T) {
 	defer disco.Close()
 	h := &invitesHandler{ocmClient: NewPublicOnlyClientWithConfig(client.TransportConfig{AllowLoopback: true})}
 
-	rr := httptest.NewRecorder()
-	h.AcceptInvite(rr, newInviteRequest(disco.Listener.Addr().String()))
+	provider := disco.Listener.Addr().String()
+	for _, userID := range []string{"remote-user", "remote-user@https://" + provider} {
+		gw.accepted = nil
+		rr := httptest.NewRecorder()
+		h.AcceptInvite(rr, newInviteRequestForUser(userID, provider))
 
-	if rr.Code != http.StatusOK {
-		t.Fatalf("AcceptInvite() status = %d, want %d", rr.Code, http.StatusOK)
-	}
-	host := disco.Listener.Addr().String()
-	if gw.accepted.GetOpaqueId() != "remote-user@https://"+host || gw.accepted.GetIdp() != host {
-		t.Fatalf("accepted %v", gw.accepted)
-	}
-	if got := rr.Header().Get("Content-Type"); got != "application/json" {
-		t.Fatalf("AcceptInvite() Content-Type = %q, want application/json", got)
-	}
+		if rr.Code != http.StatusOK {
+			t.Fatalf("AcceptInvite() status = %d, want %d", rr.Code, http.StatusOK)
+		}
+		if got := rr.Header().Get("Content-Type"); got != "application/json" {
+			t.Fatalf("AcceptInvite() Content-Type = %q, want application/json", got)
+		}
 
-	var resp RemoteUser
-	if err := json.NewDecoder(rr.Body).Decode(&resp); err != nil {
-		t.Fatalf("AcceptInvite() response body is not valid JSON: %v", err)
-	}
-	if resp.UserID != "local-user" {
-		t.Fatalf("AcceptInvite() userID = %q, want local-user", resp.UserID)
+		var resp RemoteUser
+		if err := json.NewDecoder(rr.Body).Decode(&resp); err != nil {
+			t.Fatalf("AcceptInvite() response body is not valid JSON: %v", err)
+		}
+		if resp.UserID != "local-user" {
+			t.Fatalf("AcceptInvite() userID = %q, want local-user", resp.UserID)
+		}
+		if gw.accepted.GetOpaqueId() != userID || gw.accepted.GetIdp() != provider {
+			t.Fatalf("remote user = %v, want %q at %q", gw.accepted, userID, provider)
+		}
 	}
 }
 

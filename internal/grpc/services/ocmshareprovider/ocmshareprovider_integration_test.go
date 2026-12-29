@@ -91,12 +91,12 @@ func TestNewWiresCreateOCMShare(t *testing.T) {
 		Type:     providerpb.ResourceType_RESOURCE_TYPE_FILE,
 		MimeType: testMediaType,
 		Owner: &userpb.UserId{
-			OpaqueId: "einstein",
+			OpaqueId: "curie@sender.example",
 			Idp:      "sender.example",
 		},
 	}})
 	user := &userpb.User{
-		Id:          &userpb.UserId{OpaqueId: "einstein", Idp: "sender.example"},
+		Id:          &userpb.UserId{OpaqueId: "einstein@https://sender.example", Idp: "sender.example"},
 		DisplayName: "Albert",
 	}
 	logger := zerolog.Nop()
@@ -107,7 +107,7 @@ func TestNewWiresCreateOCMShare(t *testing.T) {
 		Grantee: &providerpb.Grantee{
 			Type: providerpb.GranteeType_GRANTEE_TYPE_USER,
 			Id: &providerpb.Grantee_UserId{
-				UserId: &userpb.UserId{OpaqueId: "marie", Idp: "remote.example"},
+				UserId: &userpb.UserId{OpaqueId: "marie@remote.example", Idp: "REMOTE.example"},
 			},
 		},
 		RecipientMeshProvider: &ocmprovider.ProviderInfo{
@@ -137,6 +137,13 @@ func TestNewWiresCreateOCMShare(t *testing.T) {
 	if err := json.Unmarshal(body, &wire); err != nil {
 		t.Fatalf("unmarshal wire share: %v body=%s", err, body)
 	}
+	if wire.ShareWith != "marie@remote.example@remote.example" {
+		t.Fatalf("shareWith = %q", wire.ShareWith)
+	}
+	if wire.Owner != "curie@sender.example@sender.example" ||
+		wire.Sender != "einstein@https://sender.example@sender.example" {
+		t.Fatalf("owner = %q, sender = %q", wire.Owner, wire.Sender)
+	}
 	if countKind(wire.Protocols, "webapp") != 1 || countKind(wire.Protocols, "webdav") != 1 {
 		t.Fatalf(
 			"wire webapp = %d, webdav = %d, want 1 and 1",
@@ -146,6 +153,9 @@ func TestNewWiresCreateOCMShare(t *testing.T) {
 	}
 	if repo.storeN != 1 || repo.stored == nil {
 		t.Fatalf("store count = %d, stored set = %t, want 1 and set", repo.storeN, repo.stored != nil)
+	}
+	if id := repo.stored.Grantee.GetUserId(); id.OpaqueId != "marie@remote.example" || id.Idp != "remote.example" {
+		t.Fatalf("stored grantee = %v", id)
 	}
 	if countWebappStored(repo.stored.AccessMethods) != 1 {
 		t.Fatalf("stored webapp count = %d, want 1", countWebappStored(repo.stored.AccessMethods))

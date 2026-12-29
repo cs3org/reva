@@ -40,6 +40,7 @@ import (
 	"github.com/cs3org/reva/v3/pkg/ocm/invite"
 	revaservice "github.com/cs3org/reva/v3/pkg/service"
 	"google.golang.org/grpc"
+	"google.golang.org/protobuf/proto"
 )
 
 // fakeGateway is a minimal gateway mock for the GetUser RPC used by
@@ -304,6 +305,8 @@ func TestForwardInvitePreservesBothIDs(t *testing.T) {
 func TestAcceptInviteInvalidAddress(t *testing.T) {
 	for _, id := range []*userpb.UserId{
 		{OpaqueId: "marie@remote.example.org"},
+		{OpaqueId: " @remote.example.org", Idp: "https://remote.example.org"},
+		{OpaqueId: " @https://peer:443@PEER:443", Idp: "peer:443"},
 		{OpaqueId: "marie", Idp: "remote.example.org/path"},
 		{OpaqueId: strings.Repeat("界", 247), Idp: "peer:443"},
 	} {
@@ -319,12 +322,28 @@ func TestAcceptInviteInvalidAddress(t *testing.T) {
 }
 
 func TestAcceptInviteValidToken(t *testing.T) {
+	checkAcceptedIdentity(t, "marie")
+}
+
+func TestAcceptInvitePreservesIssuerInOpaqueID(t *testing.T) {
+	checkAcceptedIdentity(t, "marie@remote.example.org")
+}
+
+func checkAcceptedIdentity(t *testing.T, opaque string) {
+	t.Helper()
 	repo := &fakeRepo{getTokenStubbed: true, getTokenStub: validStoredToken()}
 	stampUserGateway(okGetUserResponse(), nil)
 	svc := newTestService(repo)
 
 	req := acceptInviteReq()
+	req.RemoteUser.Id.OpaqueId = opaque
+	req.RemoteUser.Id.Idp = "https://REMOTE.example.org"
+	before := proto.CloneOf(req)
+	sender := ocmd.FormatOCMUser(req.RemoteUser.Id)
 	resp, err := svc.AcceptInvite(context.Background(), req)
+	if !proto.Equal(req, before) {
+		t.Fatal("acceptance changed the request")
+	}
 	req.RemoteUser.Id.OpaqueId = "changed after acceptance"
 	status := mustStatus(t, err, resp.GetStatus())
 	if status.Code != rpcv1beta1.Code_CODE_OK {
@@ -341,9 +360,13 @@ func TestAcceptInviteValidToken(t *testing.T) {
 	if got := repo.lastAddRemoteUserInitiator; got.GetOpaqueId() != initiatorTokenID.GetOpaqueId() || got.GetIdp() != initiatorTokenID.GetIdp() {
 		t.Fatalf("expected the token initiator, got %v", got)
 	}
-	// the remote identity must be canonicalized against the remote Idp
-	if got := repo.lastAddRemoteUser.GetId(); got.GetOpaqueId() != "marie@remote.example.org" || got.GetIdp() != "remote.example.org" {
-		t.Fatalf("expected the canonicalized remote identity, got %v", got)
+	stored := repo.lastAddRemoteUser.GetId()
+	if stored.GetOpaqueId() != opaque || stored.GetIdp() != "remote.example.org" {
+		t.Fatalf("expected the canonicalized remote identity, got %v", stored)
+	}
+	parsed, err := ocmd.GetUserIdFromOCMAddress(sender)
+	if err != nil || sender != opaque+"@remote.example.org" || !proto.Equal(parsed, stored) {
+		t.Fatalf("sender %q parsed as %v (%v), stored %v", sender, parsed, err, stored)
 	}
 
 	// the response describes the initiator, not the accepting remote user

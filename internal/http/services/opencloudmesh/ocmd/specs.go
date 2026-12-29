@@ -497,7 +497,7 @@ const MaxOCMAddressLength = 255
 
 // GetUserIdFromOCMAddress parses a complete OCM address.
 func GetUserIdFromOCMAddress(user string) (*userpb.UserId, error) {
-	id, host, err := providerdomain.ParseOCMAddress(user)
+	id, host, err := parseOCMAddress(user)
 	if err != nil {
 		return nil, err
 	}
@@ -507,13 +507,28 @@ func GetUserIdFromOCMAddress(user string) (*userpb.UserId, error) {
 	return &userpb.UserId{OpaqueId: id, Idp: host, Type: userpb.UserType_USER_TYPE_FEDERATED}, nil
 }
 
+// Older Nextcloud versions can include a scheme on the final provider.
+func parseOCMAddress(user string) (string, string, error) {
+	id, host, err := providerdomain.ParseOCMAddress(user)
+	if err == nil {
+		return id, host, nil
+	}
+	i := strings.LastIndexByte(user, '@') + 1
+	provider := TrimOCMScheme(user[i:])
+	if i == 0 || provider == user[i:] {
+		return "", "", err
+	}
+	return providerdomain.ParseOCMAddress(user[:i] + provider)
+}
+
 // TrimOCMScheme removes a leading http(s):// scheme from an OCM host string.
 // OCM Addresses are not URIs and MUST NOT carry a scheme, but some servers
 // (Nextcloud, oCIS, OpenCloud) include one; we strip it defensively.
 func TrimOCMScheme(host string) string {
-	host = strings.TrimPrefix(host, "https://")
-	host = strings.TrimPrefix(host, "http://")
-	return host
+	if h, ok := strings.CutPrefix(host, "https://"); ok {
+		return h
+	}
+	return strings.TrimPrefix(host, "http://")
 }
 
 // CanonicalizeRemoteUserID validates a structured ID and normalizes only its provider.
@@ -525,6 +540,18 @@ func CanonicalizeRemoteUserID(id *userpb.UserId) error {
 	}
 	if strings.TrimSpace(id.OpaqueId) == "" || !utf8.ValidString(id.OpaqueId) || utf8.RuneCountInString(id.OpaqueId)+1+len(host) > MaxOCMAddressLength {
 		return errors.New("invalid OCM user address")
+	}
+	// Check for a blank local part behind matching providers without rewriting the opaque ID.
+	local := id.OpaqueId
+	for strings.HasPrefix(strings.TrimSpace(local), "@") {
+		prefix, provider, err := parseOCMAddress(local)
+		if err != nil || provider != host {
+			break
+		}
+		if strings.TrimSpace(prefix) == "" {
+			return errors.New("invalid OCM user address")
+		}
+		local = prefix
 	}
 	id.Idp = host
 	return nil

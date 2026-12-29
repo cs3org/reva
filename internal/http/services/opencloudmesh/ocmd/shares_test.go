@@ -160,11 +160,15 @@ func TestCreateShareFromAcceptedSender(t *testing.T) {
 		body := shareBody(provider, "file", map[string]any{
 			"webdav": map[string]any{"uri": disco.URL + "/dav", "sharedSecret": "secret", "permissions": []string{"read"}},
 		})
+		body["shareWith"] = "marie@local.example.org@local.example.org"
 		body["sender"] = tc.sender.OpaqueId + "@" + tc.sender.Idp
 		body["owner"] = tc.owner.OpaqueId + "@" + tc.owner.Idp
 		rr := postShare(t, h, body)
 		if rr.Code != http.StatusCreated {
 			t.Fatalf("sender %v: status %d, body %s", tc.sender, rr.Code, rr.Body)
+		}
+		if got := gw.created.GetShareWith().GetOpaqueId(); got != "marie@local.example.org" {
+			t.Errorf("created recipient = %q", got)
 		}
 		if got := gw.created.GetSender(); !proto.Equal(got, tc.sender) {
 			t.Errorf("created sender = %v, want %v", got, tc.sender)
@@ -264,6 +268,11 @@ func TestMatchesAutoAccept(t *testing.T) {
 func TestOCMUser(t *testing.T) {
 	for _, tc := range []struct{ addr, opaque, idp string }{
 		{"marie@cernbox2.docker", "marie", "cernbox2.docker"},
+		{"alex@peer@peer@peer", "alex@peer@peer", "peer"},
+		{"Alex@Else@PEER:8443", "Alex@Else", "peer:8443"},
+		{"alex@https://peer@peer", "alex@https://peer", "peer"},
+		{"alex@https://Issuer@https://PEER:8443", "alex@https://Issuer", "peer:8443"},
+		{"id@http://host.docker", "id", "host.docker"},
 		{"marie@CERNBox2.docker:8443", "marie", "cernbox2.docker:8443"},
 		{"Marie@example.org@cernbox2.docker", "Marie@example.org", "cernbox2.docker"},
 		{"4c510ada@ocis1.docker@ocis1.docker", "4c510ada@ocis1.docker", "ocis1.docker"},
@@ -272,6 +281,13 @@ func TestOCMUser(t *testing.T) {
 		got, err := GetUserIdFromOCMAddress(tc.addr)
 		if err != nil || got.OpaqueId != tc.opaque || got.Idp != tc.idp {
 			t.Errorf("%q: got %v, %v, want %s at %s", tc.addr, got, err, tc.opaque, tc.idp)
+		} else if addr := FormatOCMUser(got); addr != tc.opaque+"@"+tc.idp {
+			t.Errorf("format %q = %q", tc.addr, addr)
+		}
+	}
+	for _, addr := range []string{"no-at-sign", "@peer", "a@", "a@peer/path", "a@https://", "a@https://http://peer"} {
+		if _, err := GetUserIdFromOCMAddress(addr); err == nil {
+			t.Errorf("accepted %q", addr)
 		}
 	}
 }
@@ -281,8 +297,11 @@ func TestCreateShareRefusesMalformedAddresses(t *testing.T) {
 	stampGateway(&sharesMockGW{})
 	h := initSharesHandler(t, nil)
 	for _, field := range []string{"sender", "owner", "shareWith"} {
-		for _, addr := range []string{"alice", "alice@https://peer.example.org", "alice@http://peer.example.org",
-			"alice@peer.example.org/nextcloud", "alice@peer.example.org:port", strings.Repeat("界", 247) + "@peer:443"} {
+		for _, addr := range []string{
+			"alice", "alice@https://http://peer.example.org", "alice@http://peer.example.org/path",
+			"alice@peer.example.org/nextcloud", "alice@peer.example.org:port",
+			strings.Repeat("界", 247) + "@peer:443", strings.Repeat("界", 246) + "@https://peer:443",
+		} {
 			body := shareBody("peer.example.org", "file", map[string]any{"webdav": map[string]any{
 				"sharedSecret": "secret", "permissions": []string{"read"}, "uri": "https://peer.example.org/dav/ocm/1",
 			}})

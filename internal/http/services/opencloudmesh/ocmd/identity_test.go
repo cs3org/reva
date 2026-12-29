@@ -40,7 +40,10 @@ func TestTrimOCMScheme(t *testing.T) {
 }
 
 func TestOCMAddressRoundTrip(t *testing.T) {
-	for _, opaque := range []string{"Marie", "Marie@peer:443", "Marie@Peer:443@peer:443", "Marie@https://peer:443", "e\u0301 ", strings.Repeat("界", 246)} {
+	for _, opaque := range []string{
+		"Marie", "Marie@peer:443", "Marie@Peer:443@peer:443", "Marie@https://peer:443",
+		"@peer:443", " @other", " @peer:444", "e\u0301 ", strings.Repeat("界", 246),
+	} {
 		id := &userpb.UserId{OpaqueId: opaque, Idp: "Peer:443"}
 		addr := FormatOCMUser(id)
 		if addr != opaque+"@peer:443" {
@@ -49,6 +52,35 @@ func TestOCMAddressRoundTrip(t *testing.T) {
 		got, err := GetUserIdFromOCMAddress(addr)
 		if err != nil || got.OpaqueId != opaque || got.Idp != "peer:443" {
 			t.Errorf("%q: got %v, %v", addr, got, err)
+		}
+	}
+}
+
+func TestCanonicalizeRemoteUserID(t *testing.T) {
+	id := &userpb.UserId{OpaqueId: "Alex@https://Peer:8443", Idp: "https://PEER:8443"}
+	if got := FormatOCMUser(id); got != "Alex@https://Peer:8443@peer:8443" {
+		t.Errorf("formatted user = %q", got)
+	}
+	if err := CanonicalizeRemoteUserID(id); err != nil {
+		t.Fatal(err)
+	}
+	if id.OpaqueId != "Alex@https://Peer:8443" || id.Idp != "peer:8443" {
+		t.Errorf("canonicalized user = %v", id)
+	}
+}
+
+func TestInvalidOCMUser(t *testing.T) {
+	for _, id := range []*userpb.UserId{
+		nil,
+		{OpaqueId: "alex"},
+		{Idp: "peer"},
+		{OpaqueId: "alex", Idp: "other@peer"},
+		{OpaqueId: "alex", Idp: "https://http://peer"},
+		{OpaqueId: " @https://PEER@peer", Idp: "peer"},
+		{OpaqueId: "\xff", Idp: "peer"},
+	} {
+		if CanonicalizeRemoteUserID(id) == nil || FormatOCMUser(id) != "" {
+			t.Errorf("accepted invalid user %v", id)
 		}
 	}
 }
