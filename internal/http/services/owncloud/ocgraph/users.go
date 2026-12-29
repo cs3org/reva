@@ -35,6 +35,7 @@ import (
 	libregraph "github.com/owncloud/libre-graph-api-go"
 	"github.com/pkg/errors"
 
+	"github.com/cs3org/reva/v3/internal/http/services/opencloudmesh/ocmd"
 	"github.com/cs3org/reva/v3/pkg/appctx"
 	"github.com/cs3org/reva/v3/pkg/service"
 )
@@ -292,7 +293,7 @@ func mapToLibregraphUsers(users []*userpb.User, selection []UserSelectableProper
 	lgUsers := make([]libregraph.User, 0, len(users))
 
 	for _, u := range users {
-		if u == nil {
+		if u.GetId() == nil {
 			continue
 		}
 		lgUser := libregraph.User{}
@@ -300,7 +301,10 @@ func mapToLibregraphUsers(users []*userpb.User, selection []UserSelectableProper
 
 		// For federated users, form their OCM address by appending @IdP to the OpaqueId
 		if u.Id.Type == userpb.UserType_USER_TYPE_FEDERATED {
-			id = id + "@" + u.Id.Idp
+			id = ocmd.FormatOCMUser(u.Id)
+			if id == "" {
+				continue
+			}
 		}
 		if len(selection) == 0 {
 			lgUser = libregraph.User{
@@ -311,7 +315,7 @@ func mapToLibregraphUsers(users []*userpb.User, selection []UserSelectableProper
 			}
 		} else {
 			for _, prop := range selection {
-				lgUser = appendPropToLgUser(u, lgUser, prop)
+				lgUser = appendPropToLgUser(u, lgUser, prop, &id)
 			}
 		}
 		lgUsers = append(lgUsers, lgUser)
@@ -324,10 +328,10 @@ func mapToLibregraphUsers(users []*userpb.User, selection []UserSelectableProper
 }
 
 // Add a property `prop` from `u` to `lgUser`
-func appendPropToLgUser(u *userpb.User, lgUser libregraph.User, prop UserSelectableProperty) libregraph.User {
+func appendPropToLgUser(u *userpb.User, lgUser libregraph.User, prop UserSelectableProperty, id *string) libregraph.User {
 	switch prop {
 	case propUserId:
-		lgUser.Id = &u.Id.OpaqueId
+		lgUser.Id = id
 	case propUserDisplayName:
 		lgUser.DisplayName = u.DisplayName
 	case propUserMail:

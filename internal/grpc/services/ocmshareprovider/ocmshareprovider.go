@@ -176,14 +176,6 @@ func (s *service) UnprotectedEndpoints() []string {
 	return []string{"/cs3.sharing.ocm.v1beta1.OcmAPI/GetOCMShareByToken"}
 }
 
-func formatOCMUser(u *userpb.UserId) string {
-	// Delegate to the shared OCM Address formatter so recipient, owner and
-	// sender ids are always spec-conformant "<opaque-id>@<host>" strings and
-	// never the malformed "id@host@host" form produced when a non-conformant
-	// peer's qualified userID was stored verbatim.
-	return ocmd.FormatOCMUser(u)
-}
-
 func getResourceType(info *providerpb.ResourceInfo) string {
 	switch info.Type {
 	case providerpb.ResourceType_RESOURCE_TYPE_FILE:
@@ -243,6 +235,11 @@ func (s *service) getProtocols(share *ocm.Share, apps []webapp) ocmd.Protocols {
 }
 
 func (s *service) CreateOCMShare(ctx context.Context, req *ocm.CreateOCMShareRequest) (*ocm.CreateOCMShareResponse, error) {
+	if err := ocmd.CanonicalizeRemoteUserID(req.GetGrantee().GetUserId()); err != nil {
+		return &ocm.CreateOCMShareResponse{
+			Status: status.NewInvalidArg(ctx, "invalid OCM recipient"),
+		}, nil
+	}
 	log := appctx.GetLogger(ctx)
 	gw, err := revaservice.Gateway(ctx)
 	if err != nil {
@@ -401,21 +398,27 @@ func (s *service) CreateOCMShare(ctx context.Context, req *ocm.CreateOCMShareReq
 
 	// prepare the request to be sent to the remote OCM server
 	newShareReq := &ocmd.NewShareRequest{
-		ShareWith:  formatOCMUser(req.Grantee.GetUserId()),
+		ShareWith:  ocmd.FormatOCMUser(req.Grantee.GetUserId()),
 		Name:       ocmshare.Name,
 		ProviderID: ocmshare.Id.OpaqueId,
-		Owner: formatOCMUser(&userpb.UserId{
-			OpaqueId: owner.OpaqueId,
+		Owner: ocmd.FormatOCMUser(&userpb.UserId{
+			OpaqueId: owner.GetOpaqueId(),
 			Idp:      s.conf.ProviderDomain, // FIXME: this is not generally true in case of resharing
 		}),
-		Sender: formatOCMUser(&userpb.UserId{
-			OpaqueId: user.Id.OpaqueId,
+		Sender: ocmd.FormatOCMUser(&userpb.UserId{
+			OpaqueId: user.GetId().GetOpaqueId(),
 			Idp:      s.conf.ProviderDomain,
 		}),
 		SenderDisplayName: user.DisplayName,
 		ShareType:         "user",
 		ResourceType:      resType,
 		Protocols:         protocols,
+	}
+
+	if newShareReq.ShareWith == "" || newShareReq.Owner == "" || newShareReq.Sender == "" {
+		return &ocm.CreateOCMShareResponse{
+			Status: status.NewInvalidArg(ctx, "invalid OCM user address"),
+		}, nil
 	}
 
 	if req.Expiration != nil {

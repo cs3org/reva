@@ -49,6 +49,7 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/studio-b12/gowebdav"
 	"google.golang.org/grpc"
+	"google.golang.org/protobuf/proto"
 )
 
 // ocmDiscoveryServer starts a local httptest.Server that responds to
@@ -86,6 +87,7 @@ type sharesMockGW struct {
 	gateway.GatewayAPIClient
 	createResp     *ocmincoming.CreateOCMIncomingShareResponse
 	rejectAccepted bool
+	acceptedUser   *userpb.UserId
 	createCalls    int
 	created        *ocmincoming.CreateOCMIncomingShareRequest
 }
@@ -96,11 +98,11 @@ func (m *sharesMockGW) IsProviderAllowed(context.Context, *ocmprovider.IsProvide
 	}, nil
 }
 
-func (m *sharesMockGW) GetUser(context.Context, *userpb.GetUserRequest, ...grpc.CallOption) (*userpb.GetUserResponse, error) {
+func (m *sharesMockGW) GetUser(_ context.Context, req *userpb.GetUserRequest, _ ...grpc.CallOption) (*userpb.GetUserResponse, error) {
 	return &userpb.GetUserResponse{
 		Status: &rpc.Status{Code: rpc.Code_CODE_OK},
 		User: &userpb.User{
-			Id: &userpb.UserId{OpaqueId: "local-recipient", Idp: "local.example.org"},
+			Id: &userpb.UserId{OpaqueId: req.UserId.OpaqueId, Idp: "local.example.org"},
 		},
 	}, nil
 }
@@ -111,9 +113,9 @@ func (m *sharesMockGW) CreateOCMIncomingShare(_ context.Context, req *ocmincomin
 	return m.createResp, nil
 }
 
-func (m *sharesMockGW) GetAcceptedUser(context.Context, *invitepb.GetAcceptedUserRequest, ...grpc.CallOption) (*invitepb.GetAcceptedUserResponse, error) {
+func (m *sharesMockGW) GetAcceptedUser(_ context.Context, req *invitepb.GetAcceptedUserRequest, _ ...grpc.CallOption) (*invitepb.GetAcceptedUserResponse, error) {
 	code := rpc.Code_CODE_OK
-	if m.rejectAccepted {
+	if m.rejectAccepted || (m.acceptedUser != nil && !proto.Equal(req.RemoteUserId, m.acceptedUser)) {
 		code = rpc.Code_CODE_NOT_FOUND
 	}
 	return &invitepb.GetAcceptedUserResponse{
@@ -135,6 +137,46 @@ func initSharesHandler(t *testing.T, c *config) *sharesHandler {
 }
 
 // --- tests ---
+
+func TestCreateShareFromAcceptedSender(t *testing.T) {
+	disco := ocmDiscoveryServer(t, "webdav", "file")
+	defer disco.Close()
+	provider := disco.Listener.Addr().String()
+	h := initSharesHandler(t, &config{AllowLoopbackFederation: true})
+	ordinary := &userpb.UserId{OpaqueId: "einstein", Idp: provider, Type: userpb.UserType_USER_TYPE_FEDERATED}
+	issuer := &userpb.UserId{OpaqueId: "einstein@https://" + provider, Idp: provider, Type: userpb.UserType_USER_TYPE_FEDERATED}
+	other := &userpb.UserId{OpaqueId: "curie@https://" + provider, Idp: provider, Type: userpb.UserType_USER_TYPE_FEDERATED}
+	for _, tc := range []struct{ sender, owner *userpb.UserId }{
+		{ordinary, ordinary},
+		{issuer, issuer},
+		{issuer, other},
+	} {
+		gw := &sharesMockGW{
+			acceptedUser: tc.sender,
+			createResp:   &ocmincoming.CreateOCMIncomingShareResponse{Status: &rpc.Status{Code: rpc.Code_CODE_OK}},
+		}
+		stampGateway(gw)
+		body := shareBody(provider, "file", map[string]any{
+			"webdav": map[string]any{"uri": disco.URL + "/dav", "sharedSecret": "secret", "permissions": []string{"read"}},
+		})
+		body["shareWith"] = "marie@local.example.org@local.example.org"
+		body["sender"] = tc.sender.OpaqueId + "@" + tc.sender.Idp
+		body["owner"] = tc.owner.OpaqueId + "@" + tc.owner.Idp
+		rr := postShare(t, h, body)
+		if rr.Code != http.StatusCreated {
+			t.Fatalf("sender %v: status %d, body %s", tc.sender, rr.Code, rr.Body)
+		}
+		if got := gw.created.GetShareWith().GetOpaqueId(); got != "marie@local.example.org" {
+			t.Errorf("created recipient = %q", got)
+		}
+		if got := gw.created.GetSender(); !proto.Equal(got, tc.sender) {
+			t.Errorf("created sender = %v, want %v", got, tc.sender)
+		}
+		if got := gw.created.GetOwner(); !proto.Equal(got, tc.owner) {
+			t.Errorf("created owner = %v, want %v", got, tc.owner)
+		}
+	}
+}
 
 func TestCreateShareReturnsServerErrorForNonOKCreateStatus(t *testing.T) {
 	// Start a local OCM discovery server so the discovery succeeds.
@@ -210,72 +252,6 @@ func TestMatchesAutoAccept(t *testing.T) {
 	empty := &sharesHandler{}
 	if empty.matchesAutoAccept("trusted.example.org") {
 		t.Errorf("matchesAutoAccept with no providers should return false")
-	}
-}
-
-func TestParseOCMUser(t *testing.T) {
-	tests := []struct {
-		name       string
-		addr       string
-		wantOpaque string
-		wantIdp    string
-		wantErr    bool
-	}{
-		{
-			name:       "spec-conformant bare id",
-			addr:       "marie@cernbox2.docker",
-			wantOpaque: "marie",
-			wantIdp:    "cernbox2.docker",
-		},
-		{
-			name:       "oCIS doubled recipient host collapses (shareWith)",
-			addr:       "cbcbcbcb-2222@cernbox2.docker@cernbox2.docker",
-			wantOpaque: "cbcbcbcb-2222",
-			wantIdp:    "cernbox2.docker",
-		},
-		{
-			name:       "oCIS doubled remote host collapses (sender/owner)",
-			addr:       "4c510ada-1234@ocis1.docker@ocis1.docker",
-			wantOpaque: "4c510ada-1234",
-			wantIdp:    "ocis1.docker",
-		},
-		{
-			name:       "OpenCloud doubled remote host with scheme collapses (sender/owner)",
-			addr:       "b1f74ec4-5678@https://opencloud1.docker@opencloud1.docker",
-			wantOpaque: "b1f74ec4-5678",
-			wantIdp:    "opencloud1.docker",
-		},
-		{
-			name:       "single scheme-qualified host is stripped to bare id",
-			addr:       "b1f74ec4-5678@https://opencloud1.docker",
-			wantOpaque: "b1f74ec4-5678",
-			wantIdp:    "opencloud1.docker",
-		},
-		{
-			name:    "address without provider is rejected",
-			addr:    "no-at-sign",
-			wantErr: true,
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got, err := parseOCMUser(tt.addr)
-			if tt.wantErr {
-				if err == nil {
-					t.Fatalf("parseOCMUser(%q) expected error, got nil", tt.addr)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("parseOCMUser(%q) unexpected error: %v", tt.addr, err)
-			}
-			if got.OpaqueId != tt.wantOpaque {
-				t.Errorf("parseOCMUser(%q) OpaqueId = %q, want %q", tt.addr, got.OpaqueId, tt.wantOpaque)
-			}
-			if got.Idp != tt.wantIdp {
-				t.Errorf("parseOCMUser(%q) Idp = %q, want %q", tt.addr, got.Idp, tt.wantIdp)
-			}
-		})
 	}
 }
 

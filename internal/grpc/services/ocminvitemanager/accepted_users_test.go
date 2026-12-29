@@ -38,6 +38,7 @@ import (
 	"github.com/cs3org/reva/v3/pkg/errtypes"
 	"github.com/cs3org/reva/v3/pkg/ocm/invite"
 	jsoninvite "github.com/cs3org/reva/v3/pkg/ocm/invite/repository/json"
+	"github.com/cs3org/reva/v3/pkg/ocm/invite/repository/memory"
 	"github.com/cs3org/reva/v3/pkg/utils"
 	"github.com/rs/zerolog"
 )
@@ -356,6 +357,33 @@ func TestGetAcceptedUserOpaqueFilterWithoutContext(t *testing.T) {
 	}
 	if got := repo.lastGetRemoteUserInitiator; got.GetOpaqueId() != testInitiatorID.GetOpaqueId() || got.GetIdp() != testInitiatorID.GetIdp() {
 		t.Fatalf("expected the decoded opaque identity, got %v", got)
+	}
+}
+
+func TestAcceptedUserProvider(t *testing.T) {
+	ctx := ctxWithUser(testCtxUser)
+	repo, err := memory.New(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := newTestService(repo)
+	saved := &userpb.UserId{OpaqueId: "A@Else", Idp: "peer.example:8443"}
+	for _, idp := range []string{"PEER.example:8443", ""} {
+		if err := repo.AddRemoteUser(ctx, testInitiatorID, &userpb.User{Id: saved}); err != nil {
+			t.Fatal(err)
+		}
+		id := &userpb.UserId{OpaqueId: saved.OpaqueId, Idp: idp}
+		got, err := svc.GetAcceptedUser(ctx, &invitepb.GetAcceptedUserRequest{RemoteUserId: id})
+		if mustStatus(t, err, got.GetStatus()).Code != rpcv1beta1.Code_CODE_OK || !utils.UserEqual(got.GetRemoteUser().GetId(), saved) {
+			t.Errorf("get %q: got %v, want %v", idp, got, saved)
+		}
+		del, err := svc.DeleteAcceptedUser(ctx, &invitepb.DeleteAcceptedUserRequest{RemoteUserId: id})
+		if mustStatus(t, err, del.GetStatus()).Code != rpcv1beta1.Code_CODE_OK || id.Idp != idp {
+			t.Fatalf("delete %q: got %v, request ID %v", idp, del, id)
+		}
+		if _, err := repo.GetRemoteUser(ctx, testInitiatorID, saved); err != errtypes.NotFound(saved.OpaqueId) {
+			t.Fatalf("lookup after delete %q: got %v, want not found", idp, err)
+		}
 	}
 }
 

@@ -31,8 +31,10 @@ import (
 	gateway "github.com/cs3org/go-cs3apis/cs3/gateway/v1beta1"
 	userpb "github.com/cs3org/go-cs3apis/cs3/identity/user/v1beta1"
 	rpc "github.com/cs3org/go-cs3apis/cs3/rpc/v1beta1"
+	"github.com/cs3org/reva/v3/internal/http/services/opencloudmesh/ocmd"
 	libregraph "github.com/owncloud/libre-graph-api-go"
 	"google.golang.org/grpc"
+	"google.golang.org/protobuf/proto"
 )
 
 // usersGateway is a fake gateway that models the real FindUsers backend: it
@@ -68,6 +70,30 @@ func mkUser(name string, t userpb.UserType) *userpb.User {
 		Id:          &userpb.UserId{OpaqueId: name, Type: t},
 		Username:    name,
 		DisplayName: name,
+	}
+}
+
+func TestFederatedUserIDSelection(t *testing.T) {
+	local := mkUser("alex", userpb.UserType_USER_TYPE_PRIMARY)
+	short := mkUser("alex", userpb.UserType_USER_TYPE_FEDERATED)
+	invited := mkUser("alex@peer.example", userpb.UserType_USER_TYPE_FEDERATED)
+	short.Id.Idp, invited.Id.Idp = "peer.example", "peer.example"
+	stampGateway(&usersGateway{users: []*userpb.User{local, short, invited}})
+	s := &svc{c: &config{GatewaySvc: "ocgraph-users-" + t.Name()}}
+	for _, selection := range []string{"", "&$select=id"} {
+		req := httptest.NewRequest(http.MethodGet, listUsersURL("userType eq 'all'")+selection, nil)
+		rec := httptest.NewRecorder()
+		s.listUsers(rec, req)
+		ids := decodeUserIDs(t, rec.Body.Bytes())
+		if !slices.Equal(ids, []string{"alex", "alex@peer.example", "alex@peer.example@peer.example"}) {
+			t.Fatalf("selection %q: got %q", selection, ids)
+		}
+		for i, user := range []*userpb.User{short, invited} {
+			id, err := ocmd.GetUserIdFromOCMAddress(ids[i+1])
+			if err != nil || !proto.Equal(id, user.Id) {
+				t.Errorf("selection %q: parsed %q as %v, want %v", selection, ids[i+1], id, user.Id)
+			}
+		}
 	}
 }
 
