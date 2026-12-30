@@ -29,7 +29,9 @@ import (
 	ocm "github.com/cs3org/go-cs3apis/cs3/sharing/ocm/v1beta1"
 	providerpb "github.com/cs3org/go-cs3apis/cs3/storage/provider/v1beta1"
 	typesv1beta1 "github.com/cs3org/go-cs3apis/cs3/types/v1beta1"
+	"github.com/cs3org/reva/v3/pkg/auth/scope"
 	"github.com/cs3org/reva/v3/pkg/errtypes"
+	"github.com/cs3org/reva/v3/pkg/ocm/providerdomain"
 	"github.com/cs3org/reva/v3/pkg/ocm/share"
 	"github.com/cs3org/reva/v3/pkg/ocm/share/repository/registry"
 	"github.com/cs3org/reva/v3/pkg/plugin"
@@ -38,6 +40,7 @@ import (
 	"github.com/cs3org/reva/v3/pkg/utils"
 	"github.com/cs3org/reva/v3/pkg/utils/cfg"
 	"google.golang.org/grpc"
+	"google.golang.org/protobuf/proto"
 )
 
 func init() {
@@ -147,10 +150,58 @@ func (s *service) CreateOCMIncomingShare(ctx context.Context, req *ocmincoming.C
 	}, nil
 }
 
-func (s *service) UpdateOCMIncomingShare(ctx context.Context, req *ocmincoming.UpdateOCMIncomingShareRequest) (*ocmincoming.UpdateOCMIncomingShareResponse, error) {
-	return nil, errtypes.NotSupported("not implemented")
+func parseGrant(sender, id string, resource ocm.SharedResourceType, recipient ocm.RecipientType) (*share.Grant, error) {
+	origin, err := providerdomain.CanonicalOCMHost(sender)
+	if err != nil || id == "" {
+		return nil, errtypes.BadRequest("invalid sender domain or provider ID")
+	}
+	if _, ok := ocm.SharedResourceType_name[int32(resource)]; !ok || resource == ocm.SharedResourceType_SHARE_RESOURCE_TYPE_INVALID {
+		return nil, errtypes.BadRequest("invalid resource type")
+	}
+	if _, ok := ocm.RecipientType_name[int32(recipient)]; !ok {
+		return nil, errtypes.BadRequest("invalid recipient type")
+	}
+	return &share.Grant{Origin: origin, RemoteShareID: id, ResourceType: resource, RecipientType: recipient}, nil
 }
 
+// UpdateOCMIncomingShare changes the WebDAV rights of the shares that a provider sent.
+func (s *service) UpdateOCMIncomingShare(ctx context.Context, req *ocmincoming.UpdateOCMIncomingShareRequest) (*ocmincoming.UpdateOCMIncomingShareResponse, error) {
+	if !scope.HasMachineScope(ctx) {
+		return &ocmincoming.UpdateOCMIncomingShareResponse{Status: status.NewPermissionDenied(ctx, nil, "only for reva services")}, nil
+	}
+	if req.NotificationType != ocmincoming.NotificationType_NOTIFICATION_TYPE_SHARE_CHANGE_PERMISSION {
+		return &ocmincoming.UpdateOCMIncomingShareResponse{Status: status.NewUnimplemented(ctx, nil, "share update not supported")}, nil
+	}
+	grant, err := parseGrant(req.SenderDomain, req.ProviderId, req.SharedResourceType, req.RecipientType)
+	if err != nil {
+		return &ocmincoming.UpdateOCMIncomingShareResponse{Status: status.NewInvalidArg(ctx, err.Error())}, nil
+	}
+	if req.Permissions == nil {
+		return &ocmincoming.UpdateOCMIncomingShareResponse{Status: status.NewOK(ctx)}, nil
+	}
+	permissions := proto.CloneOf(req.Permissions)
+	permissions.AddGrant = false
+	err = s.repo.ChangeReceivedWebDAVPermissions(ctx, grant, &ocm.SharePermissions{Permissions: permissions, Reshare: req.Permissions.AddGrant})
+	return &ocmincoming.UpdateOCMIncomingShareResponse{
+		Status: status.NewStatusFromErrType(ctx, "error updating incoming share", err),
+	}, nil
+}
+
+// DeleteOCMIncomingShare removes the shares that a provider took back.
 func (s *service) DeleteOCMIncomingShare(ctx context.Context, req *ocmincoming.DeleteOCMIncomingShareRequest) (*ocmincoming.DeleteOCMIncomingShareResponse, error) {
-	return nil, errtypes.NotSupported("not implemented")
+	if !scope.HasMachineScope(ctx) {
+		return &ocmincoming.DeleteOCMIncomingShareResponse{Status: status.NewPermissionDenied(ctx, nil, "only for reva services")}, nil
+	}
+	// The other fields are for collections.
+	if req.NotificationType != ocmincoming.NotificationType_NOTIFICATION_TYPE_INVALID || req.CollectionId != "" || req.CollectionShareWith != nil {
+		return &ocmincoming.DeleteOCMIncomingShareResponse{Status: status.NewUnimplemented(ctx, nil, "share deletion not supported")}, nil
+	}
+	grant, err := parseGrant(req.SenderDomain, req.ProviderId, req.SharedResourceType, req.RecipientType)
+	if err != nil {
+		return &ocmincoming.DeleteOCMIncomingShareResponse{Status: status.NewInvalidArg(ctx, err.Error())}, nil
+	}
+	err = s.repo.WithdrawReceivedGrant(ctx, grant)
+	return &ocmincoming.DeleteOCMIncomingShareResponse{
+		Status: status.NewStatusFromErrType(ctx, "error deleting incoming share", err),
+	}, nil
 }

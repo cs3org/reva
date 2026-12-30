@@ -1726,20 +1726,30 @@ func TestWebDAVClientCachesGuardedLegacyClient(t *testing.T) {
 	defer srv.Close()
 
 	share := testReceivedShare(srv.Listener.Addr().String(), "share-abc", false)
+	current := testReceivedShare(srv.Listener.Addr().String(), "share-abc", false)
+	current.Protocols[0].GetWebdavOptions().Permissions.Permissions.InitiateFileUpload = false
 	d := newTestReceivedDriver(t)
-	stampGateway(&mockReceivedGateway{shares: []*ocmpb.ReceivedShare{share}})
+	previous, _ := globalTestResolver.Gateway(t.Context())
+	t.Cleanup(func() { stampGateway(previous) })
+	stampGateway(&mockReceivedGateway{shares: []*ocmpb.ReceivedShare{share, current}})
 
-	c1, _, _, err := d.webdavClient(context.Background(), &provider.Reference{Path: "/share-abc"})
+	c1, first, _, err := d.webdavClient(context.Background(), &provider.Reference{Path: "/share-abc"})
 	if err != nil {
 		t.Fatalf("first webdavClient returned error: %v", err)
+	}
+	if !first.Protocols[0].GetWebdavOptions().Permissions.Permissions.InitiateFileUpload {
+		t.Fatal("expected the original share to allow uploads")
 	}
 	afterFirst := hits
 	if afterFirst == 0 {
 		t.Fatal("expected an initial Stat probe")
 	}
-	c2, _, _, err := d.webdavClient(context.Background(), &provider.Reference{Path: "/share-abc"})
+	c2, second, _, err := d.webdavClient(context.Background(), &provider.Reference{Path: "/share-abc"})
 	if err != nil {
 		t.Fatalf("second webdavClient returned error: %v", err)
+	}
+	if second.Protocols[0].GetWebdavOptions().Permissions.Permissions.InitiateFileUpload {
+		t.Fatal("cache hit returned a share that still allows uploads")
 	}
 	if hits != afterFirst {
 		t.Fatalf("cached client probed again: hits %d then %d", afterFirst, hits)
