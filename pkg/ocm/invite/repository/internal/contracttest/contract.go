@@ -259,6 +259,41 @@ func Run(t *testing.T, newRepository func(*testing.T) invite.Repository) {
 		}
 	})
 
+	t.Run("DeleteRemoteUserReportsTheChange", func(t *testing.T) {
+		repo := newRepository(t)
+		initiator := newInitiator()
+		for _, host := range []string{"One.example.com", "one.example.com:8443", "one.example.com"} {
+			if err := repo.AddRemoteUser(ctx, initiator, newRemoteUser("alice", host)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		withoutProvider := &userpb.UserId{OpaqueId: "alice"}
+		changed, err := repo.DeleteRemoteUser(ctx, initiator, withoutProvider)
+		assertBadRequest(t, err)
+		if left, err := repo.FindRemoteUsers(ctx, initiator, ""); changed || err != nil || len(left) != 3 {
+			t.Fatalf("ambiguous deletion: changed %v, left %v, %v", changed, left, err)
+		}
+		for i, tc := range []struct {
+			id   string
+			want bool
+		}{{"bob", false}, {"alice", true}, {"alice", false}} {
+			if changed, err := repo.DeleteRemoteUser(ctx, initiator, &userpb.UserId{OpaqueId: tc.id, Idp: "one.example.com"}); err != nil || changed != tc.want {
+				t.Fatalf("removal %d: %v, %v", i, changed, err)
+			}
+		}
+		if left, err := repo.FindRemoteUsers(ctx, initiator, ""); err != nil || len(left) != 1 {
+			t.Fatalf("left %v, %v", left, err)
+		}
+		for _, want := range []bool{true, false} {
+			if changed, err := repo.DeleteRemoteUser(ctx, initiator, withoutProvider); err != nil || changed != want {
+				t.Fatalf("deletion without provider: changed %v, want %v, %v", changed, want, err)
+			}
+		}
+		if err := repo.AddRemoteUser(ctx, initiator, newRemoteUser("alice", "one.example.com")); err != nil {
+			t.Fatalf("accept again: %v", err)
+		}
+	})
+
 	t.Run("DeleteRemoteUserRejectsInvalidInput", func(t *testing.T) {
 		repo := newRepository(t)
 		initiator := newInitiator()
@@ -289,7 +324,8 @@ func Run(t *testing.T, newRepository func(*testing.T) invite.Repository) {
 			{"blank remote id", initiator, &userpb.UserId{}},
 			{"whitespace remote id", initiator, &userpb.UserId{OpaqueId: " "}},
 		} {
-			assertBadRequest(t, repo.DeleteRemoteUser(ctx, tc.initiator, tc.remote))
+			_, err := repo.DeleteRemoteUser(ctx, tc.initiator, tc.remote)
+			assertBadRequest(t, err)
 
 			after, err := repo.FindRemoteUsers(ctx, initiator, "")
 			if err != nil {
@@ -311,7 +347,7 @@ func Run(t *testing.T, newRepository func(*testing.T) invite.Repository) {
 		}
 
 		// a valid delete with no matching user remains a successful no-op
-		if err := repo.DeleteRemoteUser(ctx, initiator, &userpb.UserId{OpaqueId: "ghost", Idp: "ghost.example.com"}); err != nil {
+		if _, err := repo.DeleteRemoteUser(ctx, initiator, &userpb.UserId{OpaqueId: "ghost", Idp: "ghost.example.com"}); err != nil {
 			t.Fatalf("expected no-op delete, got %v", err)
 		}
 	})
@@ -362,7 +398,7 @@ func Run(t *testing.T, newRepository func(*testing.T) invite.Repository) {
 		}
 
 		// delete, miss, re-add
-		if err := repo.DeleteRemoteUser(ctx, newInitiator(), alice.Id); err != nil {
+		if _, err := repo.DeleteRemoteUser(ctx, newInitiator(), alice.Id); err != nil {
 			t.Fatal(err)
 		}
 		_, err = repo.GetRemoteUser(ctx, newInitiator(), alice.Id)
@@ -399,7 +435,7 @@ func Run(t *testing.T, newRepository func(*testing.T) invite.Repository) {
 			}
 		}
 
-		if err := repo.DeleteRemoteUser(ctx, newInitiator(), alice.Id); err != nil {
+		if _, err := repo.DeleteRemoteUser(ctx, newInitiator(), alice.Id); err != nil {
 			t.Fatalf("delete under an equal-value initiator failed: %v", err)
 		}
 		if _, err := repo.GetRemoteUser(ctx, newInitiator(), alice.Id); err == nil {
@@ -427,7 +463,7 @@ func Run(t *testing.T, newRepository func(*testing.T) invite.Repository) {
 		}
 
 		// deleting under another initiator is a no-op and keeps the record
-		if err := repo.DeleteRemoteUser(ctx, other, alice.Id); err != nil {
+		if _, err := repo.DeleteRemoteUser(ctx, other, alice.Id); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := repo.GetRemoteUser(ctx, newInitiator(), alice.Id); err != nil {

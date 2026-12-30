@@ -47,8 +47,8 @@ func (r *testResolver) Gateway(ctx context.Context) (gateway.GatewayAPIClient, e
 	return r.gw, nil
 }
 
-// NewSigningKey is for the external tests.
-var NewSigningKey = newSigningKey
+// NewSigningKeyFile is for the external tests.
+var NewSigningKeyFile = newSigningKeyFile
 
 // UseTestClients sends the lookups of this process to c, for the external tests.
 func UseTestClients(c service.Clients) {

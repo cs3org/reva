@@ -192,7 +192,7 @@ func TestMalformedUserRowsSkipped(t *testing.T) {
 	}
 
 	// deleting the valid row keeps the malformed rows on disk
-	if err := repo.DeleteRemoteUser(ctx, initiator, aliceID); err != nil {
+	if _, err := repo.DeleteRemoteUser(ctx, initiator, aliceID); err != nil {
 		t.Fatal(err)
 	}
 	after := mustReadFile(t, file)
@@ -230,7 +230,7 @@ func TestInvalidInputLeavesFileUnchanged(t *testing.T) {
 	if _, err := repo.GetRemoteUser(ctx, initiator, nil); err == nil {
 		t.Fatal("expected an error for a nil remote id")
 	}
-	if err := repo.DeleteRemoteUser(ctx, initiator, nil); err == nil {
+	if _, err := repo.DeleteRemoteUser(ctx, initiator, nil); err == nil {
 		t.Fatal("expected an error for a nil remote id")
 	}
 	if err := repo.AddToken(ctx, nil); err == nil {
@@ -314,7 +314,7 @@ func TestWildcardIdpMatching(t *testing.T) {
 	}
 
 	// the wildcard idp also applies to deletes
-	if err := repo.DeleteRemoteUser(ctx, initiator, &userpb.UserId{OpaqueId: "alice", Idp: ""}); err != nil {
+	if _, err := repo.DeleteRemoteUser(ctx, initiator, &userpb.UserId{OpaqueId: "alice", Idp: ""}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := repo.GetRemoteUser(ctx, initiator, &userpb.UserId{OpaqueId: "alice", Idp: "one.example.com"}); err == nil {
@@ -602,7 +602,7 @@ func TestJSONSkippedRowDiagnostics(t *testing.T) {
 		{
 			name: "delete", reopen: true,
 			run: func(t *testing.T, repo invite.Repository, file string, owner *userpb.UserId, goodUser *userpb.User, ctx context.Context, _ string) {
-				if err := repo.DeleteRemoteUser(ctx, owner, goodUser.Id); err != nil {
+				if _, err := repo.DeleteRemoteUser(ctx, owner, goodUser.Id); err != nil {
 					t.Fatal(err)
 				}
 				assertReopenMatchesLiveModel(t, repo, file)
@@ -611,7 +611,7 @@ func TestJSONSkippedRowDiagnostics(t *testing.T) {
 		{
 			name: "noop",
 			run: func(t *testing.T, repo invite.Repository, file string, owner *userpb.UserId, _ *userpb.User, ctx context.Context, beforeBytes string) {
-				if err := repo.DeleteRemoteUser(ctx, owner, &userpb.UserId{OpaqueId: "ghost", Idp: "ghost.example.com"}); err != nil {
+				if _, err := repo.DeleteRemoteUser(ctx, owner, &userpb.UserId{OpaqueId: "ghost", Idp: "ghost.example.com"}); err != nil {
 					t.Fatal(err)
 				}
 				if after := mustReadFile(t, file); after != beforeBytes {
@@ -657,7 +657,8 @@ func TestJSONSkippedRowDiagnostics(t *testing.T) {
 			return err
 		}},
 		{"DeleteRemoteUser nil remote id", func(t *testing.T, repo invite.Repository, owner *userpb.UserId, ctx context.Context) error {
-			return repo.DeleteRemoteUser(ctx, owner, nil)
+			_, err := repo.DeleteRemoteUser(ctx, owner, nil)
+			return err
 		}},
 		{"ListTokens nil owner", func(t *testing.T, repo invite.Repository, _ *userpb.UserId, ctx context.Context) error {
 			result, err := repo.ListTokens(ctx, nil)
@@ -908,7 +909,8 @@ func TestJSONMutationSaveFailureLeavesStateUnchanged(t *testing.T) {
 		aliceID := &userpb.UserId{OpaqueId: "alice", Idp: "one.example.com"}
 
 		assertSaveFailureRollback(t, repo, file, beforeBytes, beforeSnap, func() error {
-			return repo.DeleteRemoteUser(ctx, initiator, aliceID)
+			_, err := repo.DeleteRemoteUser(ctx, initiator, aliceID)
+			return err
 		})
 
 		if _, err := repo.GetRemoteUser(ctx, initiator, aliceID); err != nil {
@@ -950,7 +952,7 @@ func TestJSONSuccessfulMutationsSurviveReopen(t *testing.T) {
 	}
 	assertReopenMatchesLiveModel(t, repo, file)
 
-	if err := repo.DeleteRemoteUser(ctx, initiator, &userpb.UserId{OpaqueId: "bob", Idp: "one.example.com"}); err != nil {
+	if _, err := repo.DeleteRemoteUser(ctx, initiator, &userpb.UserId{OpaqueId: "bob", Idp: "one.example.com"}); err != nil {
 		t.Fatalf("delete remote user: %v", err)
 	}
 	assertReopenMatchesLiveModel(t, repo, file)
@@ -964,7 +966,7 @@ func TestJSONNoOpDeleteLeavesBytesUnchanged(t *testing.T) {
 	repo, ctx, file, initiator := seedJSONMutationRepository(t)
 	before := mustReadFile(t, file)
 
-	if err := repo.DeleteRemoteUser(ctx, initiator, &userpb.UserId{OpaqueId: "ghost", Idp: "ghost.example.com"}); err != nil {
+	if _, err := repo.DeleteRemoteUser(ctx, initiator, &userpb.UserId{OpaqueId: "ghost", Idp: "ghost.example.com"}); err != nil {
 		t.Fatalf("no-op delete must succeed: %v", err)
 	}
 	if after := mustReadFile(t, file); after != before {
@@ -995,7 +997,7 @@ func TestJSONDeleteRollbackSpareSliceCapacity(t *testing.T) {
 	beforeSnap := snapshotLiveModel(t, mgr)
 	beforeBytes := mustReadFile(t, file)
 	savedPath, restore := blockJSONSaveAtConfiguredPath(t, file)
-	if err := repo.DeleteRemoteUser(ctx, initiator, &userpb.UserId{OpaqueId: "bob", Idp: "one.example.com"}); err == nil {
+	if _, err := repo.DeleteRemoteUser(ctx, initiator, &userpb.UserId{OpaqueId: "bob", Idp: "one.example.com"}); err == nil {
 		t.Fatal("expected persistence failure, got nil")
 	} else if !strings.Contains(err.Error(), "json: error saving model") {
 		t.Fatalf("expected wrapped save error, got %v", err)

@@ -38,7 +38,6 @@ import (
 	"github.com/cs3org/reva/v3/pkg/ocm/invite/repository/registry"
 	"github.com/cs3org/reva/v3/pkg/utils"
 	"github.com/cs3org/reva/v3/pkg/utils/cfg"
-	"github.com/cs3org/reva/v3/pkg/utils/list"
 	"github.com/pkg/errors"
 )
 
@@ -359,37 +358,27 @@ func userContains(u *userpb.User, query string) bool {
 		strings.Contains(strings.ToLower(u.Mail), query) || strings.Contains(strings.ToLower(u.Id.OpaqueId), query)
 }
 
-func (m *manager) DeleteRemoteUser(ctx context.Context, initiator *userpb.UserId, remoteUser *userpb.UserId) error {
+func (m *manager) DeleteRemoteUser(ctx context.Context, initiator *userpb.UserId, remoteUser *userpb.UserId) (bool, error) {
 	if err := invite.ValidateUserID(initiator, "initiator id"); err != nil {
-		return err
+		return false, err
 	}
 	if err := invite.ValidateUserID(remoteUser, "remote user id"); err != nil {
-		return err
+		return false, err
 	}
 
 	m.Lock()
 	defer m.Unlock()
 
-	acceptedUsers, ok := m.model.AcceptedUsers[initiator.GetOpaqueId()]
-	if !ok {
-		return nil
+	key := initiator.GetOpaqueId()
+	acceptedUsers := m.model.AcceptedUsers[key]
+	i, err := invite.ContactRemovalIndex(ctx, acceptedUsers, remoteUser)
+	if err != nil || i < 0 {
+		return false, err
 	}
-
-	log := appctx.GetLogger(ctx)
-	var warnedMalformedUser bool
-	for i, user := range acceptedUsers {
-		if invite.ValidateRemoteUser(user) != nil {
-			if !warnedMalformedUser {
-				log.Warn().Msg("skipping malformed stored remote user")
-				warnedMalformedUser = true
-			}
-			continue
-		}
-		if (user.Id.GetOpaqueId() == remoteUser.OpaqueId) && (remoteUser.Idp == "" || user.Id.GetIdp() == remoteUser.Idp) {
-			candidate := m.model.clone()
-			candidate.AcceptedUsers[initiator.GetOpaqueId()] = list.Remove(slices.Clone(acceptedUsers), i)
-			return m.commitModel(candidate)
-		}
+	candidate := m.model.clone()
+	candidate.AcceptedUsers[key] = invite.RemoveContact(slices.Clone(acceptedUsers), i)
+	if err := m.commitModel(candidate); err != nil {
+		return false, err
 	}
-	return nil
+	return true, nil
 }

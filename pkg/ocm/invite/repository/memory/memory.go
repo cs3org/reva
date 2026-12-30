@@ -31,7 +31,6 @@ import (
 	"github.com/cs3org/reva/v3/pkg/ocm/invite"
 	"github.com/cs3org/reva/v3/pkg/ocm/invite/repository/registry"
 	"github.com/cs3org/reva/v3/pkg/utils"
-	"github.com/cs3org/reva/v3/pkg/utils/list"
 )
 
 func init() {
@@ -205,33 +204,23 @@ func userContains(u *userpb.User, query string) bool {
 		strings.Contains(strings.ToLower(u.Mail), query) || strings.Contains(strings.ToLower(u.Id.OpaqueId), query)
 }
 
-func (m *manager) DeleteRemoteUser(ctx context.Context, initiator *userpb.UserId, remoteUser *userpb.UserId) error {
+func (m *manager) DeleteRemoteUser(ctx context.Context, initiator *userpb.UserId, remoteUser *userpb.UserId) (bool, error) {
 	if err := invite.ValidateUserID(initiator, "initiator id"); err != nil {
-		return err
+		return false, err
 	}
 	if err := invite.ValidateUserID(remoteUser, "remote user id"); err != nil {
-		return err
+		return false, err
 	}
 
 	m.acceptedUsersMu.Lock()
 	defer m.acceptedUsersMu.Unlock()
 
-	log := appctx.GetLogger(ctx)
 	key := initiator.GetOpaqueId()
 	acceptedUsers := m.acceptedUsers[key]
-	var warnedMalformedUser bool
-	for i, user := range acceptedUsers {
-		if invite.ValidateRemoteUser(user) != nil {
-			if !warnedMalformedUser {
-				log.Warn().Msg("skipping malformed stored remote user")
-				warnedMalformedUser = true
-			}
-			continue
-		}
-		if (user.Id.GetOpaqueId() == remoteUser.OpaqueId) && (remoteUser.Idp == "" || user.Id.GetIdp() == remoteUser.Idp) {
-			m.acceptedUsers[key] = list.Remove(acceptedUsers, i)
-			return nil
-		}
+	i, err := invite.ContactRemovalIndex(ctx, acceptedUsers, remoteUser)
+	if err != nil || i < 0 {
+		return false, err
 	}
-	return nil
+	m.acceptedUsers[key] = invite.RemoveContact(acceptedUsers, i)
+	return true, nil
 }
