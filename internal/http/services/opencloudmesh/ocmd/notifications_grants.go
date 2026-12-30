@@ -48,8 +48,7 @@ func handleGrantNotification(ctx context.Context, n *Notification) error {
 		return errtypes.BadRequest("invalid share type")
 	}
 
-	// There is no user in a notification, so Reva calls its own service.
-	ctx, err := scope.ContextWithMachineScope(appctx.ContextSetUser(ctx, &userpb.User{Id: &userpb.UserId{OpaqueId: "ocm-notification-service"}}))
+	ctx, err := notificationContext(ctx)
 	if err != nil {
 		return err
 	}
@@ -85,6 +84,12 @@ func handleGrantNotification(ctx context.Context, n *Notification) error {
 		Permissions:        permissions,
 	})
 	return rpcError(res.GetStatus(), err)
+}
+
+// notificationContext lets Reva call its own services, because there is no user
+// in a notification.
+func notificationContext(ctx context.Context) (context.Context, error) {
+	return scope.ContextWithMachineScope(appctx.ContextSetUser(ctx, &userpb.User{Id: &userpb.UserId{OpaqueId: "ocm-notification-service"}}))
 }
 
 func rpcError(st *rpc.Status, err error) error {
