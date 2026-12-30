@@ -68,7 +68,7 @@ func handleGrantNotification(ctx context.Context, n *Notification) error {
 	}
 
 	if n.File.Permissions == nil {
-		// Only an empty list takes all rights away.
+		// Only an explicit empty list clears WebDAV rights.
 		return nil
 	}
 	permissions, err := share.ParseWebDAVPermissions(n.File.Permissions)

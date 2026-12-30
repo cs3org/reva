@@ -68,7 +68,7 @@ type Repository interface {
 	// WithdrawReceivedGrant removes matching shares, including expired ones.
 	WithdrawReceivedGrant(ctx context.Context, g *Grant) error
 
-	// ChangeReceivedWebDAVPermissions replaces the rights on matching active shares.
+	// ChangeReceivedWebDAVPermissions replaces only WebDAV rights on matching active shares.
 	// It returns errtypes.NotSupported if the rights cannot be stored exactly.
 	ChangeReceivedWebDAVPermissions(ctx context.Context, g *Grant, p *ocm.SharePermissions) error
 

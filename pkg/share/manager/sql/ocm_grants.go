@@ -78,16 +78,11 @@ func (m *mgr) WithdrawReceivedGrant(ctx context.Context, g *share.Grant) error {
 	})
 }
 
-// ChangeReceivedWebDAVPermissions replaces the rights of the shares, also those
-// of their web app: a provider announces one list for both.
+// ChangeReceivedWebDAVPermissions preserves the separate WebApp offer.
 func (m *mgr) ChangeReceivedWebDAVPermissions(ctx context.Context, g *share.Grant, p *ocm.SharePermissions) error {
 	exact := exactWebDAVMask(p.GetPermissions(), p.GetReshare())
 	if !proto.Equal(p, webdavPermissions(exact)) {
 		return errtypes.NotSupported("WebDAV permissions cannot be stored exactly")
-	}
-	webapp := webappPermissionsToModel(p.Permissions)
-	if p.Reshare {
-		webapp |= model.OcmPermissionShare
 	}
 	return m.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		rows, err := matchingShares(tx, g)
@@ -103,21 +98,20 @@ func (m *mgr) ChangeReceivedWebDAVPermissions(ctx context.Context, g *share.Gran
 			if err := tx.Where("ocm_received_share_id = ?", row.ID).Find(&protocols).Error; err != nil {
 				return err
 			}
-			// CS3 has one right for uploading a new file and overwriting one.
-			// In a shared file only the second exists.
-			create, update := exact&model.OcmPermissionCreate != 0, exact&model.OcmPermissionWrite != 0
-			if create != update && (create || row.ItemType != model.ItemTypeFile) {
-				return errtypes.NotSupported("create and update rights of a folder must be the same")
-			}
 			for _, protocol := range protocols {
-				mask := webapp
-				switch protocol.Type {
-				case model.WebDAVProtocol:
-					mask = webdavMask(exact, protocol.Permissions, webdavPermissionsToModel(p.Permissions))
-				case model.WebappProtocol:
-				default:
+				if protocol.Type == model.WebappProtocol {
+					continue
+				}
+				if protocol.Type != model.WebDAVProtocol {
 					return errtypes.NotSupported("permission change of an embedded share")
 				}
+				// CS3 has one right for uploading a new file and overwriting one.
+				// In a shared file only the second exists.
+				create, update := exact&model.OcmPermissionCreate != 0, exact&model.OcmPermissionWrite != 0
+				if create != update && (create || row.ItemType != model.ItemTypeFile) {
+					return errtypes.NotSupported("create and update rights of a folder must be the same")
+				}
+				mask := webdavMask(exact, protocol.Permissions, webdavPermissionsToModel(p.Permissions))
 				if mask == protocol.Permissions {
 					continue
 				}

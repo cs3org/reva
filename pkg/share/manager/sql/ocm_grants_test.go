@@ -214,9 +214,9 @@ func TestActiveWebDAVPermissionEffects(t *testing.T) {
 	manager := permissions.NewManagerRole().CS3ResourcePermissions()
 	all := []string{"read", "create", "update", "delete"}
 	const legacyManager = model.OcmPermissionRead | model.OcmPermissionWrite | model.OcmPermissionCreate | model.OcmPermissionDelete | model.OcmPermissionShare
-	webapp := func(rs *ocm.ReceivedShare) {
-		rs.Protocols = append(rs.Protocols, share.NewWebappProtocol("https://peer.example/app", "secret", viewer, nil, nil, "", nil))
-	}
+	view := []string{"view"}
+	edit := []string{"read", "write"}
+	appOnly := func(rs *ocm.ReceivedShare) { rs.Protocols = nil }
 	crate := func(rs *ocm.ReceivedShare) {
 		rs.Protocols = []*ocm.Protocol{share.NewEmbeddedProtocol("{}")}
 	}
@@ -227,7 +227,7 @@ func TestActiveWebDAVPermissionEffects(t *testing.T) {
 		change  func(*ocm.ReceivedShare)
 		rights  *ocm.SharePermissions
 		want    *ocm.SharePermissions // nil if nothing changes
-		app     model.OcmPermissions
+		app     []string
 		refused bool
 	}{
 		{name: "viewer again", typ: folder, stored: 1, rights: webdavRights("read")},
@@ -244,20 +244,32 @@ func TestActiveWebDAVPermissionEffects(t *testing.T) {
 		{name: "create only on a file", typ: file, stored: 1, rights: webdavRights("read", "create"), refused: true},
 		{name: "unknown right", typ: file, stored: 1, rights: &ocm.SharePermissions{Permissions: manager}, refused: true},
 		{name: "no rights", typ: file, stored: 1, refused: true},
-		{name: "with webapp", typ: folder, stored: 1, change: webapp, rights: webdavRights(append(all, "share")...), want: webdavRights(append(all, "share")...),
-			app: model.OcmPermissionRead | model.OcmPermissionWrite | model.OcmPermissionShare},
-		// A web app has no finer right than write.
-		{name: "save a file with webapp", typ: file, stored: 1, change: webapp, rights: webdavRights("read", "update"), want: webdavRights("read", "update"),
-			app: model.OcmPermissionRead | model.OcmPermissionWrite},
+		{name: "read again with app view", typ: file, stored: 1, app: view, rights: webdavRights("read")},
+		{name: "editor to viewer with app edit", typ: folder, stored: 15, app: edit, rights: webdavRights("read"), want: &ocm.SharePermissions{Permissions: viewer}},
+		{name: "clear with webapp", typ: file, stored: 15, app: edit, rights: webdavRights(), want: webdavRights()},
+		{name: "webapp only", typ: folder, change: appOnly, app: view, rights: webdavRights("read")},
+		{name: "webapp only with create", typ: folder, change: appOnly, app: view, rights: webdavRights("create")},
+		{name: "with webapp", typ: folder, stored: 1, app: append(edit, "share"), rights: webdavRights(append(all, "share")...), want: webdavRights(append(all, "share")...)},
+		{name: "save a file with webapp", typ: file, stored: 1, app: edit, rights: webdavRights("read", "update"), want: webdavRights("read", "update")},
 		{name: "embedded", typ: embedded, change: crate, rights: webdavRights("read"), refused: true},
 		{name: "expired", typ: file, stored: 1, change: expiresIn(-time.Hour), rights: webdavRights()},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := openGrants(t)
+			var offer *ocm.WebappProtocol
 			id := storeGrant(t, m, "peer.example", "42", tc.typ, func(rs *ocm.ReceivedShare) {
 				rs.Mtime = &typesv1beta1.Timestamp{Seconds: 1}
 				if tc.change != nil {
 					tc.change(rs)
+				}
+				if tc.app != nil {
+					if dav := findWebDAVProtocol(rs.Protocols); dav != nil {
+						dav.Requirements = share.DefaultWebappRequirements
+					}
+					app := share.NewWebappProtocol("https://peer.example/app", "secret", webappCS3Permissions(tc.app),
+						share.DefaultWebappRequirements, share.DefaultWebappTargets, "", nil)
+					offer = app.GetWebappOptions()
+					rs.Protocols = append(rs.Protocols, app)
 				}
 			})
 			if err := m.db.Model(&model.OcmReceivedShareProtocol{}).Where("ocm_received_share_id = ? AND type = ?", id.OpaqueId, model.WebDAVProtocol).
@@ -269,6 +281,12 @@ func TestActiveWebDAVPermissionEffects(t *testing.T) {
 				got, err := m.GetReceivedShare(ctx, grantRecipient, &ocm.ShareReference{Spec: &ocm.ShareReference_Id{Id: id}})
 				if err != nil {
 					t.Fatal(err)
+				}
+				if app := findWebappProtocol(got.Protocols); !proto.Equal(app, offer) {
+					t.Fatalf("webapp %v, want %v", app, offer)
+				}
+				if len(got.Protocols) == 2 && got.Protocols[0].GetWebappOptions() != nil {
+					slices.Reverse(got.Protocols)
 				}
 				return got
 			}
@@ -285,10 +303,7 @@ func TestActiveWebDAVPermissionEffects(t *testing.T) {
 					t.Fatal("mtime not updated")
 				}
 				want.Mtime = got.Mtime
-				want.Protocols[0].GetWebdavOptions().Permissions = tc.want
-				if len(want.Protocols) == 2 {
-					want.Protocols[1].GetWebappOptions().SharePermissions = webappPermissionsFromModel(tc.app)
-				}
+				findWebDAVProtocol(want.Protocols).Permissions = tc.want
 			}
 			if !proto.Equal(got, want) {
 				t.Fatalf("share %v, want %v", got, want)
