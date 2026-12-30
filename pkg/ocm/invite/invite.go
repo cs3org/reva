@@ -60,10 +60,10 @@ type Repository interface {
 	// FindRemoteUsers returns all contacts of the initiator when query is empty.
 	FindRemoteUsers(ctx context.Context, initiator *userpb.UserId, query string) ([]*userpb.User, error)
 
-	// DeleteRemoteUser removes the remote user from the initiator's list and
-	// reports whether it was there. Without an Idp, remove only a unique match
-	// and return ErrAmbiguousContact without changes for multiple matches.
-	DeleteRemoteUser(ctx context.Context, initiator *userpb.UserId, remoteUser *userpb.UserId) (bool, error)
+	// DeleteRemoteUser returns the removed contact's ID, or nil if no contact
+	// was removed. Without an Idp, multiple matches must
+	// return ErrAmbiguousContact without changing any contact.
+	DeleteRemoteUser(ctx context.Context, initiator, remoteUser *userpb.UserId) (*userpb.UserId, error)
 }
 
 // ErrAmbiguousContact indicates that the caller must specify the provider.

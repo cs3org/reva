@@ -207,12 +207,12 @@ func userContains(u *userpb.User, query string) bool {
 		strings.Contains(strings.ToLower(u.Mail), query) || strings.Contains(strings.ToLower(u.Id.OpaqueId), query)
 }
 
-func (m *manager) DeleteRemoteUser(ctx context.Context, initiator *userpb.UserId, remoteUser *userpb.UserId) (bool, error) {
+func (m *manager) DeleteRemoteUser(ctx context.Context, initiator, remoteUser *userpb.UserId) (*userpb.UserId, error) {
 	if err := invite.ValidateUserID(initiator, "initiator id"); err != nil {
-		return false, err
+		return nil, err
 	}
 	if err := invite.ValidateUserID(remoteUser, "remote user id"); err != nil {
-		return false, err
+		return nil, err
 	}
 
 	m.acceptedUsersMu.Lock()
@@ -222,8 +222,9 @@ func (m *manager) DeleteRemoteUser(ctx context.Context, initiator *userpb.UserId
 	acceptedUsers := m.acceptedUsers[key]
 	i, err := invite.ContactRemovalIndex(ctx, acceptedUsers, remoteUser)
 	if err != nil || i < 0 {
-		return false, err
+		return nil, err
 	}
+	deleted := acceptedUsers[i].Id
 	m.acceptedUsers[key] = invite.RemoveContact(acceptedUsers, i)
-	return true, nil
+	return deleted, nil
 }

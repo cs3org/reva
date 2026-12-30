@@ -355,35 +355,44 @@ func (m *mgr) FindRemoteUsers(ctx context.Context, initiator *userpb.UserId, att
 // This is a soft delete: the row is kept but its deleted_at is stamped, so gorm
 // excludes it from subsequent queries. AddRemoteUser revives such a row if the
 // same user is accepted again.
-func (m *mgr) DeleteRemoteUser(ctx context.Context, initiator *userpb.UserId, remoteUser *userpb.UserId) (bool, error) {
+func (m *mgr) DeleteRemoteUser(ctx context.Context, initiator, remoteUser *userpb.UserId) (*userpb.UserId, error) {
 	if err := invite.ValidateUserID(initiator, "initiator id"); err != nil {
-		return false, err
+		return nil, err
 	}
 	if err := invite.ValidateUserID(remoteUser, "remote user id"); err != nil {
-		return false, err
+		return nil, err
 	}
 
 	query := m.db.WithContext(ctx).Where(byInitiator, sql.Named("initiator", initiator.OpaqueId))
 	opaque := sql.Named("opaque", remoteUser.OpaqueId)
 	if remoteUser.Idp != "" {
 		res := query.Where(byRemoteID, opaque, sql.Named("idp", strings.ToLower(remoteUser.Idp))).Delete(&OcmRemoteUser{})
-		return res.RowsAffected > 0, res.Error
+		if res.Error != nil || res.RowsAffected == 0 {
+			return nil, res.Error
+		}
+		return remoteUser, nil
 	}
 
-	var changed bool
+	var deleted *userpb.UserId
 	err := query.Where(byOpaqueID, opaque).Transaction(func(tx *gorm.DB) error {
-		var ids []uint
-		err := tx.Model(&OcmRemoteUser{}).Clauses(clause.Locking{Strength: "UPDATE"}).
-			Limit(2).Pluck("id", &ids).Error
-		if err != nil || len(ids) == 0 {
+		var matches []OcmRemoteUser
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Select("id", "opaque_user_id", "idp").Limit(2).Find(&matches).Error
+		if err != nil || len(matches) == 0 {
 			return err
 		}
-		if len(ids) > 1 {
+		if len(matches) > 1 {
 			return invite.ErrAmbiguousContact
 		}
-		res := tx.Delete(&OcmRemoteUser{}, ids[0])
-		changed = res.RowsAffected > 0
-		return res.Error
+		res := tx.Delete(&OcmRemoteUser{}, matches[0].ID)
+		if res.Error != nil || res.RowsAffected == 0 {
+			return res.Error
+		}
+		deleted = matches[0].toCS3User().Id
+		return nil
 	})
-	return changed && err == nil, err
+	if err != nil {
+		return nil, err
+	}
+	return deleted, nil
 }

@@ -565,13 +565,19 @@ func (s *service) DeleteAcceptedUser(ctx context.Context, req *invitepb.DeleteAc
 			return &invitepb.DeleteAcceptedUserResponse{Status: status.NewInvalidArg(ctx, "invalid contact")}, nil
 		}
 	}
-	changed, err := s.repo.DeleteRemoteUser(ctx, local, remote)
+	deleted, err := s.repo.DeleteRemoteUser(ctx, local, remote)
 	if err != nil {
 		return &invitepb.DeleteAcceptedUserResponse{
 			Status: status.NewStatusFromErrType(ctx, "error deleting remote users", err),
 		}, nil
 	}
-	if changed && n != nil {
+	if deleted.GetIdp() != "" && n == nil {
+		n, err = ocmd.BuildContactRemoved(local.OpaqueId, deleted, s.conf.ProviderDomain)
+		if err != nil {
+			appctx.GetLogger(ctx).Warn().Err(err).Msg("contact removal notification not sent")
+		}
+	}
+	if deleted != nil && n != nil {
 		// The user can accept the contact again while the peer is discovered.
 		n.StillCurrent = func(ctx context.Context) bool {
 			if ctx.Err() != nil {
@@ -582,10 +588,10 @@ func (s *service) DeleteAcceptedUser(ctx context.Context, req *invitepb.DeleteAc
 				appctx.GetLogger(ctx).Warn().Err(err).Msg("could not confirm contact removal")
 				return false
 			}
-			i, err := invite.ContactRemovalIndex(ctx, contacts, remote)
+			i, err := invite.ContactRemovalIndex(ctx, contacts, deleted)
 			return err == nil && i < 0 && ctx.Err() == nil
 		}
-		if err := s.notifier.NewNotification(ctx, remote.Idp, n); err != nil {
+		if err := s.notifier.NewNotification(ctx, deleted.Idp, n); err != nil {
 			appctx.GetLogger(ctx).Warn().Err(err).Msg("contact removal notification not sent")
 		}
 	}

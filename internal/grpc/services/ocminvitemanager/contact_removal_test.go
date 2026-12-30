@@ -19,6 +19,7 @@
 package ocminvitemanager
 
 import (
+	"cmp"
 	"context"
 	"crypto/ed25519"
 	"crypto/x509"
@@ -69,10 +70,12 @@ func TestContactRemovalSendsOnlyAcknowledgedLocalChange(t *testing.T) {
 	reva := appctx.ContextSetScopes(appctx.ContextSetUser(t.Context(), &userpb.User{Id: &userpb.UserId{OpaqueId: "service"}}), machineScope)
 	const removed = ocmincoming.NotificationType_NOTIFICATION_TYPE_CONTACT_REMOVED
 	local := &userpb.UserId{OpaqueId: einstein.OpaqueId, Idp: "local.example"}
+	withoutProvider := &userpb.UserId{OpaqueId: marie.OpaqueId}
 	for _, tc := range []struct {
 		name string
 		ctx  context.Context
 		req  *invitepb.DeleteAcceptedUserRequest
+		seed *userpb.UserId
 		fail bool
 		code rpc.Code
 		left bool
@@ -81,9 +84,10 @@ func TestContactRemovalSendsOnlyAcknowledgedLocalChange(t *testing.T) {
 		{name: "removed", ctx: user, req: &invitepb.DeleteAcceptedUserRequest{RemoteUserId: &userpb.UserId{OpaqueId: "marie@peer.example", Idp: "Peer.example"}}, code: rpc.Code_CODE_OK, sent: []string{notification}},
 		{name: "not sent", ctx: user, req: &invitepb.DeleteAcceptedUserRequest{RemoteUserId: &userpb.UserId{OpaqueId: "marie@peer.example", Idp: "Peer.example"}}, fail: true, code: rpc.Code_CODE_OK, sent: []string{notification}},
 		{name: "no contact", ctx: user, req: &invitepb.DeleteAcceptedUserRequest{RemoteUserId: &userpb.UserId{OpaqueId: "pierre", Idp: "peer.example"}}, code: rpc.Code_CODE_OK, left: true},
-		{name: "no host", ctx: user, req: &invitepb.DeleteAcceptedUserRequest{RemoteUserId: &userpb.UserId{OpaqueId: "marie@peer.example"}}, code: rpc.Code_CODE_OK},
+		{name: "omitted provider", ctx: user, req: &invitepb.DeleteAcceptedUserRequest{RemoteUserId: &userpb.UserId{OpaqueId: marie.OpaqueId}}, code: rpc.Code_CODE_OK, sent: []string{notification}},
+		{name: "unknown provider", ctx: user, req: &invitepb.DeleteAcceptedUserRequest{RemoteUserId: withoutProvider}, seed: withoutProvider, code: rpc.Code_CODE_OK},
 		{name: "notified", ctx: reva, req: &invitepb.DeleteAcceptedUserRequest{RemoteUserId: marie, LocalUserId: local, NotificationType: removed}, code: rpc.Code_CODE_OK},
-		{name: "notified without host", ctx: reva, req: &invitepb.DeleteAcceptedUserRequest{RemoteUserId: &userpb.UserId{OpaqueId: "marie@peer.example"}, LocalUserId: local, NotificationType: removed}, code: rpc.Code_CODE_INVALID_ARGUMENT, left: true},
+		{name: "notified without host", ctx: reva, req: &invitepb.DeleteAcceptedUserRequest{RemoteUserId: withoutProvider, LocalUserId: local, NotificationType: removed}, code: rpc.Code_CODE_INVALID_ARGUMENT, left: true},
 		{name: "notified for another host", ctx: reva, req: &invitepb.DeleteAcceptedUserRequest{RemoteUserId: marie, LocalUserId: &userpb.UserId{OpaqueId: einstein.OpaqueId, Idp: "other.example"}, NotificationType: removed}, code: rpc.Code_CODE_INVALID_ARGUMENT, left: true},
 		{name: "other notification", ctx: reva, req: &invitepb.DeleteAcceptedUserRequest{RemoteUserId: marie, LocalUserId: local}, code: rpc.Code_CODE_UNIMPLEMENTED, left: true},
 		{name: "user as notification", ctx: user, req: &invitepb.DeleteAcceptedUserRequest{RemoteUserId: marie, LocalUserId: local, NotificationType: removed}, code: rpc.Code_CODE_PERMISSION_DENIED, left: true},
@@ -93,7 +97,8 @@ func TestContactRemovalSendsOnlyAcknowledgedLocalChange(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := repo.AddRemoteUser(t.Context(), einstein, &userpb.User{Id: marie}); err != nil {
+			contact := &userpb.User{Id: cmp.Or(tc.seed, marie)}
+			if err := repo.AddRemoteUser(t.Context(), einstein, contact); err != nil {
 				t.Fatal(err)
 			}
 			sent := &recordingNotifier{}
@@ -105,18 +110,18 @@ func TestContactRemovalSendsOnlyAcknowledgedLocalChange(t *testing.T) {
 			if err != nil || res.Status.Code != tc.code {
 				t.Fatalf("%v, %v", res, err)
 			}
-			if _, err := repo.GetRemoteUser(t.Context(), einstein, marie); (err == nil) != tc.left {
+			if _, err := repo.GetRemoteUser(t.Context(), einstein, contact.Id); (err == nil) != tc.left {
 				t.Fatalf("contact left: %v, want %v", err == nil, tc.left)
 			}
 			if !slices.Equal(sent.sent, tc.sent) {
-				t.Fatalf("sent %v", sent.sent)
+				t.Fatalf("sent %v, want %v", sent.sent, tc.sent)
 			}
 			if sent.last == nil {
 				return
 			}
 			tc.req.RemoteUserId.OpaqueId = "other"
 			before := sent.last.StillCurrent(t.Context())
-			if err := repo.AddRemoteUser(t.Context(), einstein, &userpb.User{Id: marie}); err != nil {
+			if err := repo.AddRemoteUser(t.Context(), einstein, contact); err != nil {
 				t.Fatal(err)
 			}
 			if !before || sent.last.StillCurrent(t.Context()) {
@@ -127,11 +132,12 @@ func TestContactRemovalSendsOnlyAcknowledgedLocalChange(t *testing.T) {
 }
 
 func TestContactRemovalRequiresConfirmedAbsence(t *testing.T) {
-	repo := &fakeRepo{deleteChanged: true, getRemoteUserErr: errtypes.NotFound("marie")}
+	remote := &userpb.UserId{OpaqueId: "marie@work", Idp: "Peer.example:8443"}
+	repo := &fakeRepo{deleteRes: remote}
 	sent := &recordingNotifier{}
 	svc := &service{conf: &config{ProviderDomain: "local.example"}, repo: repo, notifier: sent}
-	remote := &userpb.UserId{OpaqueId: "marie@work", Idp: "Peer.example:8443"}
-	res, err := svc.DeleteAcceptedUser(ctxWithUser(testCtxUser), &invitepb.DeleteAcceptedUserRequest{RemoteUserId: remote})
+	req := &invitepb.DeleteAcceptedUserRequest{RemoteUserId: &userpb.UserId{OpaqueId: remote.OpaqueId}}
+	res, err := svc.DeleteAcceptedUser(ctxWithUser(testCtxUser), req)
 	if err != nil || res.GetStatus().GetCode() != rpc.Code_CODE_OK || sent.last == nil {
 		t.Fatalf("delete: %v, %v", res, err)
 	}
