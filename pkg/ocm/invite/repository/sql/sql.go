@@ -39,6 +39,7 @@ import (
 	"gorm.io/driver/mysql"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // This module implements the invite.Repository interface using gorm.
@@ -308,12 +309,13 @@ func (m *mgr) FindRemoteUsers(ctx context.Context, initiator *userpb.UserId, att
 	// TODO: (gdelmont) this query can get really slow in case the number of rows is too high.
 	// For the time being this is not expected, but if in future this happens, consider to add
 	// a fulltext index.
-	s := "%" + attr + "%"
+	query := m.db.WithContext(ctx).Where("initiator = ?", conversions.FormatUserID(initiator))
+	if attr != "" {
+		s := "%" + attr + "%"
+		query = query.Where("opaque_user_id LIKE ? OR idp LIKE ? OR email LIKE ? OR display_name LIKE ?", s, s, s, s)
+	}
 	var us []OcmRemoteUser
-	res := m.db.WithContext(ctx).
-		Where("initiator = ?", conversions.FormatUserID(initiator)).
-		Where("opaque_user_id LIKE ? OR idp LIKE ? OR email LIKE ? OR display_name LIKE ?", s, s, s, s).
-		Find(&us)
+	res := query.Find(&us)
 	if res.Error != nil {
 		return nil, res.Error
 	}
@@ -321,6 +323,9 @@ func (m *mgr) FindRemoteUsers(ctx context.Context, initiator *userpb.UserId, att
 	log := appctx.GetLogger(ctx)
 	users := make([]*userpb.User, 0, len(us))
 	for i := range us {
+		if us[i].Initiator != initiator.OpaqueId {
+			continue
+		}
 		converted := us[i].toCS3User()
 		if invite.ValidateRemoteUser(converted) != nil {
 			log.Warn().Msg("skipping malformed stored remote user")
@@ -336,17 +341,48 @@ func (m *mgr) FindRemoteUsers(ctx context.Context, initiator *userpb.UserId, att
 // This is a soft delete: the row is kept but its deleted_at is stamped, so gorm
 // excludes it from subsequent queries. AddRemoteUser revives such a row if the
 // same user is accepted again.
-func (m *mgr) DeleteRemoteUser(ctx context.Context, initiator *userpb.UserId, remoteUser *userpb.UserId) error {
+func (m *mgr) DeleteRemoteUser(ctx context.Context, initiator, remoteUser *userpb.UserId) (*userpb.UserId, error) {
 	if err := invite.ValidateUserID(initiator, "initiator id"); err != nil {
-		return err
+		return nil, err
 	}
 	if err := invite.ValidateUserID(remoteUser, "remote user id"); err != nil {
-		return err
+		return nil, err
 	}
 
-	return m.db.WithContext(ctx).
-		Where("initiator = ?", conversions.FormatUserID(initiator)).
-		Where("opaque_user_id = ?", conversions.FormatUserID(remoteUser)).
-		Where("idp = ?", remoteUser.Idp).
-		Delete(&OcmRemoteUser{}).Error
+	// MySQL may use a case-insensitive collation for opaque IDs.
+	predicate := "initiator = ? AND opaque_user_id = ?"
+	if m.db.Dialector.Name() == "mysql" {
+		predicate = "initiator = CAST(? AS BINARY) AND opaque_user_id = CAST(? AS BINARY)"
+	}
+	query := m.db.WithContext(ctx).Where(predicate, initiator.OpaqueId, remoteUser.OpaqueId)
+	if remoteUser.Idp != "" {
+		res := query.Where("LOWER(idp) = LOWER(?)", remoteUser.Idp).Delete(&OcmRemoteUser{})
+		if res.Error != nil || res.RowsAffected == 0 {
+			return nil, res.Error
+		}
+		return remoteUser, nil
+	}
+
+	var deleted *userpb.UserId
+	err := query.Transaction(func(tx *gorm.DB) error {
+		var matches []OcmRemoteUser
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Select("id", "opaque_user_id", "idp").Limit(2).Find(&matches).Error
+		if err != nil || len(matches) == 0 {
+			return err
+		}
+		if len(matches) > 1 {
+			return invite.ErrAmbiguousContact
+		}
+		res := tx.Delete(&OcmRemoteUser{}, matches[0].ID)
+		if res.Error != nil || res.RowsAffected == 0 {
+			return res.Error
+		}
+		deleted = matches[0].toCS3User().Id
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return deleted, nil
 }
