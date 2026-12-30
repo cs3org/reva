@@ -640,6 +640,14 @@ func (m *mgr) UpdateReceivedShare(ctx context.Context, user *userpb.User, s *ocm
 	return &share.ReceivedShareUpdate{Before: before, After: rs}, nil
 }
 
+func (m *mgr) WithdrawReceivedGrant(ctx context.Context, g *share.Grant) error {
+	return errtypes.NotSupported("share deletion not supported")
+}
+
+func (m *mgr) ChangeReceivedWebDAVPermissions(ctx context.Context, g *share.Grant, p *ocm.SharePermissions) error {
+	return errtypes.NotSupported("share update not supported")
+}
+
 func (m *mgr) GetEmbeddedPayload(ctx context.Context, user *userpb.User, share *ocm.ReceivedShare) (string, error) {
 	return "", errtypes.NotSupported("operation not supported")
 }

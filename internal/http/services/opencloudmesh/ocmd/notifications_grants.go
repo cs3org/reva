@@ -39,6 +39,7 @@ func handleGrantNotification(ctx context.Context, n *Notification) error {
 	var recipientType ocm.RecipientType
 	switch n.ShareType {
 	case "":
+		// An omitted shareType leaves the recipient filter unset.
 	case "user":
 		recipientType = ocm.RecipientType_RECIPIENT_TYPE_USER
 	case "group":

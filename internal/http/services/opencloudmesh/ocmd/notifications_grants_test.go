@@ -293,6 +293,8 @@ func TestJSONStoreRefusesShareNotifications(t *testing.T) {
 	for typ, permissions := range map[string]string{unshared: "", changePermission: `["read"]`} {
 		body := e.notification(typ, fileFields, providerID, permissions)
 		require.Equal(t, 501, e.post(t, "notifications", "127.0.0.1", body, e.a.key), typ)
+		body = e.notification(typ, `"resourceType":"thing"`, providerID, permissions)
+		require.Equal(t, 400, e.post(t, "notifications", "127.0.0.1", body, e.a.key), typ)
 	}
 	require.Equal(t, before, e.rights(t))
 }
@@ -330,20 +332,22 @@ func TestIncomingShareAPIRefusesOtherCalls(t *testing.T) {
 	checkDelete("user deletes", user, file, "", rpc.Code_CODE_PERMISSION_DENIED)
 	checkDelete("collection", reva, file, "1", rpc.Code_CODE_UNIMPLEMENTED)
 	checkDelete("delete without a type", reva, ocm.SharedResourceType_SHARE_RESOURCE_TYPE_INVALID, "", rpc.Code_CODE_INVALID_ARGUMENT)
+	checkDelete("unknown resource type", reva, 99, "", rpc.Code_CODE_INVALID_ARGUMENT)
 
-	checkUpdate := func(name string, ctx context.Context, typ incoming.NotificationType, permissions *provider.ResourcePermissions, want rpc.Code) {
+	checkUpdate := func(name string, ctx context.Context, typ incoming.NotificationType, id string, permissions *provider.ResourcePermissions, want rpc.Code) {
 		t.Helper()
 		res, err := gw.UpdateOCMIncomingShare(ctx, &incoming.UpdateOCMIncomingShareRequest{
-			SenderDomain: e.a.host, ProviderId: providerID, SharedResourceType: file,
+			SenderDomain: e.a.host, ProviderId: id, SharedResourceType: file,
 			NotificationType: typ, Permissions: permissions,
 		})
 		check(name, want, res.GetStatus(), err)
 	}
 	const change = incoming.NotificationType_NOTIFICATION_TYPE_SHARE_CHANGE_PERMISSION
 	none := &provider.ResourcePermissions{}
-	checkUpdate("user updates", user, change, none, rpc.Code_CODE_PERMISSION_DENIED)
-	checkUpdate("other update", reva, incoming.NotificationType_NOTIFICATION_TYPE_INVALID, none, rpc.Code_CODE_UNIMPLEMENTED)
-	checkUpdate("no permissions", reva, change, nil, rpc.Code_CODE_INVALID_ARGUMENT)
+	checkUpdate("user updates", user, change, providerID, none, rpc.Code_CODE_PERMISSION_DENIED)
+	checkUpdate("other update", reva, incoming.NotificationType_NOTIFICATION_TYPE_INVALID, providerID, none, rpc.Code_CODE_UNIMPLEMENTED)
+	checkUpdate("missing provider ID", reva, change, "", nil, rpc.Code_CODE_INVALID_ARGUMENT)
+	checkUpdate("omitted permissions", reva, change, providerID, nil, rpc.Code_CODE_OK)
 }
 
 func TestSignedContactRemovalIsContactOnly(t *testing.T) {

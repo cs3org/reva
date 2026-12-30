@@ -128,11 +128,13 @@ func checkResponse(t *testing.T, rr *httptest.ResponseRecorder, status int, apiC
 
 type grantGW struct {
 	notificationsMockGW
-	status *rpc.Status
-	err    error
+	request *incoming.DeleteOCMIncomingShareRequest
+	status  *rpc.Status
+	err     error
 }
 
-func (g *grantGW) DeleteOCMIncomingShare(context.Context, *incoming.DeleteOCMIncomingShareRequest, ...grpc.CallOption) (*incoming.DeleteOCMIncomingShareResponse, error) {
+func (g *grantGW) DeleteOCMIncomingShare(_ context.Context, req *incoming.DeleteOCMIncomingShareRequest, _ ...grpc.CallOption) (*incoming.DeleteOCMIncomingShareResponse, error) {
+	g.request = req
 	return &incoming.DeleteOCMIncomingShareResponse{Status: g.status}, g.err
 }
 
@@ -154,6 +156,9 @@ func TestFailedShareChangeIsAServerError(t *testing.T) {
 			rr := httptest.NewRecorder()
 			handlerFor(newNotificationTestService(t, "permissive", gw)).ServeHTTP(rr, req)
 			checkResponse(t, rr, http.StatusInternalServerError, reqres.APIErrorServerError)
+			if gw.request == nil || gw.request.RecipientType != 0 {
+				t.Fatalf("expected withdrawal without a recipient filter, got %v", gw.request)
+			}
 		})
 	}
 }

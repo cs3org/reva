@@ -65,6 +65,13 @@ type Repository interface {
 	// UpdateReceivedShare updates the received share with share state.
 	UpdateReceivedShare(ctx context.Context, user *userpb.User, share *ocm.ReceivedShare, fieldMask *field_mask.FieldMask) (*ReceivedShareUpdate, error)
 
+	// WithdrawReceivedGrant removes matching shares, including expired ones.
+	WithdrawReceivedGrant(ctx context.Context, g *Grant) error
+
+	// ChangeReceivedWebDAVPermissions replaces the rights on matching active shares.
+	// It returns errtypes.NotSupported if the rights cannot be stored exactly.
+	ChangeReceivedWebDAVPermissions(ctx context.Context, g *Grant, p *ocm.SharePermissions) error
+
 	// GetEmbeddedPayload returns the RO-Crate JSON payload carried by the embedded
 	// protocol of a received share, or an empty string if the share carries no
 	// embedded protocol. It is used to drive the background transfer of embedded
@@ -83,6 +90,17 @@ type ShareUpdate struct {
 type ReceivedShareUpdate struct {
 	Before *ocm.ReceivedShare
 	After  *ocm.ReceivedShare
+}
+
+// Grant names the shares that a provider sent with one share ID.
+// A grant without a matching share is not an error.
+type Grant struct {
+	// Origin is the host of the provider that sent the share.
+	Origin        string
+	RemoteShareID string
+	ResourceType  ocm.SharedResourceType
+	// RecipientType is optional.
+	RecipientType ocm.RecipientType
 }
 
 // PermissionsChanged compares the WebDAV rights of the access methods. The
