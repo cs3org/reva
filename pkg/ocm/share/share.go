@@ -65,6 +65,13 @@ type Repository interface {
 	// UpdateReceivedShare updates the received share with share state.
 	UpdateReceivedShare(ctx context.Context, user *userpb.User, share *ocm.ReceivedShare, fieldMask *field_mask.FieldMask) (*ReceivedShareUpdate, error)
 
+	// WithdrawReceivedGrant removes matching shares, including expired ones.
+	WithdrawReceivedGrant(ctx context.Context, g *Grant) error
+
+	// ChangeReceivedWebDAVPermissions replaces only WebDAV rights on matching active shares.
+	// It returns errtypes.NotSupported if the rights cannot be stored exactly.
+	ChangeReceivedWebDAVPermissions(ctx context.Context, g *Grant, p *ocm.SharePermissions) error
+
 	// GetEmbeddedPayload returns the RO-Crate JSON payload carried by the embedded
 	// protocol of a received share, or an empty string if the share carries no
 	// embedded protocol. It is used to drive the background transfer of embedded
@@ -85,6 +92,17 @@ type ReceivedShareUpdate struct {
 	After  *ocm.ReceivedShare
 }
 
+// Grant names the shares that a provider sent with one share ID.
+// A grant without a matching share is not an error.
+type Grant struct {
+	// Origin is the host of the provider that sent the share.
+	Origin        string
+	RemoteShareID string
+	ResourceType  ocm.SharedResourceType
+	// RecipientType is optional.
+	RecipientType ocm.RecipientType
+}
+
 // PermissionsChanged compares the WebDAV rights of the access methods. The
 // notification to the peer names no others.
 func PermissionsChanged(before, after []*ocm.AccessMethod) bool {
@@ -99,6 +117,33 @@ func WebDAVPermissions(methods []*ocm.AccessMethod) *provider.ResourcePermission
 		}
 	}
 	return nil
+}
+
+// ParseWebDAVPermissions returns the rights with these OCM names. The right to
+// share is AddGrant.
+func ParseWebDAVPermissions(names []string) (*provider.ResourcePermissions, error) {
+	p := &provider.ResourcePermissions{}
+	for _, name := range names {
+		switch name {
+		case "read":
+			p.InitiateFileDownload, p.ListContainer = true, true
+		case "create":
+			p.CreateContainer = true
+		case "update":
+			p.InitiateFileUpload = true
+		case "delete":
+			p.Delete, p.DeleteContainer = true, true
+		case "write":
+			p.CreateContainer, p.InitiateFileUpload, p.Delete, p.DeleteContainer = true, true, true, true
+		case "share":
+			p.AddGrant = true
+			continue
+		default:
+			return nil, errtypes.NotSupported("WebDAV permission not supported")
+		}
+		p.Stat, p.GetPath = true, true
+	}
+	return p, nil
 }
 
 // ResourceIDFilter is an abstraction for creating filter by resource id.
