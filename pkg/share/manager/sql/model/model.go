@@ -113,6 +113,8 @@ const (
 	OcmPermissionCreate OcmPermissions = 4
 	OcmPermissionDelete OcmPermissions = 8
 	OcmPermissionShare  OcmPermissions = 16
+	// OcmPermissionExactWebDAV marks WebDAV rights that are no role.
+	OcmPermissionExactWebDAV OcmPermissions = 256
 	// OcmPermissionView is the OCM webapp `view` permission. The value is
 	// above the legacy OCS deny (32) and none (64) bits.
 	OcmPermissionView OcmPermissions = 128
