@@ -21,6 +21,7 @@ jobs:
         with:
           script: |
             const message = "PR moved to Draft until all review comments are resolved";
+            const notificationLabel = "draft-notification-pending";
             const owner = context.repo.owner;
             const repo = context.repo.repo;
             const pullRequestNumber = context.payload.pull_request?.number;
@@ -79,9 +80,83 @@ jobs:
               }
             }
 
+            async function hasNotificationLabel(pullRequestNumber) {
+              const labels = await github.paginate(github.rest.issues.listLabelsOnIssue, {
+                owner,
+                repo,
+                issue_number: pullRequestNumber,
+                per_page: 100,
+              });
+              return labels.some(label => label.name === notificationLabel);
+            }
+
+            async function ensureNotificationLabel() {
+              try {
+                await github.rest.issues.createLabel({
+                  owner,
+                  repo,
+                  name: notificationLabel,
+                  color: "ededed",
+                  description: "Temporary marker used to retry Draft notification comments",
+                });
+              } catch (error) {
+                if (error.status !== 422) throw error;
+              }
+            }
+
+            async function ensureNotificationComment(pullRequestNumber) {
+              const comments = await github.paginate(github.rest.issues.listComments, {
+                owner,
+                repo,
+                issue_number: pullRequestNumber,
+                per_page: 100,
+              });
+              if (comments.some(comment => comment.body.trim() === message)) return;
+
+              await github.rest.issues.createComment({
+                owner,
+                repo,
+                issue_number: pullRequestNumber,
+                body: message,
+              });
+            }
+
+            async function removeNotificationLabel(pullRequestNumber) {
+              await github.rest.issues.removeLabel({
+                owner,
+                repo,
+                issue_number: pullRequestNumber,
+                name: notificationLabel,
+              });
+            }
+
             async function draftIfNeeded(pullRequest) {
-              if (pullRequest.state !== "OPEN" || pullRequest.isDraft) return;
-              if (!(await hasUnresolvedThread(pullRequest))) return;
+              if (pullRequest.state !== "OPEN") return;
+
+              const hasPendingNotification = await hasNotificationLabel(pullRequest.number);
+              if (pullRequest.isDraft) {
+                if (hasPendingNotification) {
+                  await ensureNotificationComment(pullRequest.number);
+                  await removeNotificationLabel(pullRequest.number);
+                }
+                return;
+              }
+
+              const unresolved = await hasUnresolvedThread(pullRequest);
+              if (!unresolved) {
+                if (hasPendingNotification) await removeNotificationLabel(pullRequest.number);
+                return;
+              }
+
+              if (!hasPendingNotification) {
+                await ensureNotificationLabel();
+                await github.rest.issues.addLabels({
+                  owner,
+                  repo,
+                  issue_number: pullRequest.number,
+                  labels: [notificationLabel],
+                });
+              }
 
               const result = await github.graphql(
                 `mutation($pullRequestId: ID!) {
@@ -95,13 +170,26 @@ jobs:
                 throw new Error(`Could not convert PR #${pullRequest.number} to Draft`);
               }
 
-              await github.rest.issues.createComment({
-                owner,
-                repo,
-                issue_number: pullRequest.number,
-                body: message,
-              });
+              await ensureNotificationComment(pullRequest.number);
+              await removeNotificationLabel(pullRequest.number);
               core.info(`Converted PR #${pullRequest.number} to Draft`);
+            }
+
+            if (pullRequestNumber &&
+                context.payload.pull_request.head.repo?.full_name !== `${owner}/${repo}`) {
+              core.info("Skipping review event for a fork PR; the scheduled sweep will handle it.");
+              return;
+            }
+
+            const failures = [];
+            async function processAndCollectErrors(pullRequest) {
+              try {
+                await draftIfNeeded(pullRequest);
+              } catch (error) {
+                const message = `PR #${pullRequest.number}: ${error.message}`;
+                core.error(message);
+                failures.push(message);
+              }
             }
 
             if (pullRequestNumber) {
@@ -111,7 +199,7 @@ jobs:
                 number: pullRequestNumber,
               });
               const pullRequest = result.repository.pullRequest;
-              if (pullRequest) await draftIfNeeded(pullRequest);
+              if (pullRequest) await processAndCollectErrors(pullRequest);
             } else {
               let cursor;
               let hasNextPage = true;
@@ -123,9 +211,13 @@ jobs:
                 });
                 const page = result.repository.pullRequests;
                 for (const pullRequest of page.nodes) {
-                  await draftIfNeeded(pullRequest);
+                  await processAndCollectErrors(pullRequest);
                 }
                 hasNextPage = page.pageInfo.hasNextPage;
                 cursor = page.pageInfo.endCursor;
               }
+            }
+
+            if (failures.length > 0) {
+              core.setFailed(`Failed to process ${failures.length} PR(s):\n${failures.join("\n")}`);
             }
