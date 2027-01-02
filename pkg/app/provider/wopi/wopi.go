@@ -193,9 +193,15 @@ func (p *wopiProvider) GetAppURL(ctx context.Context, resource *provider.Resourc
 			log.Warn().Interface("resId", resource.Id).Interface("path", resource.Path).Err(pathErr).Msg("wopi: failed to extract relative path from public link scope")
 		}
 	case ocmrole:
-		// build a username for OCM users as "userid at idp"
+		// build a username for OCM users as "displayName|opaqueId on remoteServer"
 		ut = ocm
-		q.Add("username", utils.PrintOCMUserId(u.Id))
+		var wopiName string
+		if u.DisplayName != "" {
+			wopiName = fmt.Sprintf("%s on %s", u.DisplayName, u.Id.Idp)
+		} else {
+			wopiName = utils.PrintOCMUserId(u.Id)
+		}
+		q.Add("username", wopiName)
 		// and resolve the folder
 		rPath, pathErr = getPathForExternalLink(ctx, scopes, resource, ocmLinkURLPrefix)
 		if pathErr != nil {
