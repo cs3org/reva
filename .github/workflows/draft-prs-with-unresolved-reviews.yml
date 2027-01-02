@@ -1,0 +1,131 @@
+name: Draft PRs with unresolved review threads
+
+on:
+  pull_request_review:
+    types: [submitted, dismissed]
+  pull_request_review_comment:
+    types: [created, edited, deleted]
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch: {}
+
+permissions:
+  issues: write
+  pull-requests: write
+
+jobs:
+  draft:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const message = "PR moved to Draft until all review comments are resolved";
+            const owner = context.repo.owner;
+            const repo = context.repo.repo;
+            const pullRequestNumber = context.payload.pull_request?.number;
+            const pullRequestQuery = `query($owner: String!, $repo: String!, $number: Int!) {
+              repository(owner: $owner, name: $repo) {
+                pullRequest(number: $number) {
+                  id
+                  number
+                  state
+                  isDraft
+                }
+              }
+            }`;
+            const sweepQuery = `query($owner: String!, $repo: String!, $after: String) {
+              repository(owner: $owner, name: $repo) {
+                pullRequests(first: 100, after: $after, states: OPEN) {
+                  nodes {
+                    id
+                    number
+                    state
+                    isDraft
+                  }
+                  pageInfo { hasNextPage endCursor }
+                }
+              }
+            }`;
+            const threadPageQuery = `query($owner: String!, $repo: String!, $number: Int!, $after: String) {
+              repository(owner: $owner, name: $repo) {
+                pullRequest(number: $number) {
+                  reviewThreads(first: 100, after: $after) {
+                    nodes { isResolved }
+                    pageInfo { hasNextPage endCursor }
+                  }
+                }
+              }
+            }`;
+
+            async function hasUnresolvedThread(pullRequest) {
+              let result = await github.graphql(threadPageQuery, {
+                owner,
+                repo,
+                number: pullRequest.number,
+              });
+              let threads = result.repository.pullRequest.reviewThreads;
+              while (true) {
+                if (threads.nodes.some(thread => !thread.isResolved)) return true;
+                if (!threads.pageInfo.hasNextPage) return false;
+
+                result = await github.graphql(threadPageQuery, {
+                  owner,
+                  repo,
+                  number: pullRequest.number,
+                  after: threads.pageInfo.endCursor,
+                });
+                threads = result.repository.pullRequest.reviewThreads;
+              }
+            }
+
+            async function draftIfNeeded(pullRequest) {
+              if (pullRequest.state !== "OPEN" || pullRequest.isDraft) return;
+              if (!(await hasUnresolvedThread(pullRequest))) return;
+
+              const result = await github.graphql(
+                `mutation($pullRequestId: ID!) {
+                  convertPullRequestToDraft(input: { pullRequestId: $pullRequestId }) {
+                    pullRequest { isDraft }
+                  }
+                }`,
+                { pullRequestId: pullRequest.id },
+              );
+              if (!result.convertPullRequestToDraft.pullRequest.isDraft) {
+                throw new Error(`Could not convert PR #${pullRequest.number} to Draft`);
+              }
+
+              await github.rest.issues.createComment({
+                owner,
+                repo,
+                issue_number: pullRequest.number,
+                body: message,
+              });
+              core.info(`Converted PR #${pullRequest.number} to Draft`);
+            }
+
+            if (pullRequestNumber) {
+              const result = await github.graphql(pullRequestQuery, {
+                owner,
+                repo,
+                number: pullRequestNumber,
+              });
+              const pullRequest = result.repository.pullRequest;
+              if (pullRequest) await draftIfNeeded(pullRequest);
+            } else {
+              let cursor;
+              let hasNextPage = true;
+              while (hasNextPage) {
+                const result = await github.graphql(sweepQuery, {
+                  owner,
+                  repo,
+                  after: cursor,
+                });
+                const page = result.repository.pullRequests;
+                for (const pullRequest of page.nodes) {
+                  await draftIfNeeded(pullRequest);
+                }
+                hasNextPage = page.pageInfo.hasNextPage;
+                cursor = page.pageInfo.endCursor;
+              }
+            }
